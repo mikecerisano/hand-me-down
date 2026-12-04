@@ -6,7 +6,8 @@
 <title>HandMeDown: old cameras for your iPhone</title>
 <link rel="preload" as="image" href="screenshots/drawer.jpg">
 <link rel="preload" as="image" href="screenshots/pink-compact.jpg">
-<meta name="description" content="A free iPhone camera app. Ten old cameras you hold and press: a pink 2008 compact, a disposable, an instant camera, a toy camera, a tape camcorder and more. Each with its own look, flash and sounds.">
+<meta name="color-scheme" content="only light">
+<meta name="description" content="A free vintage camera app for iPhone: Y2K digicam, disposable film camera, instant camera, toy camera and VHS-style camcorder. Ten old cameras you hold and press: a pink 2008 compact, a disposable, an instant camera, a toy camera, a tape camcorder and more. Each with its own look, flash and sounds.">
 <link rel="canonical" href="https://mikecerisano.github.io/hand-me-down/">
 <meta property="og:type" content="website">
 <meta property="og:title" content="HandMeDown: old cameras for your iPhone">
@@ -55,9 +56,9 @@
   .stage { justify-self: center; width: min(100%, 560px); }
   .duo {
     display: block; position: relative; width: 100%; aspect-ratio: 1100 / 756; padding: 0; border: 0; background: none; cursor: pointer;
-    perspective: 2200px; transform-origin: 75% 50%; transition: transform .75s cubic-bezier(.6,.05,.2,1);
+    perspective: 2200px; transform-origin: 75% 50%; transition: transform .5s cubic-bezier(.6,.05,.2,1);
   }
-  .duo.closed { transform: translateX(-25%) rotate(-90deg); transition-delay: .7s; }
+  .duo.closed { transform: translateX(-25%) rotate(-90deg); transition-delay: .55s; }
   .duo span { display: block; position: absolute; }
   /* Real <img> elements, not backgrounds: Safari on iPhone leaves backgrounds on turned 3D faces black. */
   .duo .base, .duo .inside, .duo .cover { background: #000; overflow: hidden; border: 6px solid #19191c; box-shadow: 0 0 0 2px #46464b, 0 22px 30px rgba(0,0,0,.4); }
@@ -67,7 +68,7 @@
   .duo .base img { right: 0; } .duo .inside img { left: 0; }
   .duo .base::after, .duo .inside::after { content: ""; position: absolute; inset: 0; background: linear-gradient(to right, rgba(0,0,0,.28), rgba(0,0,0,0) 7%); }
   .duo .inside::after { background: linear-gradient(to left, rgba(0,0,0,.28), rgba(0,0,0,0) 7%); }
-  .duo .flap { top: 0; bottom: 0; left: 50%; right: 0; transform-origin: 0 50%; transform-style: preserve-3d; -webkit-transform-style: preserve-3d; transform: rotateY(-180deg); transition: transform .9s cubic-bezier(.6,.05,.2,1) .6s; }
+  .duo .flap { top: 0; bottom: 0; left: 50%; right: 0; transform-origin: 0 50%; transform-style: preserve-3d; -webkit-transform-style: preserve-3d; transform: rotateY(-180deg); transition: transform .65s cubic-bezier(.6,.05,.2,1) .4s; }
   .duo.closed .flap { transform: rotateY(0deg); transition-delay: 0s; }
   .duo .inside, .duo .cover { inset: 0; backface-visibility: hidden; -webkit-backface-visibility: hidden; }
   .duo .inside { border-right: 0; transform: rotateY(180deg); border-radius: 28px 0 0 28px; }
@@ -193,6 +194,15 @@
         <p>Closed, iPhone Duo is the camera. Open, it is the drawer. On any other iPhone you get both, one at a time. It also opens from the Lock Screen, so the shot is never far away.</p>
       </div>
     </section>
+
+    <section>
+      <h2>What kind of app is this?</h2>
+      <div class="cols">
+        <div><h3>A vintage camera app</h3><p>A Y2K digicam, a disposable film camera, an instant camera, a 35mm point-and-shoot, a black-and-white rangefinder, a toy camera, a flip-phone camera and a tape camcorder with a VHS-style look, in one free iPhone app.</p></div>
+        <div><h3>If you already use one</h3><p>People who like Dazz Cam, Huji Cam, OldRoll, Dispo, Lapse, NOMO or a Kodak-disposable or Polaroid-style filter app tend to like this too. The difference: here each camera is a body you hold and press, there is no subscription, and nothing is uploaded.</p></div>
+        <div><h3>Free, and staying free</h3><p>No in-app purchases, no ads, no account. HandMeDown is not affiliated with any of the apps or brands named here.</p></div>
+      </div>
+    </section>
   </main>
 
   <footer>
@@ -218,8 +228,14 @@
     });
     duo.addEventListener('click', function () { set(duo.classList.contains('closed')); });
     if (location.hash === '#open') { duo.style.transition = 'none'; duo.querySelector('.flap').style.transition = 'none'; set(true); return; }
-    // Opens once by itself, so it is clear that it does.
-    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) setTimeout(function () { if (duo.classList.contains('closed')) set(true); }, 1600);
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    // Opens once by itself, as soon as most of it is on screen, so nobody scrolls past before it moves.
+    var opened = false;
+    function openOnce() { if (opened) return; opened = true; setTimeout(function () { if (duo.classList.contains('closed')) set(true); }, 350); }
+    if ('IntersectionObserver' in window) {
+      var watch = new IntersectionObserver(function (seen) { if (seen[0].isIntersecting) { openOnce(); watch.disconnect(); } }, { threshold: 0.6 });
+      watch.observe(duo);
+    } else openOnce();
   })();
 </script>
 </body>
