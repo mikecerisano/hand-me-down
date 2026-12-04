@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HandMeDown: old cameras for your iPhone</title>
+<meta name="description" content="A free iPhone camera app. Ten old cameras you hold and press: a pink 2008 compact, a disposable, an instant camera, a toy camera, a tape camcorder and more. Each with its own look, flash and sounds.">
+<link rel="canonical" href="https://mikecerisano.github.io/hand-me-down/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="HandMeDown: old cameras for your iPhone">
+<meta property="og:description" content="Ten old cameras you hold and press, and a drawer of prints. Free on TestFlight. Made for iPhone Duo, works on any iPhone.">
+<meta property="og:url" content="https://mikecerisano.github.io/hand-me-down/">
+<meta property="og:image" content="https://mikecerisano.github.io/hand-me-down/social.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;800&family=Barlow:wght@400;600&family=Gochi+Hand&display=swap" rel="stylesheet">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"MobileApplication","name":"HandMeDown","alternateName":"Hand-Me-Down Cameras","operatingSystem":"iOS","applicationCategory":"PhotographyApplication","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"description":"A free iPhone camera app with ten old cameras you hold and press, each with its own look, flash and sounds, and a drawer of prints.","url":"https://mikecerisano.github.io/hand-me-down/"}
+</script>
+<style>
+  :root {
+    --mat: #1d4a3c;       /* the cutting mat the prints are edited on */
+    --mat-line: #2b5f4e;
+    --paper: #f4f1ea;
+    --ink: #17201c;
+    --tape: #c4281f;      /* label-tape red */
+    --stamp: #ff8f1f;     /* the date in the corner */
+    --wood: #9a6a3c;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0; color: var(--paper); background: var(--mat);
+    background-image:
+      linear-gradient(var(--mat-line) 1px, transparent 1px),
+      linear-gradient(90deg, var(--mat-line) 1px, transparent 1px);
+    background-size: 40px 40px;
+    font: 400 1.125rem/1.55 "Barlow", system-ui, sans-serif;
+  }
+  a { color: inherit; }
+  a:focus-visible, button:focus-visible { outline: 3px solid var(--stamp); outline-offset: 3px; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+
+  .hero { padding: 56px 0 8px; display: grid; gap: 40px 56px; grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr); align-items: center; }
+  @media (max-width: 860px) { .hero { grid-template-columns: 1fr; } }
+
+  /* iPhone Duo: closed it is the camera, open it is the drawer. The top half folds down over the bottom. */
+  .stage { justify-self: center; width: min(100%, 360px); }
+  .duo {
+    --w: 100%; display: block; position: relative; width: 100%; aspect-ratio: 756 / 1100; padding: 0; border: 0; background: none; cursor: pointer;
+    perspective: 1600px; transition: transform .9s cubic-bezier(.6,.05,.2,1);
+  }
+  .duo.closed { transform: translateY(-25%); }
+  .duo span { display: block; position: absolute; left: 0; right: 0; }
+  .duo .lower, .duo .inside { background: #000 url(screenshots/drawer.jpg) no-repeat; background-size: 100% 200%; }
+  .duo .lower { top: 50%; bottom: 0; background-position: 0 100%; border-radius: 0 0 26px 26px; box-shadow: 0 22px 30px rgba(0,0,0,.45); }
+  .duo .flap { top: 0; bottom: 50%; transform-origin: 50% 100%; transform-style: preserve-3d; transition: transform .9s cubic-bezier(.6,.05,.2,1); }
+  .duo.closed .flap { transform: rotateX(-180deg); }
+  .duo .inside, .duo .cover { top: 0; bottom: 0; backface-visibility: hidden; -webkit-backface-visibility: hidden; }
+  .duo .inside { background-position: 0 0; border-radius: 26px 26px 0 0; }
+  .duo .cover { background: #0b0b0b url(screenshots/pink-compact.jpg) center / cover no-repeat; transform: rotateX(180deg); border-radius: 26px; box-shadow: inset 0 0 0 3px #0b0b0b; }
+  .hint { text-align: center; font-size: 1rem; opacity: .85; margin: 18px 0 0; }
+  .duo.closed + .hint { margin-top: -22%; }
+  /* Embossed label tape, as on the app's own buttons. */
+  .tape {
+    display: inline-block; background: var(--tape); color: #fff;
+    font: 800 clamp(2.6rem, 9vw, 5.5rem)/1 "Barlow Condensed", sans-serif; letter-spacing: 0.06em;
+    padding: 0.16em 0.4em 0.2em; border-radius: 4px; transform: rotate(-1.5deg);
+    text-shadow: 0 2px 0 rgba(0,0,0,.35), 0 -1px 0 rgba(255,255,255,.35);
+    box-shadow: 0 6px 0 rgba(0,0,0,.25), inset 0 2px 0 rgba(255,255,255,.18);
+    margin: 0;
+  }
+  .lede { font-size: clamp(1.25rem, 2.6vw, 1.6rem); line-height: 1.4; max-width: 34ch; margin: 28px 0 0; }
+  .get { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin: 28px 0 0; }
+  .button {
+    display: inline-block; text-decoration: none; background: var(--ink); color: #fff;
+    font: 800 1.15rem/1 "Barlow Condensed", sans-serif; letter-spacing: 0.12em;
+    padding: 14px 18px 15px; border-radius: 4px;
+    text-shadow: 0 1px 0 rgba(0,0,0,.5); box-shadow: 0 4px 0 rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.14);
+  }
+  .button:hover { transform: translateY(1px); box-shadow: 0 3px 0 rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.14); }
+  .button.go { background: var(--stamp); color: var(--ink); text-shadow: none; }
+  .note { font-size: 1rem; opacity: .8; }
+
+  /* Prints, dealt onto the mat. */
+  .prints { list-style: none; padding: 0; margin: 64px 0 0; display: grid; gap: 34px 26px; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); }
+  .print { background: var(--paper); color: var(--ink); padding: 12px 12px 14px; border-radius: 3px; box-shadow: 0 14px 22px rgba(0,0,0,.35), 0 2px 3px rgba(0,0,0,.3); transition: transform .18s ease; }
+  .print img { display: block; width: 100%; height: auto; aspect-ratio: 1100 / 756; background: #000; border-radius: 2px; }
+  .print h3 { font: 400 1.7rem/1.1 "Gochi Hand", cursive; margin: 10px 2px 0; }
+  .print p { margin: 2px 2px 0; font-size: 1rem; line-height: 1.35; }
+  .print:nth-child(4n+1) { transform: rotate(-1.6deg); }
+  .print:nth-child(4n+2) { transform: rotate(1.1deg); }
+  .print:nth-child(4n+3) { transform: rotate(-0.6deg); }
+  .print:nth-child(4n+4) { transform: rotate(1.8deg); }
+  .print:hover { transform: rotate(0) scale(1.03); }
+
+  section { margin: 88px 0 0; }
+  h2 { font: 800 clamp(1.9rem, 4vw, 2.6rem)/1.1 "Barlow Condensed", sans-serif; letter-spacing: 0.02em; margin: 0 0 14px; }
+  .cols { display: grid; gap: 28px 48px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+  .cols p { margin: 0; max-width: 40ch; }
+  .cols h3 { font: 600 1.25rem/1.2 "Barlow", sans-serif; margin: 0 0 6px; color: var(--stamp); }
+
+  .shots { display: grid; gap: 28px; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); }
+  .shots figure { margin: 0; }
+  .shots img { display: block; width: 100%; height: auto; border-radius: 22px; box-shadow: 0 14px 22px rgba(0,0,0,.35); }
+  .shots figcaption { margin-top: 12px; font-size: 1rem; }
+
+  footer { margin: 96px 0 0; padding: 28px 0 48px; border-top: 1px solid var(--mat-line); font-size: 1rem; display: flex; flex-wrap: wrap; gap: 8px 28px; justify-content: space-between; }
+  footer p { margin: 0; }
+
+  @media (prefers-reduced-motion: reduce) { .print, .button, .duo, .duo .flap { transition: none; } .print:hover { transform: none; } html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="hero">
+    <div>
+      <h1 class="tape">HANDMEDOWN</h1>
+      <p class="lede">Ten old cameras for your iPhone. Hold one, press its buttons, and keep what it takes in a drawer of prints.</p>
+      <div class="get">
+        <a class="button go" href="https://testflight.apple.com/join/16udURQ9">GET THE BETA ON TESTFLIGHT</a>
+        <a class="button" href="https://github.com/mikecerisano/hand-me-down">SOURCE ON GITHUB</a>
+      </div>
+      <p class="note">Free. No accounts, no ads, nothing leaves your phone.</p>
+    </div>
+    <div class="stage">
+      <button class="duo closed" id="duo" type="button" aria-pressed="false" aria-label="iPhone Duo, closed: the camera. Press to open it to the drawer.">
+        <span class="lower"></span>
+        <span class="flap"><span class="inside"></span><span class="cover"></span></span>
+      </button>
+      <p class="hint" id="hint">Closed, it is the camera. Tap to open the drawer.</p>
+    </div>
+  </header>
+
+  <main>
+    <ul class="prints" aria-label="The cameras">
+      <li class="print"><img src="screenshots/pink-compact.jpg" alt="Pixie P80, a pink compact digital camera" width="1100" height="756"><h3>Pixie P80, 2008</h3><p>Bright, clean colour and a hard little flash.</p></li>
+      <li class="print"><img src="screenshots/disposable.jpg" alt="FunSnap 27, a yellow and green disposable camera" width="1100" height="756" loading="lazy"><h3>FunSnap 27, 1996</h3><p>Wind it on. 27 exposures, grain and a warm glow.</p></li>
+      <li class="print"><img src="screenshots/instant.jpg" alt="Popprint, a mint instant camera" width="1100" height="756" loading="lazy"><h3>Popprint, 1999</h3><p>Square instant prints, soft and creamy.</p></li>
+      <li class="print"><img src="screenshots/toy.jpg" alt="Bloop Jr., a blue kids' toy camera with eyes" width="1100" height="756" loading="lazy"><h3>Bloop Jr., 2006</h3><p>A kids' camera. Tiny, loud, very few pixels.</p></li>
+      <li class="print"><img src="screenshots/camcorder.jpg" alt="TapeMate DV, a black tape camcorder" width="1100" height="756" loading="lazy"><h3>TapeMate DV, 2001</h3><p>Tape video: smeared colour and scan lines.</p></li>
+      <li class="print"><img src="screenshots/flip-phone.jpg" alt="Pocketron, a purple handheld console camera" width="1100" height="756" loading="lazy"><h3>Pocketron, 2001</h3><p>Four shades of green, made of dots.</p></li>
+      <li class="print"><img src="screenshots/bw-rangefinder.jpg" alt="Kestrel II, a chrome and leather rangefinder" width="1100" height="756" loading="lazy"><h3>Kestrel II, 1957</h3><p>Black and white, deep contrast, fine grain.</p></li>
+      <li class="print"><img src="screenshots/silver-brick.jpg" alt="Argenta 2.0, a silver two-megapixel digital camera" width="1100" height="756" loading="lazy"><h3>Argenta 2.0, 2002</h3><p>Two megapixels of electric sky and neon grass.</p></li>
+      <li class="print"><img src="screenshots/tough.jpg" alt="Rhino WP, a yellow waterproof camera" width="1100" height="756" loading="lazy"><h3>Rhino WP, 2009</h3><p>Waterproof, shockproof, a bit soft in one corner.</p></li>
+      <li class="print"><img src="screenshots/superzoom.jpg" alt="Vesper 35, a champagne pocket film camera" width="1100" height="756" loading="lazy"><h3>Vesper 35, 1994</h3><p>The pocket film camera whose pictures just look right.</p></li>
+    </ul>
+
+    <section>
+      <h2>How it works</h2>
+      <div class="cols">
+        <div><h3>Each camera is a thing you hold</h3><p>A 3D body with real buttons, dials and a flash that charges. It tilts in your hand and sounds like what it is: every sound is a recording of a real camera.</p></div>
+        <div><h3>The picture is made the way that camera made it</h3><p>Lens, then sensor or film, then whatever the camera did to tidy up. Not a filter on top of a phone photo.</p></div>
+        <div><h3>Prints go in the drawer</h3><p>Pick one up, write on it, turn it over, re-print it as any other camera, or put it back as shot. Your original is always kept.</p></div>
+        <div><h3>More cameras turn up</h3><p>You start with a few. The rest are found as you shoot.</p></div>
+      </div>
+    </section>
+
+    <section>
+      <h2>The drawer</h2>
+      <div class="shots">
+        <figure><img src="screenshots/drawer.jpg" alt="The drawer: prints from different cameras lying on wood" width="756" height="1100" loading="lazy"><figcaption>Everything you shoot lands here as a print.</figcaption></figure>
+        <figure><img src="screenshots/view.jpg" alt="One print held up, with buttons to save, share and edit it" width="756" height="1100" loading="lazy"><figcaption>Pick one up to caption, save or share it.</figcaption></figure>
+        <figure><img src="screenshots/edit.jpg" alt="The editor: the same picture offered as each camera would have taken it" width="756" height="1100" loading="lazy"><figcaption>Re-print it as any camera you have found.</figcaption></figure>
+      </div>
+    </section>
+
+    <section>
+      <h2>Made for iPhone Duo, works on any iPhone</h2>
+      <div class="cols">
+        <p>Closed, iPhone Duo is the camera. Open, it is the drawer. On any other iPhone you get both, one at a time. It also opens from the Lock Screen, so the shot is never far away.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <p>HandMeDown is free. The cameras are invented: none is a real product.</p>
+    <p><a href="https://github.com/mikecerisano/hand-me-down">GitHub</a></p>
+  </footer>
+</div>
+<script>
+  (function () {
+    var duo = document.getElementById('duo'), hint = document.getElementById('hint');
+    function set(open) {
+      duo.classList.toggle('closed', !open);
+      duo.setAttribute('aria-pressed', open ? 'true' : 'false');
+      duo.setAttribute('aria-label', open ? 'iPhone Duo, open: the drawer. Press to close it to the camera.' : 'iPhone Duo, closed: the camera. Press to open it to the drawer.');
+      hint.textContent = open ? 'Open, it is the drawer. Tap to close it.' : 'Closed, it is the camera. Tap to open the drawer.';
+    }
+    duo.addEventListener('click', function () { set(duo.classList.contains('closed')); });
+    if (location.hash === '#open') { duo.style.transition = 'none'; duo.querySelector('.flap').style.transition = 'none'; set(true); return; }
+    // Opens once by itself, so it is clear that it does.
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) setTimeout(function () { if (duo.classList.contains('closed')) set(true); }, 1600);
+  })();
+</script>
+</body>
+</html>

@@ -5,14 +5,23 @@ disposable, an instant camera, a kids' toy camera, a tape camcorder and more. Ea
 hold and press, with its own lens, sensor or film, flash, sounds and quirks. Pictures land in a drawer of
 prints you can pick up, caption, re-print as another camera, and save.
 
-Free. Made for the folding iPhone (closed, it is the camera; open, it is the drawer) and works on any iPhone.
+Free. Made for iPhone Duo (closed, it is the camera; open, it is the drawer) and works on any iPhone.
 
-**TestFlight beta:** public link coming shortly.
+**[Get the beta on TestFlight](https://testflight.apple.com/join/16udURQ9)** · [Website](https://mikecerisano.github.io/hand-me-down/)
 
 | | |
 |---|---|
 | ![Pixie P80](docs/screenshots/pink-compact.jpg) | ![Bloop Jr.](docs/screenshots/toy.jpg) |
 | ![TapeMate DV](docs/screenshots/camcorder.jpg) | ![Vesper 35](docs/screenshots/superzoom.jpg) |
+| ![FunSnap 27](docs/screenshots/disposable.jpg) | ![Popprint](docs/screenshots/instant.jpg) |
+| ![Pocketron](docs/screenshots/flip-phone.jpg) | ![Kestrel II](docs/screenshots/bw-rangefinder.jpg) |
+| ![Argenta 2.0](docs/screenshots/silver-brick.jpg) | ![Rhino WP](docs/screenshots/tough.jpg) |
+
+The drawer, a print in hand, and re-printing it as another camera:
+
+| | | |
+|---|---|---|
+| ![The drawer](docs/screenshots/drawer.jpg) | ![A print in hand](docs/screenshots/view.jpg) | ![Re-printing as another camera](docs/screenshots/edit.jpg) |
 
 ## The cameras
 

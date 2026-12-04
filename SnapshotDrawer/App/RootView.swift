@@ -28,12 +28,12 @@ struct RootView<Camera: View, Scrapbook: View>: View {
                             camera()
                                 .aspectRatio(678.0 / 466.0, contentMode: .fit)
                                 .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
-                            Button("JUNK DRAWER  ›") {
+                            Button("DRAWER  ›") {
                                 Feedback.drawer()
                                 withAnimation(.easeInOut(duration: 0.3)) { padDrawer = true }
                             }
                             .buttonStyle(LabelTape(tape: .red, size: 16, lean: -0.8))
-                            .accessibilityLabel("Open the junk drawer")
+                            .accessibilityLabel("Open the drawer")
                             .padding(.vertical, 18)
                             Spacer(minLength: 0)
                         }
@@ -52,7 +52,7 @@ struct RootView<Camera: View, Scrapbook: View>: View {
                                     withAnimation(.easeInOut(duration: 0.3)) { padDrawer = true }
                                 }
                                 .buttonStyle(LabelTape(tape: .red, size: 12, lean: -0.8))
-                                .accessibilityLabel("Open the junk drawer")
+                                .accessibilityLabel("Open the drawer")
                                 .fixedSize().offset(x: 96)
                             }
                             .transition(.opacity)

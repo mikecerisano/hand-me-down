@@ -409,7 +409,7 @@ struct ScrapbookView: View {
 
     @ViewBuilder private var titleAndCount: some View {
         // Handwriting is kept for what is written on prints. Everything else is label tape or plain type.
-        Text("JUNK DRAWER").modifier(Taped(tape: .red, size: 17, lean: -1.2))
+        Text("HANDMEDOWN").modifier(Taped(tape: .red, size: 17, lean: -1.2))
             .accessibilityLabel("HandMeDown")
         Text(summary).font(.custom("AvenirNext-Medium", size: 14)).fixedSize()
             .accessibilityAddTraits(.isHeader)
@@ -1460,7 +1460,7 @@ private struct PrintViewer: View {
         if !record.isVideo, let image = model.large[record.id] {
             let picture = Image(decorative: image, scale: 1)
             // What is shared is the print itself, on its paper, as it lies in the drawer.
-            ShareLink(item: PrintOnPaper(record: record, image: image), preview: SharePreview("A print from the junk drawer", image: picture)) { Text("SHARE") }
+            ShareLink(item: PrintOnPaper(record: record, image: image), preview: SharePreview("A print from the drawer", image: picture)) { Text("SHARE") }
                 .buttonStyle(LabelTape(size: 13, lean: -0.5)).accessibilityLabel("Share")
         }
     }
@@ -1671,7 +1671,7 @@ private struct PrintBack: View {
             GeometryReader { geometry in
                 VStack(alignment: .leading, spacing: 22) {
                     ForEach(0..<14, id: \.self) { row in
-                        Text(String(repeating: "JUNK DRAWER PAPER      ", count: 6))
+                        Text(String(repeating: "HANDMEDOWN PAPER      ", count: 6))
                             .font(.system(size: 11, weight: .semibold)).tracking(2)
                             .foregroundStyle(Color(red: 0.55, green: 0.62, blue: 0.75).opacity(0.28))
                             .fixedSize()
