@@ -27,3 +27,8 @@ licence checked on the sound's own page. The originals, at full quality, need a 
 | `shutter-phone.wav`, `shutter-camcorder.wav` | "Camera focus.oga" mixed with "261007 polecatz camera-canon-5d-iii.wav", re-pitched and filtered | Lycopene579, Polecatz | Wikimedia Commons | CC0 |
 
 Starting and stopping a video uses the phone's own system sounds.
+
+## Sample photo
+
+The website's example pictures (`docs/examples`) are one photograph run through each camera's look: "Tabby cat in
+Christmas tree" by Mikael Häggström, CC0, commons.wikimedia.org/wiki/File:Tabby_cat_in_Christmas_tree.jpg.

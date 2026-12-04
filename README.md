@@ -17,6 +17,12 @@ Free. Made for iPhone Duo (closed, it is the camera; open, it is the drawer) and
 | ![Pocketron](docs/screenshots/flip-phone.jpg) | ![Kestrel II](docs/screenshots/bw-rangefinder.jpg) |
 | ![Argenta 2.0](docs/screenshots/silver-brick.jpg) | ![Rhino WP](docs/screenshots/tough.jpg) |
 
+One photo, as four of the cameras take it (Pixie P80, FunSnap 27, Pocketron, Kestrel II):
+
+| | | | |
+|---|---|---|---|
+| ![Pixie P80](docs/examples/pink-compact.jpg) | ![FunSnap 27](docs/examples/disposable.jpg) | ![Pocketron](docs/examples/flip-phone.jpg) | ![Kestrel II](docs/examples/bw-rangefinder.jpg) |
+
 The drawer, a print in hand, and re-printing it as another camera:
 
 | | | |

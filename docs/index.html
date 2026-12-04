@@ -84,7 +84,15 @@
   .note { font-size: 1rem; opacity: .8; }
 
   /* Prints, dealt onto the mat. */
-  .prints { list-style: none; padding: 0; margin: 64px 0 0; display: grid; gap: 34px 26px; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); }
+  .try { margin: 64px 0 0; font-size: 1.125rem; }
+  .try .touch { display: none; }
+  @media (hover: none) { .try .hover { display: none; } .try .touch { display: inline; } }
+  /* Each camera, and under it one picture as that camera takes it. */
+  .shot { display: block; position: relative; width: 100%; padding: 0; border: 0; background: #000; cursor: pointer; border-radius: 2px; overflow: hidden; }
+  .shot .example { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .25s ease; aspect-ratio: auto; }
+  .shot.on .example { opacity: 1; }
+  @media (hover: hover) { .shot:hover .example, .shot:focus-visible .example { opacity: 1; } }
+  .prints { list-style: none; padding: 0; margin: 22px 0 0; display: grid; gap: 34px 26px; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); }
   .print { background: var(--paper); color: var(--ink); padding: 12px 12px 14px; border-radius: 3px; box-shadow: 0 14px 22px rgba(0,0,0,.35), 0 2px 3px rgba(0,0,0,.3); transition: transform .18s ease; }
   .print img { display: block; width: 100%; height: auto; aspect-ratio: 1100 / 756; background: #000; border-radius: 2px; }
   .print h3 { font: 400 1.7rem/1.1 "Gochi Hand", cursive; margin: 10px 2px 0; }
@@ -109,7 +117,7 @@
   footer { margin: 96px 0 0; padding: 28px 0 48px; border-top: 1px solid var(--mat-line); font-size: 1rem; display: flex; flex-wrap: wrap; gap: 8px 28px; justify-content: space-between; }
   footer p { margin: 0; }
 
-  @media (prefers-reduced-motion: reduce) { .print, .button, .duo, .duo .flap { transition: none; } .print:hover { transform: none; } html { scroll-behavior: auto; } }
+  @media (prefers-reduced-motion: reduce) { .print, .button, .duo, .duo .flap, .shot .example { transition: none; } .print:hover { transform: none; } html { scroll-behavior: auto; } }
 </style>
 </head>
 <body>
@@ -134,17 +142,18 @@
   </header>
 
   <main>
+    <p class="try"><span class="hover">Hover over a camera</span><span class="touch">Tap a camera</span> to see a picture it took.</p>
     <ul class="prints" aria-label="The cameras">
-      <li class="print"><img src="screenshots/pink-compact.jpg" alt="Pixie P80, a pink compact digital camera" width="1100" height="756"><h3>Pixie P80, 2008</h3><p>Bright, clean colour and a hard little flash.</p></li>
-      <li class="print"><img src="screenshots/disposable.jpg" alt="FunSnap 27, a yellow and green disposable camera" width="1100" height="756" loading="lazy"><h3>FunSnap 27, 1996</h3><p>Wind it on. 27 exposures, grain and a warm glow.</p></li>
-      <li class="print"><img src="screenshots/instant.jpg" alt="Popprint, a mint instant camera" width="1100" height="756" loading="lazy"><h3>Popprint, 1999</h3><p>Square instant prints, soft and creamy.</p></li>
-      <li class="print"><img src="screenshots/toy.jpg" alt="Bloop Jr., a blue kids' toy camera with eyes" width="1100" height="756" loading="lazy"><h3>Bloop Jr., 2006</h3><p>A kids' camera. Tiny, loud, very few pixels.</p></li>
-      <li class="print"><img src="screenshots/camcorder.jpg" alt="TapeMate DV, a black tape camcorder" width="1100" height="756" loading="lazy"><h3>TapeMate DV, 2001</h3><p>Tape video: smeared colour and scan lines.</p></li>
-      <li class="print"><img src="screenshots/flip-phone.jpg" alt="Pocketron, a purple handheld console camera" width="1100" height="756" loading="lazy"><h3>Pocketron, 2001</h3><p>Four shades of green, made of dots.</p></li>
-      <li class="print"><img src="screenshots/bw-rangefinder.jpg" alt="Kestrel II, a chrome and leather rangefinder" width="1100" height="756" loading="lazy"><h3>Kestrel II, 1957</h3><p>Black and white, deep contrast, fine grain.</p></li>
-      <li class="print"><img src="screenshots/silver-brick.jpg" alt="Argenta 2.0, a silver two-megapixel digital camera" width="1100" height="756" loading="lazy"><h3>Argenta 2.0, 2002</h3><p>Two megapixels of electric sky and neon grass.</p></li>
-      <li class="print"><img src="screenshots/tough.jpg" alt="Rhino WP, a yellow waterproof camera" width="1100" height="756" loading="lazy"><h3>Rhino WP, 2009</h3><p>Waterproof, shockproof, a bit soft in one corner.</p></li>
-      <li class="print"><img src="screenshots/superzoom.jpg" alt="Vesper 35, a champagne pocket film camera" width="1100" height="756" loading="lazy"><h3>Vesper 35, 1994</h3><p>The pocket film camera whose pictures just look right.</p></li>
+      <li class="print"><button class="shot" type="button" aria-pressed="false" aria-label="Pixie P80: show a picture it took"><img src="screenshots/pink-compact.jpg" alt="Pixie P80, a pink compact digital camera" width="1100" height="756"><img class="example" src="examples/pink-compact.jpg" alt="A cat in a Christmas tree, as the Pixie P80 takes it" width="1100" height="825" loading="lazy"></button><h3>Pixie P80, 2008</h3><p>Bright, clean colour and a hard little flash.</p></li>
+      <li class="print"><button class="shot" type="button" aria-pressed="false" aria-label="FunSnap 27: show a picture it took"><img src="screenshots/disposable.jpg" alt="FunSnap 27, a yellow and green disposable camera" width="1100" height="756" loading="lazy"><img class="example" src="examples/disposable.jpg" alt="A cat in a Christmas tree, as the FunSnap 27 takes it" width="1100" height="825" loading="lazy"></button><h3>FunSnap 27, 1996</h3><p>Wind it on. 27 exposures, grain and a warm glow.</p></li>
+      <li class="print"><button class="shot" type="button" aria-pressed="false" aria-label="Popprint: show a picture it took"><img src="screenshots/instant.jpg" alt="Popprint, a mint instant camera" width="1100" height="756" loading="lazy"><img class="example" src="examples/instant.jpg" alt="A cat in a Christmas tree, as the Popprint takes it" width="1100" height="825" loading="lazy"></button><h3>Popprint, 1999</h3><p>Square instant prints, soft and creamy.</p></li>
+      <li class="print"><button class="shot" type="button" aria-pressed="false" aria-label="Bloop Jr.: show a picture it took"><img src="screenshots/toy.jpg" alt="Bloop Jr., a blue kids' toy camera with eyes" width="1100" height="756" loading="lazy"><img class="example" src="examples/toy.jpg" alt="A cat in a Christmas tree, as the Bloop Jr. takes it" width="1100" height="825" loading="lazy"></button><h3>Bloop Jr., 2006</h3><p>A kids' camera. Tiny, loud, very few pixels.</p></li>
+      <li class="print"><button class="shot" type="button" aria-pressed="false" aria-label="TapeMate DV: show a picture it took"><img src="screenshots/camcorder.jpg" alt="TapeMate DV, a black tape camcorder" width="1100" height="756" loading="lazy"><img class="example" src="examples/camcorder.jpg" alt="A cat in a Christmas tree, as the TapeMate DV takes it" width="1100" height="825" loading="lazy"></button><h3>TapeMate DV, 2001</h3><p>Tape video: smeared colour and scan lines.</p></li>
+      <li class="print"><button class="shot" type="button" aria-pressed="false" aria-label="Pocketron: show a picture it took"><img src="screenshots/flip-phone.jpg" alt="Pocketron, a purple handheld console camera" width="1100" height="756" loading="lazy"><img class="example" src="examples/flip-phone.jpg" alt="A cat in a Christmas tree, as the Pocketron takes it" width="1100" height="825" loading="lazy"></button><h3>Pocketron, 2001</h3><p>Four shades of green, made of dots.</p></li>
+      <li class="print"><button class="shot" type="button" aria-pressed="false" aria-label="Kestrel II: show a picture it took"><img src="screenshots/bw-rangefinder.jpg" alt="Kestrel II, a chrome and leather rangefinder" width="1100" height="756" loading="lazy"><img class="example" src="examples/bw-rangefinder.jpg" alt="A cat in a Christmas tree, as the Kestrel II takes it" width="1100" height="825" loading="lazy"></button><h3>Kestrel II, 1957</h3><p>Black and white, deep contrast, fine grain.</p></li>
+      <li class="print"><button class="shot" type="button" aria-pressed="false" aria-label="Argenta 2.0: show a picture it took"><img src="screenshots/silver-brick.jpg" alt="Argenta 2.0, a silver two-megapixel digital camera" width="1100" height="756" loading="lazy"><img class="example" src="examples/silver-brick.jpg" alt="A cat in a Christmas tree, as the Argenta 2.0 takes it" width="1100" height="825" loading="lazy"></button><h3>Argenta 2.0, 2002</h3><p>Two megapixels of electric sky and neon grass.</p></li>
+      <li class="print"><button class="shot" type="button" aria-pressed="false" aria-label="Rhino WP: show a picture it took"><img src="screenshots/tough.jpg" alt="Rhino WP, a yellow waterproof camera" width="1100" height="756" loading="lazy"><img class="example" src="examples/tough.jpg" alt="A cat in a Christmas tree, as the Rhino WP takes it" width="1100" height="825" loading="lazy"></button><h3>Rhino WP, 2009</h3><p>Waterproof, shockproof, a bit soft in one corner.</p></li>
+      <li class="print"><button class="shot" type="button" aria-pressed="false" aria-label="Vesper 35: show a picture it took"><img src="screenshots/superzoom.jpg" alt="Vesper 35, a champagne pocket film camera" width="1100" height="756" loading="lazy"><img class="example" src="examples/superzoom.jpg" alt="A cat in a Christmas tree, as the Vesper 35 takes it" width="1100" height="825" loading="lazy"></button><h3>Vesper 35, 1994</h3><p>The pocket film camera whose pictures just look right.</p></li>
     </ul>
 
     <section>
@@ -176,6 +185,7 @@
 
   <footer>
     <p>HandMeDown is free. The cameras are invented: none is a real product.</p>
+    <p>Sample photo: “Tabby cat in Christmas tree” by Mikael Häggström, public domain (CC0), <a href="https://commons.wikimedia.org/wiki/File:Tabby_cat_in_Christmas_tree.jpg">Wikimedia Commons</a>.</p>
     <p><a href="https://github.com/mikecerisano/hand-me-down">GitHub</a></p>
   </footer>
 </div>
@@ -188,6 +198,12 @@
       duo.setAttribute('aria-label', open ? 'iPhone Duo, open: the drawer. Press to close it to the camera.' : 'iPhone Duo, closed: the camera. Press to open it to the drawer.');
       hint.textContent = open ? 'Open, it is the drawer. Tap to close it.' : 'Closed, it is the camera. Tap to open the drawer.';
     }
+    document.querySelectorAll('.shot').forEach(function (shot) {
+      shot.addEventListener('click', function () {
+        var on = !shot.classList.contains('on');
+        shot.classList.toggle('on', on); shot.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+    });
     duo.addEventListener('click', function () { set(duo.classList.contains('closed')); });
     if (location.hash === '#open') { duo.style.transition = 'none'; duo.querySelector('.flap').style.transition = 'none'; set(true); return; }
     // Opens once by itself, so it is clear that it does.
