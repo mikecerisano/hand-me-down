@@ -28,7 +28,16 @@ licence checked on the sound's own page. The originals, at full quality, need a 
 
 Starting and stopping a video uses the phone's own system sounds.
 
-## Sample photo
+## Sample photos
 
-The website's example pictures (`docs/examples`) are one photograph run through each camera's look: "Tabby cat in
-Christmas tree" by Mikael Häggström, CC0, commons.wikimedia.org/wiki/File:Tabby_cat_in_Christmas_tree.jpg.
+The pictures in the website's screenshots and examples are public-domain (CC0) photographs from Wikimedia Commons,
+run through the app's cameras:
+
+- "Tabby cat in Christmas tree" by Mikael Häggström, M.D., CC0
+- "Golden Retrievers in back of a truck" by Kurt Kaiser, CC0
+- "Birthday cake with seven candles" by Jeevan Singla, CC0
+- "Dusty pink car at night in Yucca Valley, California - 51419816495" by ~filth~filler~, CC0
+- "Ice cream waffle cone" by MarkBuckawicki, CC0
+- "Summer Is Coming (157859503)" by Mike Rodriguez, CC0
+- "Neon signs in Dotonbori at night,16th August 2014 (3)" by Tokumeigakarinoaoshima, CC0
+- "Happy birthday candles (Unsplash)" by Stephanie McCabe stephaniemccabe, CC0

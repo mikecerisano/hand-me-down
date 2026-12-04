@@ -352,6 +352,17 @@ struct ScrapbookView: View {
         .task {
             await model.reload()
             #if DEBUG
+            // `-bringIn <folder>` prints every picture in a folder, each as the camera its name ends with
+            // (`01__toy.jpg`), for filling the drawer before a screenshot.
+            if let folder = UserDefaults.standard.string(forKey: "bringIn"),
+               let names = try? FileManager.default.contentsOfDirectory(atPath: folder).sorted() {
+                for name in names where name.hasSuffix(".jpg") {
+                    let camera = name.dropLast(4).components(separatedBy: "__").last ?? "pink-compact"
+                    if let data = FileManager.default.contents(atPath: folder + "/" + name) {
+                        await model.bringIn(data, fileExtension: "jpg", camera: camera)
+                    }
+                }
+            }
             // `-viewFirst YES` picks up the first print straight away, for checking the viewer in the simulator.
             if UserDefaults.standard.bool(forKey: "viewFirst") { selected = model.records.first }
             // `-arrive <camera id>` plays that camera's print arriving on its own, for checking each entrance.

@@ -61,8 +61,24 @@ actor DemoCamera: CameraCapturing {
         continuation.yield(CameraFrame(image: scene(), time: CMTime(value: tickCount * 66, timescale: 1000)))
     }
 
+    /// `-demoPicture <file>` puts a photograph in front of the stand-in camera, for screenshots.
+    private static let picture: CIImage? = {
+        guard let path = UserDefaults.standard.string(forKey: "demoPicture"), let image = CIImage(contentsOf: URL(fileURLWithPath: path)) else { return nil }
+        let fill = max(1440 / image.extent.width, 1080 / image.extent.height)
+        let scaled = image.transformed(by: CGAffineTransform(scaleX: fill, y: fill))
+        let crop = CGRect(x: scaled.extent.midX - 720, y: scaled.extent.midY - 540, width: 1440, height: 1080)
+        return scaled.cropped(to: crop).transformed(by: CGAffineTransform(translationX: -crop.minX, y: -crop.minY))
+    }()
+
     private func scene() -> CIImage {
         let bounds = CGRect(origin: .zero, size: size)
+        if let picture = Self.picture {
+            guard zoom > 1 else { return picture }
+            let crop = bounds.insetBy(dx: size.width * (1 - 1 / zoom) / 2, dy: size.height * (1 - 1 / zoom) / 2)
+            return picture.cropped(to: crop)
+                .transformed(by: CGAffineTransform(translationX: -crop.minX, y: -crop.minY))
+                .transformed(by: CGAffineTransform(scaleX: zoom, y: zoom))
+        }
         func block(_ color: CIColor, _ rect: CGRect) -> CIImage { CIImage(color: color).cropped(to: rect) }
         func disc(_ color: CIColor, x: CGFloat, y: CGFloat, radius: CGFloat) -> CIImage {
             let gradient = CIFilter.radialGradient()

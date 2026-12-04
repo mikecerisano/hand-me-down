@@ -25,9 +25,11 @@ One photo, as four of the cameras take it (Pixie P80, FunSnap 27, Pocketron, Kes
 
 The drawer, a print in hand, and re-printing it as another camera:
 
-| | | |
-|---|---|---|
-| ![The drawer](docs/screenshots/drawer.jpg) | ![A print in hand](docs/screenshots/view.jpg) | ![Re-printing as another camera](docs/screenshots/edit.jpg) |
+![The drawer](docs/screenshots/drawer.jpg)
+
+| | |
+|---|---|
+| ![A print in hand](docs/screenshots/view.jpg) | ![Re-printing as another camera](docs/screenshots/edit.jpg) |
 
 ## The cameras
 
