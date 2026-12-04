@@ -1,0 +1,321 @@
+@preconcurrency import AVFoundation
+import Photos
+import CoreImage
+import Foundation
+
+enum DeviceCameraError: Error { case noCamera, cannotConfigure, noData }
+
+/// The real camera: the wide camera on either face of the phone, RAW when the phone offers it, and the microphone for video.
+final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
+    let frames: AsyncStream<CameraFrame>
+    private let frameContinuation: AsyncStream<CameraFrame>.Continuation
+    let audio: AsyncStream<AudioChunk>
+    private let audioContinuation: AsyncStream<AudioChunk>.Continuation
+
+    // Everything below is touched only on `queue`.
+    private let queue = DispatchQueue(label: "app.snapshotdrawer.camera")
+    private let session = AVCaptureSession()
+    private let photoOutput = AVCapturePhotoOutput()
+    private let videoOutput = AVCaptureVideoDataOutput()
+    private var device: AVCaptureDevice?
+    private var videoInput: AVCaptureDeviceInput?
+    private var audioInput: AVCaptureDeviceInput?
+    private let audioOutput = AVCaptureAudioDataOutput()
+    private let soundQueue = DispatchQueue(label: "app.snapshotdrawer.sound")
+    private var front = false
+    private var configured = false
+    private var inFlight: [Int64: PhotoDelegate] = [:]
+
+    /// Rotation that makes the picture upright in the landscape the phone is held in.
+    private let rotationAngle: CGFloat
+    /// Set on an iPad, which is held every way up. Nil leaves the fixed turn above.
+    private var turn: ScreenTurn?
+    /// True while pictures come off the sensor tall. Read from the frame queue; a stale read costs one frame.
+    private nonisolated(unsafe) var tall = false
+
+    func turned(to orientation: ScreenTurn) async {
+        _ = try? await onQueue {
+            self.turn = orientation
+            self.tall = orientation == .portrait || orientation == .upsideDown
+            if self.configured { self.orientConnections() }
+        }
+    }
+
+    init(rotationAngle: CGFloat = 0) {
+        self.rotationAngle = rotationAngle
+        (frames, frameContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
+        (audio, audioContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(64))
+    }
+
+    var isFront: Bool {
+        get async { (try? await onQueue { self.front }) ?? false }
+    }
+
+    func setFront(_ wanted: Bool) async throws {
+        try await onQueue {
+            guard self.configured, wanted != self.front else { return }
+            guard let camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: wanted ? .front : .back) else {
+                throw DeviceCameraError.noCamera
+            }
+            let input = try AVCaptureDeviceInput(device: camera)
+            self.session.beginConfiguration()
+            defer { self.session.commitConfiguration() }
+            if let old = self.videoInput { self.session.removeInput(old) }
+            guard self.session.canAddInput(input) else {
+                // Put the old camera back rather than leave the session with none.
+                if let old = self.videoInput, self.session.canAddInput(old) { self.session.addInput(old) }
+                throw DeviceCameraError.cannotConfigure
+            }
+            self.session.addInput(input)
+            // A change of lens can quietly switch these off again.
+            if self.photoOutput.isZeroShutterLagSupported { self.photoOutput.isZeroShutterLagEnabled = true }
+            if self.photoOutput.isResponsiveCaptureSupported { self.photoOutput.isResponsiveCaptureEnabled = true }
+            self.videoInput = input
+            self.device = camera
+            self.front = wanted
+            self.orientConnections()
+        }
+    }
+
+    func startAudio() async -> Bool {
+        // Never ask here: a question appearing while the shutter is held freezes the shot. It is asked at first launch.
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return false }
+        return (try? await onQueue {
+            guard self.audioInput == nil, let microphone = AVCaptureDevice.default(for: .audio) else { return self.audioInput != nil }
+            let input = try AVCaptureDeviceInput(device: microphone)
+            self.session.beginConfiguration()
+            defer { self.session.commitConfiguration() }
+            guard self.session.canAddInput(input) else { return false }
+            self.session.addInput(input)
+            self.audioInput = input
+            if !self.session.outputs.contains(self.audioOutput), self.session.canAddOutput(self.audioOutput) {
+                self.audioOutput.setSampleBufferDelegate(self, queue: self.soundQueue)
+                self.session.addOutput(self.audioOutput)
+            }
+            return true
+        }) ?? false
+    }
+
+    /// Lets go of the microphone, so the phone's recording indicator goes out between videos.
+    func stopAudio() async {
+        try? await onQueue {
+            guard let input = self.audioInput else { return }
+            self.session.beginConfiguration()
+            self.session.removeInput(input)
+            self.session.removeOutput(self.audioOutput)
+            self.session.commitConfiguration()
+            self.audioInput = nil
+        }
+    }
+
+    func access() async -> CameraAccess {
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized: .allowed
+        case .notDetermined: .undetermined
+        default: .denied
+        }
+    }
+
+    func requestAccess() async -> CameraAccess {
+        await AVCaptureDevice.requestAccess(for: .video) ? .allowed : .denied
+    }
+
+    func askForEverythingElse() async {
+        // The camera on the lock screen may not put questions to anyone: they are asked in the app.
+        #if LOCKSCREEN
+        return
+        #else
+        if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+            _ = await AVCaptureDevice.requestAccess(for: .audio)
+        }
+        // Photos is asked for when a print is first saved there, not before the first picture.
+        #endif
+    }
+
+    func start() async throws {
+        try await onQueue {
+            try self.configureIfNeeded()
+            if !self.session.isRunning { self.session.startRunning() }
+        }
+    }
+
+    func stop() async {
+        try? await onQueue {
+            if self.session.isRunning { self.session.stopRunning() }
+        }
+    }
+
+    var needsHoldingStill: Bool {
+        get async { (try? await onQueue { self.isDim }) ?? false }
+    }
+
+    var supportsRAW: Bool {
+        get async { (try? await onQueue { self.bayerRAWFormat != nil }) ?? false }
+    }
+
+    func setZoom(_ factor: CGFloat) async {
+        try? await onQueue {
+            guard let device = self.device else { return }
+            let limit = min(4, device.maxAvailableVideoZoomFactor)
+            try device.lockForConfiguration()
+            device.videoZoomFactor = min(limit, max(1, factor))
+            device.unlockForConfiguration()
+        }
+    }
+
+    func capture(flash: Bool) async throws -> CapturedOriginal {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                // Asking an unconfigured output for a photo raises an exception, so refuse instead.
+                guard self.configured, self.session.isRunning else {
+                    continuation.resume(throwing: DeviceCameraError.cannotConfigure)
+                    return
+                }
+                // Facing you, the screen is the flash and is already lit: the phone must not add one of its own.
+                let useFlash = flash && !self.front && self.photoOutput.supportedFlashModes.contains(.on)
+                // In good light the picture is the sensor's own, unprocessed, for the look to start from.
+                // In the dark one unprocessed frame is mostly noise, so the phone is asked for its best
+                // many-frame picture instead, and the look is laid on that. A flash makes its own light.
+                // The sensor's own picture is only to be had with no zoom on the lens: asking for one zoomed in stops the app.
+                let zoomed = (self.device?.videoZoomFactor ?? 1) != 1 || (self.device?.isRampingVideoZoom ?? false)
+                let raw = (self.isDim && !flash) || zoomed ? nil : self.bayerRAWFormat
+                let settings: AVCapturePhotoSettings
+                if let raw {
+                    settings = AVCapturePhotoSettings(rawPixelFormatType: raw)
+                    // Required of an unprocessed picture; anything else is refused outright.
+                    settings.photoQualityPrioritization = .speed
+                } else {
+                    settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
+                    settings.photoQualityPrioritization = self.photoOutput.maxPhotoQualityPrioritization
+                }
+                settings.flashMode = useFlash ? .on : .off
+                // The camera's own recorded shutter is the sound; the phone's would play over it.
+                if self.photoOutput.isShutterSoundSuppressionSupported { settings.isShutterSoundSuppressionEnabled = true }
+                let id = settings.uniqueID
+                let delegate = PhotoDelegate(fileExtension: raw == nil ? "heic" : "dng", flashFired: flash && (useFlash || self.front)) { result in
+                    self.queue.async { self.inFlight[id] = nil }
+                    continuation.resume(with: result)
+                }
+                self.inFlight[id] = delegate
+                self.photoOutput.capturePhoto(with: settings, delegate: delegate)
+            }
+        }
+    }
+
+    // MARK: Queue-confined
+
+    /// True when the lens is wide open on the light it has: the sensor turned most of the way up, or a slow shutter.
+    private var isDim: Bool {
+        guard let device else { return false }
+        return Self.isDim(iso: device.iso, highestISO: device.activeFormat.maxISO, shutter: device.exposureDuration.seconds)
+    }
+
+    static func isDim(iso: Float, highestISO: Float, shutter: Double) -> Bool {
+        iso >= highestISO * 0.4 || shutter >= 1.0 / 20
+    }
+
+    private var bayerRAWFormat: OSType? {
+        photoOutput.availableRawPhotoPixelFormatTypes.first { AVCapturePhotoOutput.isBayerRAWPixelFormat($0) }
+    }
+
+    private func configureIfNeeded() throws {
+        guard !configured else { return }
+        guard let camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) else {
+            throw DeviceCameraError.noCamera
+        }
+        let input = try AVCaptureDeviceInput(device: camera)
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        session.sessionPreset = .photo
+        guard session.canAddInput(input), session.canAddOutput(photoOutput), session.canAddOutput(videoOutput) else {
+            throw DeviceCameraError.cannotConfigure
+        }
+        session.addInput(input)
+        videoInput = input
+        session.addOutput(photoOutput)
+        // The picture is the moment the button was pressed, not a moment after, wherever the phone can manage that.
+        photoOutput.maxPhotoQualityPrioritization = .quality
+        if photoOutput.isZeroShutterLagSupported { photoOutput.isZeroShutterLagEnabled = true }
+        if photoOutput.isResponsiveCaptureSupported { photoOutput.isResponsiveCaptureEnabled = true }
+        videoOutput.alwaysDiscardsLateVideoFrames = true
+        videoOutput.setSampleBufferDelegate(self, queue: DispatchQueue(label: "app.snapshotdrawer.frames"))
+        session.addOutput(videoOutput)
+        device = camera
+        orientConnections()
+        configured = true
+    }
+
+    /// Turns pictures upright for the way the phone is held, and mirrors the live view of the front camera
+    /// so it behaves like a mirror. On the Duo both cameras need the same turn: adding a half turn for the
+    /// front one, as other iPhones need, gave upside-down selfies.
+    private func orientConnections() {
+        var angle = rotationAngle
+        if let turn {
+            // The back camera's sensor is level when the screen is held landscape-right; the front one faces the other way.
+            switch turn {
+            case .landscapeRight: angle = front ? 180 : 0
+            case .portrait: angle = 90
+            case .landscapeLeft: angle = front ? 0 : 180
+            case .upsideDown: angle = 270
+            }
+        }
+        for connection in [photoOutput.connection(with: .video), videoOutput.connection(with: .video)].compactMap({ $0 })
+        where connection.isVideoRotationAngleSupported(angle) {
+            connection.videoRotationAngle = angle
+        }
+        if let live = videoOutput.connection(with: .video), live.isVideoMirroringSupported {
+            live.automaticallyAdjustsVideoMirroring = false
+            live.isVideoMirrored = front
+        }
+    }
+
+    private func onQueue<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async { continuation.resume(with: Result { try work() }) }
+        }
+    }
+}
+
+extension DeviceCamera: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        if let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) {
+            var image = CIImage(cvPixelBuffer: pixels)
+            // Held upright, the camera sees a tall picture. The finder, and a video, get its landscape middle.
+            if tall, image.extent.height > image.extent.width {
+                let height = (image.extent.width * 3 / 4).rounded()
+                let middle = CGRect(x: 0, y: ((image.extent.height - height) / 2).rounded(), width: image.extent.width, height: height)
+                image = image.cropped(to: middle).transformed(by: CGAffineTransform(translationX: 0, y: -middle.minY))
+            }
+            frameContinuation.yield(CameraFrame(image: image, time: CMSampleBufferGetPresentationTimeStamp(sampleBuffer)))
+        } else {
+            audioContinuation.yield(AudioChunk(buffer: sampleBuffer))
+        }
+    }
+}
+
+private final class PhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate, @unchecked Sendable {
+    private let fileExtension: String
+    private let flashFired: Bool
+    private let finish: (Result<CapturedOriginal, any Error>) -> Void
+    private var data: Data?
+
+    init(fileExtension: String, flashFired: Bool, finish: @escaping (Result<CapturedOriginal, any Error>) -> Void) {
+        self.fileExtension = fileExtension
+        self.flashFired = flashFired
+        self.finish = finish
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: (any Error)?) {
+        if error == nil { data = photo.fileDataRepresentation() }
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings, error: (any Error)?) {
+        if let error {
+            finish(.failure(error))
+        } else if let data {
+            finish(.success(CapturedOriginal(data: data, fileExtension: fileExtension, flashFired: flashFired)))
+        } else {
+            finish(.failure(DeviceCameraError.noData))
+        }
+    }
+}

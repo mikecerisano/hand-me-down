@@ -1,0 +1,112 @@
+import Foundation
+
+/// Everything stored about one photo apart from the original file itself.
+/// The finished picture is always rendered from the original plus these settings.
+struct PhotoRecord: Codable, Identifiable, Equatable, Sendable {
+    let id: UUID
+    let capturedAt: Date
+    let cameraID: String
+    var lookID: String
+    let flashFired: Bool
+    var dateStampOn: Bool
+    let originalFilename: String
+    /// Length in seconds for a video; nil for a photo.
+    var duration: Double? = nil
+    /// Fixes made in the drawer. Nil means untouched. The original file is never changed.
+    var edits: Edits? = nil
+    /// Something written on the print by hand.
+    var caption: String? = nil
+    /// Which of its camera's papers the print is on, by name. Nil is the camera's own, fresh from the packet.
+    var finish: String? = nil
+    /// Which fall of marks (fold, ring, tape) the paper has. Changed each time a paper is chosen, so that
+    /// choosing Worn again wears it differently. Nil for prints from before this was kept.
+    var finishSeed: UInt8? = nil
+
+    var isVideo: Bool { duration != nil }
+}
+
+extension PhotoRecord {
+    /// How this photo is rendered. The noise pattern comes from the id, so it never changes between renders.
+    var renderRequest: RenderRequest {
+        let bytes = id.uuid
+        let seed = [bytes.0, bytes.1, bytes.2, bytes.3, bytes.4, bytes.5, bytes.6, bytes.7]
+            .reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+        var request = RenderRequest(flashFired: flashFired, dateStamp: dateStampOn ? capturedAt : nil, seed: seed, effect: edits?.effect ?? 0)
+        // A shape chosen at the bench wins over the camera's own: without this the Popprint stayed square
+        // on screen whatever was picked, though the saved picture obeyed.
+        request.keepsShape = edits?.aspect != nil
+        return request
+    }
+}
+
+/// Fixes to a photo: turning, cropping and light. All relative, so they can be undone or changed at any time.
+struct Edits: Codable, Equatable, Sendable {
+    /// Each from -1 to 1; zero leaves the picture alone.
+    var brightness = 0.0
+    var contrast = 0.0
+    var warmth = 0.0
+    /// Clockwise quarter turns, 0 to 3.
+    var quarterTurns = 0
+    /// Width over height of the crop, or nil to keep the picture's own shape.
+    var aspect: Double?
+    /// 1 keeps as much as the shape allows; 2 keeps half the width and height.
+    var zoom = 1.0
+    /// Where the crop is centred, as fractions of the (turned) picture.
+    var centreX = 0.5
+    var centreY = 0.5
+    /// How heavily the camera's look is laid on: -1 lightest, 0 as taken, 1 heaviest.
+    var effect = 0.0
+
+    init() {}
+
+    /// Pictures saved before a setting existed simply do not have it.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        brightness = try c.decodeIfPresent(Double.self, forKey: .brightness) ?? 0
+        contrast = try c.decodeIfPresent(Double.self, forKey: .contrast) ?? 0
+        warmth = try c.decodeIfPresent(Double.self, forKey: .warmth) ?? 0
+        quarterTurns = try c.decodeIfPresent(Int.self, forKey: .quarterTurns) ?? 0
+        aspect = try c.decodeIfPresent(Double.self, forKey: .aspect)
+        zoom = try c.decodeIfPresent(Double.self, forKey: .zoom) ?? 1
+        centreX = try c.decodeIfPresent(Double.self, forKey: .centreX) ?? 0.5
+        centreY = try c.decodeIfPresent(Double.self, forKey: .centreY) ?? 0.5
+        effect = try c.decodeIfPresent(Double.self, forKey: .effect) ?? 0
+    }
+
+    var isUntouched: Bool { self == Edits() }
+
+    /// The crop after the fingers have pinched and dragged the picture on the print. `shown` is the size the
+    /// cropped picture is drawn at; `picture` is the whole (turned) picture. Dragging the picture one way
+    /// brings in what lay the other way, and nothing can be pushed past the picture's edge.
+    func gestured(pinch: Double, drag: CGSize, shown: CGSize, picture: CGSize) -> Edits {
+        guard shown.width > 0, shown.height > 0, picture.width > 0, picture.height > 0 else { return self }
+        let before = cropRect(in: picture)
+        var after = self
+        after.zoom = min(4, max(1, zoom * pinch))
+        // The size the crop will be, so its centre can be kept where it may legally go.
+        let size = after.cropRect(in: picture).size
+        let midX = Double(before.midX) - Double(drag.width / shown.width) * Double(before.width)
+        let midY = Double(before.midY) - Double(drag.height / shown.height) * Double(before.height)
+        let halfW = Double(size.width) / 2, halfH = Double(size.height) / 2
+        after.centreX = min(max(midX, halfW), Double(picture.width) - halfW) / Double(picture.width)
+        after.centreY = min(max(midY, halfH), Double(picture.height) - halfH) / Double(picture.height)
+        return after
+    }
+
+    /// True if the crop is smaller than the picture, so that dragging it has somewhere to go.
+    func hasRoomToMove(in picture: CGSize) -> Bool {
+        let rect = cropRect(in: picture)
+        return rect.width < picture.width - 1 || rect.height < picture.height - 1
+    }
+
+    /// The part of a (turned) picture of this size that the crop keeps.
+    func cropRect(in size: CGSize) -> CGRect {
+        let shape = aspect ?? Double(size.width / size.height)
+        var width = Double(size.width), height = width / shape
+        if height > Double(size.height) { height = Double(size.height); width = height * shape }
+        width /= max(1, zoom); height /= max(1, zoom)
+        let x = min(max(centreX * Double(size.width) - width / 2, 0), Double(size.width) - width)
+        let y = min(max(centreY * Double(size.height) - height / 2, 0), Double(size.height) - height)
+        return CGRect(x: x.rounded(), y: y.rounded(), width: width.rounded(), height: height.rounded())
+    }
+}

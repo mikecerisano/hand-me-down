@@ -1,0 +1,53 @@
+import CoreImage
+import Foundation
+
+/// What varies from one render of a photo to the next.
+struct RenderRequest: Sendable {
+    var flashFired: Bool
+    /// The date to burn into the corner, or nil for no stamp.
+    var dateStamp: Date?
+    /// Decides the noise pattern, so the same photo always renders the same way.
+    var seed: UInt64
+    /// True for the moving picture in a viewfinder. One-off accidents, such as stray light on a frame,
+    /// belong on finished prints only: on a live view they would flash on and off.
+    var isLive = false
+    /// True when someone has chosen the picture's shape in the editor. A camera with a shape of its own
+    /// (the instant camera's square) then leaves the shape alone.
+    var keepsShape = false
+    /// How heavily the camera's look is laid on, from -1 (lightest) to 1 (heaviest); 0 is as the camera took it.
+    var effect = 0.0
+
+    /// For cameras made of big square pixels the look is their coarseness: lighter means finer pixels.
+    var detail: CGFloat { CGFloat(pow(2, -effect)) }
+    /// For every other camera: how much of the treated picture is mixed over the plain one.
+    var mix: CGFloat { CGFloat(1 + effect * (effect < 0 ? 0.7 : 0.5)) }
+}
+
+/// One camera's photo recipe: a picture treatment and a frame, applied separately.
+protocol Look: Sendable {
+    var id: String { get }
+    /// The long edge, in pixels, of the sensor this look imitates.
+    var workingLongEdge: CGFloat { get }
+    /// Colour, noise, softness and so on. Works at whatever size it is given.
+    func treatment(_ image: CIImage, _ request: RenderRequest) -> CIImage
+    /// Shape, border and date stamp.
+    func frame(_ image: CIImage, _ request: RenderRequest) -> CIImage
+    var pixelated: Bool { get }
+}
+
+extension Look {
+    /// True for looks made of big square pixels, which must be enlarged without smoothing.
+    var pixelated: Bool { false }
+}
+
+enum LookRegistry {
+    static let all: [any Look] = [
+        PinkCompactLook(), SilverBrickLook(), DisposableLook(), InstantLook(), HandheldLook(),
+        CamcorderLook(), ToyLook(), RangefinderLook(), ToughLook(), SuperzoomLook(),
+    ]
+
+    /// An unknown id (for example a photo recovered without its settings) gets the first camera's look.
+    static func look(id: String) -> any Look {
+        all.first { $0.id == id } ?? all[0]
+    }
+}

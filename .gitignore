@@ -1,0 +1,6 @@
+*.xcodeproj
+DerivedData
+.DS_Store
+xcuserdata
+.superpowers
+DerivedDataDevice

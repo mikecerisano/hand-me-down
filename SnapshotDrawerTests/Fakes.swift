@@ -1,0 +1,122 @@
+import CoreImage
+import CoreMedia
+import Foundation
+import Observation
+@testable import SnapshotDrawer
+
+struct FakeCaptureError: Error {}
+
+/// A scripted camera for tests: no hardware, every behaviour settable.
+actor FakeCamera: CameraCapturing {
+    var accessValue: CameraAccess = .allowed
+    var raw = true
+    var captureDelay: Duration = .zero
+    var captureError: (any Error)?
+    var startError: (any Error)?
+    var onStop: (@Sendable () async -> Void)?
+    private(set) var events: [String] = []
+    private(set) var front = false
+    private var clock: Int64 = 0
+
+    nonisolated let frames: AsyncStream<CameraFrame>
+    private let frameContinuation: AsyncStream<CameraFrame>.Continuation
+    nonisolated let audio: AsyncStream<AudioChunk>
+    nonisolated let captureStarted: AsyncStream<Void>
+    private let captureStartedContinuation: AsyncStream<Void>.Continuation
+
+    init() {
+        (frames, frameContinuation) = AsyncStream.makeStream()
+        (audio, _) = AsyncStream.makeStream()
+        (captureStarted, captureStartedContinuation) = AsyncStream.makeStream()
+    }
+
+    func set(access: CameraAccess) { accessValue = access }
+    func set(raw: Bool) { self.raw = raw }
+    func set(captureDelay: Duration) { self.captureDelay = captureDelay }
+    func set(captureError: (any Error)?) { self.captureError = captureError }
+    func set(startError: (any Error)?) { self.startError = startError }
+    func set(onStop: @escaping @Sendable () async -> Void) { self.onStop = onStop }
+    /// Delivers one live frame, stamped a thirtieth of a second after the last.
+    func send(frame: CIImage) {
+        clock += 1
+        frameContinuation.yield(CameraFrame(image: frame, time: CMTime(value: clock, timescale: 30)))
+    }
+
+    func access() -> CameraAccess { accessValue }
+    func requestAccess() -> CameraAccess { events.append("request"); return accessValue }
+    func start() throws {
+        if let startError { throw startError }
+        events.append("start")
+    }
+    func stop() async { await onStop?(); events.append("stop") }
+    var supportsRAW: Bool { raw }
+    var isFront: Bool { front }
+    func setFront(_ wanted: Bool) { front = wanted; events.append(wanted ? "front" : "back") }
+    func setZoom(_ factor: CGFloat) { events.append("zoom \(factor)") }
+    var audioDelay: Duration = .zero
+    func set(audioDelay: Duration) { self.audioDelay = audioDelay }
+    func startAudio() async -> Bool {
+        if audioDelay > .zero { try? await Task.sleep(for: audioDelay) }
+        events.append("audio on")
+        return true
+    }
+    func askForEverythingElse() { events.append("ask the rest") }
+    func stopAudio() { events.append("audio off") }
+
+    func capture(flash: Bool) async throws -> CapturedOriginal {
+        events.append("capture")
+        captureStartedContinuation.yield()
+        if captureDelay > .zero { try? await Task.sleep(for: captureDelay) }
+        if let captureError { throw captureError }
+        let name = raw ? "portrait.dng" : "scene.heic"
+        return CapturedOriginal(data: try Data(contentsOf: fixture(name)),
+                                fileExtension: raw ? "dng" : "heic", flashFired: flash)
+    }
+}
+
+/// A movie recorder that writes nothing real: it counts what it is given and leaves a small file behind.
+actor FakeRecorder: MovieRecording {
+    private(set) var frames = 0
+    private(set) var started = false
+    private(set) var finished = false
+    var failOnStart = false
+    private var url: URL?
+
+    func set(failOnStart: Bool) { self.failOnStart = failOnStart }
+
+    func start(url: URL) throws {
+        if failOnStart { throw FakeCaptureError() }
+        started = true
+        self.url = url
+    }
+    func append(_ image: CGImage, at time: CMTime) { frames += 1 }
+    func appendAudio(_ chunk: AudioChunk) {}
+    func finish() -> TimeInterval? {
+        finished = true
+        guard let url, frames > 0 else { return nil }
+        try? Data([0, 1, 2]).write(to: url)
+        return Double(frames) / 30
+    }
+}
+
+/// Collects every status a model passes through, in order.
+@MainActor final class StatusRecorder {
+    private(set) var seen: [CameraModel.Status] = []
+    private let model: CameraModel
+
+    init(_ model: CameraModel) {
+        self.model = model
+        seen = [model.status]
+        track()
+    }
+
+    private func track() {
+        withObservationTracking { _ = model.status } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                if self.seen.last != self.model.status { self.seen.append(self.model.status) }
+                self.track()
+            }
+        }
+    }
+}

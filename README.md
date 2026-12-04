@@ -1,0 +1,60 @@
+# Junk Drawer
+
+A camera app that turns your iPhone into the cameras from the junk drawer: a pink 2008 point-and-shoot, a
+disposable, an instant camera, a kids' toy camera, a tape camcorder and more. Each one is a 3D body you
+hold and press, with its own lens, sensor or film, flash, sounds and quirks. Pictures land in a drawer of
+prints you can pick up, caption, re-print as another camera, and save.
+
+Free. Made for the folding iPhone (closed, it is the camera; open, it is the drawer) and works on any iPhone.
+
+**TestFlight beta:** public link coming shortly.
+
+| | |
+|---|---|
+| ![Pixie P80](docs/screenshots/pink-compact.jpg) | ![Bloop Jr.](docs/screenshots/toy.jpg) |
+| ![TapeMate DV](docs/screenshots/camcorder.jpg) | ![Vesper 35](docs/screenshots/superzoom.jpg) |
+
+## The cameras
+
+| Camera | Year | What it is |
+|---|---|---|
+| Pixie P80 | 2008 | Pink compact digital with a hard little flash |
+| Argenta 2.0 | 2002 | Two-megapixel silver brick |
+| FunSnap 27 | 1996 | Drugstore disposable |
+| Popprint | 1999 | Instant film |
+| Pocketron | 2001 | Four-shade handheld camera |
+| TapeMate DV | 2001 | Tape camcorder |
+| Bloop Jr. | 2006 | Kids' toy camera |
+| Kestrel II | 1957 | Black-and-white rangefinder |
+| Rhino WP | 2009 | Rugged waterproof compact |
+| Vesper 35 | 1994 | Pocket 35mm film camera |
+
+You start with a few; the rest turn up as you shoot. All of them are invented: none is a real product.
+
+## How the looks are made
+
+Every look is built from how that kind of camera actually made a picture (lens, sensor or film, in-camera
+processing), not a filter laid on top. Your original is always kept, so any picture can be re-printed as
+another camera or put back as shot. The code is in `SnapshotDrawer/Looks`.
+
+## Building
+
+Needs Xcode 27 and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+
+```sh
+xcodegen generate
+open SnapshotDrawer.xcodeproj
+```
+
+Set your own development team and bundle identifier to run on a device. `scripts/test.sh` runs the tests.
+
+## Privacy
+
+No accounts, no analytics, no network. Pictures stay on your phone unless you save or share them.
+
+## Credits and licence
+
+Every sound is a real recording of the real thing, all CC0: see [docs/CREDITS.md](docs/CREDITS.md).
+
+Copyright 2026 Michael Cerisano. All rights reserved. The source is published to read and learn from; it is
+not licensed for reuse or redistribution.

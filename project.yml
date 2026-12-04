@@ -1,0 +1,121 @@
+name: SnapshotDrawer
+options:
+  bundleIdPrefix: app
+  deploymentTarget:
+    iOS: "27.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  SnapshotDrawer:
+    type: application
+    platform: iOS
+    sources: [SnapshotDrawer, Shared]
+    dependencies:
+      - target: JunkDrawerCapture
+      - target: JunkDrawerControls
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.snapshotdrawer
+        GENERATE_INFOPLIST_FILE: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: SnapshotDrawer/Info.plist
+      properties:
+        CFBundleDisplayName: Junk Drawer
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIRequiresFullScreen: true
+        NSCameraUsageDescription: Junk Drawer uses the camera to take photos and videos.
+        NSMotionUsageDescription: Junk Drawer tilts the camera in your hand as you move the phone.
+        NSMicrophoneUsageDescription: Junk Drawer uses the microphone to record sound with your videos.
+        NSPhotoLibraryAddUsageDescription: Junk Drawer saves finished pictures and videos to your library.
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+  JunkDrawerCapture:
+    type: extensionkit-extension
+    platform: iOS
+    sources:
+      - CaptureExtension
+      - Shared
+      - SnapshotDrawer/Camera
+      - SnapshotDrawer/Camera3D
+      - SnapshotDrawer/Capture
+      - SnapshotDrawer/Looks
+      - SnapshotDrawer/Sounds
+      - SnapshotDrawer/Library/PhotoLibrary.swift
+      - SnapshotDrawer/Library/PhotoRecord.swift
+      - SnapshotDrawer/App/AppMode.swift
+      - SnapshotDrawer/App/OrientationLock.swift
+      - SnapshotDrawer/App/RootView.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.snapshotdrawer.capture
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) LOCKSCREEN
+    info:
+      path: CaptureExtension/Info.plist
+      properties:
+        CFBundleDisplayName: Junk Drawer
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSCameraUsageDescription: Junk Drawer uses the camera to take photos and videos.
+        NSMotionUsageDescription: Junk Drawer tilts the camera in your hand as you move the phone.
+        NSMicrophoneUsageDescription: Junk Drawer uses the microphone to record sound with your videos.
+        CFBundlePackageType: XPC!
+        EXAppExtensionAttributes:
+          EXExtensionPointIdentifier: com.apple.securecapture
+  JunkDrawerControls:
+    type: app-extension
+    platform: iOS
+    sources: [ControlsExtension, Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.snapshotdrawer.controls
+    info:
+      path: ControlsExtension/Info.plist
+      properties:
+        CFBundleDisplayName: Junk Drawer
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+  SnapshotDrawerTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [SnapshotDrawerTests]
+    dependencies:
+      - target: SnapshotDrawer
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: app.snapshotdrawer.tests
+  SnapshotDrawerUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [SnapshotDrawerUITests]
+    dependencies:
+      - target: SnapshotDrawer
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: app.snapshotdrawer.uitests
+schemes:
+  SnapshotDrawer:
+    build:
+      targets:
+        SnapshotDrawer: all
+        SnapshotDrawerTests: [test]
+        SnapshotDrawerUITests: [test]
+    test:
+      targets: [SnapshotDrawerTests, SnapshotDrawerUITests]

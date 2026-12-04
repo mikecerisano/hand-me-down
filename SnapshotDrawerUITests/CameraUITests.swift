@@ -1,0 +1,130 @@
+import XCTest
+
+/// Drives the real app in the simulator, with the stand-in camera.
+final class CameraUITests: XCTestCase {
+    override func setUp() { continueAfterFailure = false }
+
+    private func launch(hinge: String, library: String, camera: String = "pink-compact") -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-hinge", hinge, "-library", library, "-camera", camera]
+        app.launch()
+        return app
+    }
+
+    /// Saves a screenshot for looking at by eye when TEST_RUNNER_SCREENSHOT_DIR is set; otherwise does nothing.
+    private func saveScreenshot(named name: String) {
+        guard let directory = ProcessInfo.processInfo.environment["SCREENSHOT_DIR"] else { return }
+        sleep(2) // let thumbnails finish rendering
+        try? XCUIScreen.main.screenshot().pngRepresentation
+            .write(to: URL(fileURLWithPath: directory).appending(path: "\(name).png"))
+    }
+
+    func testEveryCameraControlChangesTheScreen() {
+        let app = launch(hinge: "closed", library: UUID().uuidString)
+        XCTAssertTrue(app.staticTexts["101-0001"].waitForExistence(timeout: 15), "live view readouts appear")
+        XCTAssertTrue(app.staticTexts["PIXIE P80"].exists, "the invented model name is printed on the body")
+
+        app.buttons["Flash"].tap()
+        XCTAssertTrue(app.images["Flash on"].waitForExistence(timeout: 3))
+
+        app.buttons["T"].tap()
+        XCTAssertTrue(app.staticTexts["x1.5"].waitForExistence(timeout: 3))
+        app.buttons["W"].tap()
+        XCTAssertFalse(app.staticTexts["x1.5"].waitForExistence(timeout: 1))
+
+        app.buttons["Shutter"].tap()
+        XCTAssertTrue(app.staticTexts["101-0002"].waitForExistence(timeout: 15), "the counter moves on after a shot")
+
+        // The countdown number is on the screen while the timer runs, and gone once it is cancelled.
+        let countdown = app.staticTexts.matching(NSPredicate(format: "label IN %@", ["10", "9", "8", "7"]))
+        app.buttons["Self-timer"].tap()
+        XCTAssertTrue(countdown.firstMatch.waitForExistence(timeout: 3), "the timer starts counting")
+        app.buttons["Self-timer"].tap()
+        XCTAssertTrue(countdown.firstMatch.waitForNonExistence(timeout: 3), "pressing again cancels the timer")
+        XCTAssertTrue(app.staticTexts["101-0002"].exists, "no picture was taken by the cancelled timer")
+
+        for name in ["Framing lines", "Reset settings", "Date stamp", "Review last picture", "Screen readouts"] {
+            XCTAssertTrue(app.buttons[name].firstMatch.exists, "\(name) button is present")
+        }
+    }
+
+    func testShotsAppearInTheScrapbookAndCanBeDeleted() {
+        let library = UUID().uuidString
+        var app = launch(hinge: "closed", library: library)
+        XCTAssertTrue(app.staticTexts["101-0001"].waitForExistence(timeout: 15))
+        for next in 2...4 {
+            app.buttons["Shutter"].tap()
+            XCTAssertTrue(app.staticTexts[String(format: "101-%04d", next)].waitForExistence(timeout: 15))
+        }
+        app.terminate()
+
+        app = launch(hinge: "open", library: library)
+        let photos = app.buttons.matching(identifier: "photo")
+        XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: 15), "opening shows the pictures")
+        XCTAssertEqual(photos.count, 3)
+        saveScreenshot(named: "scrapbook")
+
+        photos.firstMatch.tap()
+        XCTAssertTrue(app.buttons["Save to Photos"].waitForExistence(timeout: 5))
+        // The viewer pages: swiping moves to the next photo without going back to the grid.
+        app.swipeLeft()
+        XCTAssertTrue(app.buttons["Save to Photos"].exists, "still in the viewer after swiping to the next photo")
+        app.swipeLeft()
+        app.swipeRight()
+        XCTAssertTrue(app.buttons["Done"].exists)
+        app.buttons["Delete"].tap()
+        // Deleting asks first, because the original goes too.
+        XCTAssertTrue(app.buttons["Delete Print"].waitForExistence(timeout: 5))
+        app.buttons["Delete Print"].tap()
+        XCTAssertTrue(app.buttons["Save to Photos"].waitForNonExistence(timeout: 5))
+        XCTAssertEqual(photos.count, 2)
+        app.terminate()
+
+        app = launch(hinge: "open", library: library)
+        XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: 15))
+        XCTAssertEqual(photos.count, 2, "the deletion survives a relaunch")
+    }
+
+    func testEmptyScrapbookSaysWhatToDo() {
+        let app = launch(hinge: "open", library: UUID().uuidString)
+        XCTAssertTrue(app.staticTexts["Nothing here yet. Close the phone and take a picture."].waitForExistence(timeout: 15))
+    }
+
+    func testSwipingPicksUpTheNextCameraAndWrapsAround() {
+        let app = launch(hinge: "closed", library: UUID().uuidString)
+        XCTAssertTrue(app.staticTexts["PIXIE P80"].waitForExistence(timeout: 15))
+        app.swipeLeft()
+        XCTAssertTrue(app.staticTexts["ARGENTA 2.0"].waitForExistence(timeout: 5), "swiping left brings the next camera")
+        XCTAssertFalse(app.staticTexts["PIXIE P80"].exists)
+        app.swipeRight()
+        XCTAssertTrue(app.staticTexts["PIXIE P80"].waitForExistence(timeout: 5))
+        app.swipeRight()
+        XCTAssertTrue(app.staticTexts["Vesper 35"].waitForExistence(timeout: 5), "swiping back from the first camera wraps to the last")
+    }
+
+    func testEveryCameraTakesAPictureThatReachesTheScrapbook() {
+        let library = UUID().uuidString
+        let cameras = ["pink-compact", "silver-brick", "disposable", "instant", "flip-phone",
+                       "camcorder", "toy", "bw-rangefinder", "tough", "superzoom"]
+        for camera in cameras {
+            let app = launch(hinge: "closed", library: library, camera: camera)
+            let shutter = app.buttons["Shutter"].firstMatch
+            XCTAssertTrue(shutter.waitForExistence(timeout: 15), "\(camera) has a shutter")
+            // The handheld console never had a flash.
+            if camera != "flip-phone" { XCTAssertTrue(app.buttons["Flash"].firstMatch.exists, "\(camera) has a flash control") }
+            XCTAssertTrue(app.buttons["Self-timer"].firstMatch.exists, "\(camera) has a self-timer")
+            XCTAssertTrue(app.buttons["Front camera"].firstMatch.exists, "\(camera) has a selfie button")
+            XCTAssertTrue(app.buttons["Turn camera around"].firstMatch.exists, "\(camera) turns round when its lens is tapped")
+            sleep(1)
+            shutter.tap()
+            sleep(3) // capture, save and review
+            app.terminate()
+        }
+        let app = launch(hinge: "open", library: library)
+        let photos = app.buttons.matching(identifier: "photo")
+        XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: 15))
+        // The desk only builds the prints that are on screen, so check its own tally instead of counting them.
+        XCTAssertTrue(app.staticTexts["\(cameras.count) pictures"].waitForExistence(timeout: 5), "one picture from each camera")
+        saveScreenshot(named: "scrapbook-all-cameras")
+    }
+}
