@@ -25,15 +25,15 @@ targets:
     info:
       path: SnapshotDrawer/Info.plist
       properties:
-        CFBundleDisplayName: Junk Drawer
+        CFBundleDisplayName: HandMeDown
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UIRequiresFullScreen: true
-        NSCameraUsageDescription: Junk Drawer uses the camera to take photos and videos.
-        NSMotionUsageDescription: Junk Drawer tilts the camera in your hand as you move the phone.
-        NSMicrophoneUsageDescription: Junk Drawer uses the microphone to record sound with your videos.
-        NSPhotoLibraryAddUsageDescription: Junk Drawer saves finished pictures and videos to your library.
+        NSCameraUsageDescription: HandMeDown uses the camera to take photos and videos.
+        NSMotionUsageDescription: HandMeDown tilts the camera in your hand as you move the phone.
+        NSMicrophoneUsageDescription: HandMeDown uses the microphone to record sound with your videos.
+        NSPhotoLibraryAddUsageDescription: HandMeDown saves finished pictures and videos to your library.
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
@@ -66,12 +66,12 @@ targets:
     info:
       path: CaptureExtension/Info.plist
       properties:
-        CFBundleDisplayName: Junk Drawer
+        CFBundleDisplayName: HandMeDown
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        NSCameraUsageDescription: Junk Drawer uses the camera to take photos and videos.
-        NSMotionUsageDescription: Junk Drawer tilts the camera in your hand as you move the phone.
-        NSMicrophoneUsageDescription: Junk Drawer uses the microphone to record sound with your videos.
+        NSCameraUsageDescription: HandMeDown uses the camera to take photos and videos.
+        NSMotionUsageDescription: HandMeDown tilts the camera in your hand as you move the phone.
+        NSMicrophoneUsageDescription: HandMeDown uses the microphone to record sound with your videos.
         CFBundlePackageType: XPC!
         EXAppExtensionAttributes:
           EXExtensionPointIdentifier: com.apple.securecapture
@@ -85,7 +85,7 @@ targets:
     info:
       path: ControlsExtension/Info.plist
       properties:
-        CFBundleDisplayName: Junk Drawer
+        CFBundleDisplayName: HandMeDown
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:

@@ -410,7 +410,7 @@ struct ScrapbookView: View {
     @ViewBuilder private var titleAndCount: some View {
         // Handwriting is kept for what is written on prints. Everything else is label tape or plain type.
         Text("JUNK DRAWER").modifier(Taped(tape: .red, size: 17, lean: -1.2))
-            .accessibilityLabel("Junk Drawer")
+            .accessibilityLabel("HandMeDown")
         Text(summary).font(.custom("AvenirNext-Medium", size: 14)).fixedSize()
             .accessibilityAddTraits(.isHeader)
     }
@@ -1712,7 +1712,7 @@ private struct CreditsNote: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Junk Drawer").font(.custom("Noteworthy-Bold", size: 28))
+                Text("HandMeDown").font(.custom("Noteworthy-Bold", size: 28))
                 Text(Device.say(duo: "Ten old cameras found in a drawer. Close the phone to shoot, open it to see what came out.",
                                 phone: "Ten old cameras found in a drawer. Shoot with one, then open the drawer to see what came out.",
                                 pad: "Ten old cameras found in a drawer. Shoot with one, then open the drawer to see what came out."))

@@ -1,4 +1,4 @@
-# Junk Drawer
+# Hand-Me-Down Cameras
 
 A camera app that turns your iPhone into the cameras from the junk drawer: a pink 2008 point-and-shoot, a
 disposable, an instant camera, a kids' toy camera, a tape camcorder and more. Each one is a 3D body you

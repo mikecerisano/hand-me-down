@@ -10,10 +10,10 @@ struct CameraControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "app.snapshotdrawer.camera") {
             ControlWidgetButton(action: OpenCameraIntent()) {
-                Label("Junk Drawer", systemImage: "camera.fill")
+                Label("HandMeDown", systemImage: "camera.fill")
             }
         }
-        .displayName("Junk Drawer")
+        .displayName("HandMeDown")
         .description("Pick up one of the old cameras.")
     }
 }

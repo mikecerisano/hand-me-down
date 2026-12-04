@@ -76,7 +76,7 @@ struct CaptureContext: Codable, Sendable {
 /// Compiled into the app and both of its extensions, as the system requires.
 struct OpenCameraIntent: CameraCaptureIntent {
     typealias AppContext = CaptureContext
-    static let title: LocalizedStringResource = "Junk Drawer"
+    static let title: LocalizedStringResource = "HandMeDown"
     static let description = IntentDescription("Pick up one of the old cameras.")
 
     @MainActor func perform() async throws -> some IntentResult { .result() }
