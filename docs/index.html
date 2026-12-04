@@ -55,19 +55,25 @@
   .stage { justify-self: center; width: min(100%, 560px); }
   .duo {
     display: block; position: relative; width: 100%; aspect-ratio: 1100 / 756; padding: 0; border: 0; background: none; cursor: pointer;
-    perspective: 2200px; transform-origin: 75% 50%; filter: drop-shadow(0 22px 22px rgba(0,0,0,.4)); transition: transform .75s cubic-bezier(.6,.05,.2,1);
+    perspective: 2200px; transform-origin: 75% 50%; transition: transform .75s cubic-bezier(.6,.05,.2,1);
   }
   .duo.closed { transform: translateX(-25%) rotate(-90deg); transition-delay: .7s; }
   .duo span { display: block; position: absolute; }
-  .duo .base, .duo .inside { background-color: #000; background-repeat: no-repeat; background-size: 100% 100%, 200% 100%; border: 6px solid #19191c; box-shadow: 0 0 0 2px #46464b; }
-  .duo .base { top: 0; bottom: 0; left: 50%; right: 0; background-image: linear-gradient(to right, rgba(0,0,0,.28), rgba(0,0,0,0) 7%), url(screenshots/drawer.jpg); background-position: 0 0, 100% 0; border-left: 0; border-radius: 0 28px 28px 0; }
-  .duo .flap { top: 0; bottom: 0; left: 50%; right: 0; transform-origin: 0 50%; transform-style: preserve-3d; transform: rotateY(-180deg); transition: transform .9s cubic-bezier(.6,.05,.2,1) .6s; }
+  /* Real <img> elements, not backgrounds: Safari on iPhone leaves backgrounds on turned 3D faces black. */
+  .duo .base, .duo .inside, .duo .cover { background: #000; overflow: hidden; border: 6px solid #19191c; box-shadow: 0 0 0 2px #46464b, 0 22px 30px rgba(0,0,0,.4); }
+  .duo img { position: absolute; display: block; max-width: none; }
+  .duo .base img, .duo .inside img { top: 0; width: 200%; height: 100%; }
+  .duo .base { top: 0; bottom: 0; left: 50%; right: 0; border-left: 0; border-radius: 0 28px 28px 0; }
+  .duo .base img { right: 0; } .duo .inside img { left: 0; }
+  .duo .base::after, .duo .inside::after { content: ""; position: absolute; inset: 0; background: linear-gradient(to right, rgba(0,0,0,.28), rgba(0,0,0,0) 7%); }
+  .duo .inside::after { background: linear-gradient(to left, rgba(0,0,0,.28), rgba(0,0,0,0) 7%); }
+  .duo .flap { top: 0; bottom: 0; left: 50%; right: 0; transform-origin: 0 50%; transform-style: preserve-3d; -webkit-transform-style: preserve-3d; transform: rotateY(-180deg); transition: transform .9s cubic-bezier(.6,.05,.2,1) .6s; }
   .duo.closed .flap { transform: rotateY(0deg); transition-delay: 0s; }
   .duo .inside, .duo .cover { inset: 0; backface-visibility: hidden; -webkit-backface-visibility: hidden; }
-  .duo .inside { background-image: linear-gradient(to left, rgba(0,0,0,.28), rgba(0,0,0,0) 7%), url(screenshots/drawer.jpg); background-position: 0 0, 0 0; border-right: 0; transform: rotateY(180deg); border-radius: 28px 0 0 28px; }
-  .duo .cover { background: #0b0b0b; border-radius: 28px; overflow: hidden; border: 6px solid #19191c; box-shadow: 0 0 0 2px #46464b; }
+  .duo .inside { border-right: 0; transform: rotateY(180deg); border-radius: 28px 0 0 28px; }
+  .duo .cover { border-radius: 28px; transform: translateZ(1px); }
   /* The camera sits sideways on the cover, so it reads upright while the phone is held sideways. */
-  .duo .cover span { top: 50%; left: 50%; width: 137.45%; aspect-ratio: 1100 / 756; transform: translate(-50%, -50%) rotate(90deg); background: url(screenshots/pink-compact.jpg) center / cover no-repeat; }
+  .duo .cover img { top: 50%; left: 50%; width: 137.45%; aspect-ratio: 1100 / 756; transform: translate(-50%, -50%) rotate(90deg); object-fit: cover; }
   .hint { text-align: center; font-size: 1rem; opacity: .85; margin: 18px 0 0; }
   /* Embossed label tape, as on the app's own buttons. */
   .tape {
@@ -141,8 +147,8 @@
     </div>
     <div class="stage">
       <button class="duo closed" id="duo" type="button" aria-pressed="false" aria-label="iPhone Duo, closed: the camera. Press to open it to the drawer.">
-        <span class="base"></span>
-        <span class="flap"><span class="inside"></span><span class="cover"><span></span></span></span>
+        <span class="base"><img src="screenshots/drawer.jpg" alt=""></span>
+        <span class="flap"><span class="inside"><img src="screenshots/drawer.jpg" alt=""></span><span class="cover"><img src="screenshots/pink-compact.jpg" alt=""></span></span>
       </button>
       <p class="hint" id="hint">Closed and sideways, it is the camera. Tap to open it.</p>
     </div>
