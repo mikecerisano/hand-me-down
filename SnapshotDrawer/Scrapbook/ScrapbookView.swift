@@ -372,6 +372,8 @@ struct ScrapbookView: View {
             if UserDefaults.standard.bool(forKey: "tidyFirst") { showingTidy = true }
             // `-viewFirst YES` picks up the first print straight away, for checking the viewer in the simulator.
             if UserDefaults.standard.bool(forKey: "viewFirst") { selected = model.records.first }
+            // `-backFirst YES` picks up the first print turned over for simulator screenshots.
+            if UserDefaults.standard.bool(forKey: "backFirst") { selected = model.records.first }
             // `-arrive <camera id>` plays that camera's print arriving on its own, for checking each entrance.
             if let id = UserDefaults.standard.string(forKey: "arrive") { solo = model.records.first { $0.cameraID == id } }
             // `-turnedUp YES` shows the camera lying in the drawer as just picked up.
@@ -1127,6 +1129,9 @@ private struct PrintViewer: View {
         self.close = close
         self.fromSlot = fromSlot
         _editing = State(initialValue: fromSlot || DebugOverrides.editing)
+        #if DEBUG
+        _flipped = State(initialValue: UserDefaults.standard.bool(forKey: "backFirst"))
+        #endif
         _current = State(initialValue: start.id)
         _arriving = State(initialValue: fromSlot)
     }
@@ -1276,6 +1281,7 @@ private struct PrintViewer: View {
                     }
                     .task(id: "\(record.id) \(record.lookID) \(String(describing: record.edits))") { await model.loadLarge(for: record) }
                     .task(id: record.id) { await model.loadPictureSize(for: record) }
+                    .task(id: "\(record.id) \(flipped) \(String(describing: record.latitude)) \(String(describing: record.longitude)) \(record.caption ?? "")") { if flipped { await model.remember(record.id) } }
                     .onGeometryChange(for: CGSize.self) { $0.size } action: { printSize = $0 }
                     // The back has nothing on it to press, so a tap anywhere turns it face up again.
                     .onTapGesture { if flipped { flip() } }
@@ -1710,19 +1716,23 @@ private struct PrintBack: View {
             }
             .clipped()
             .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 10) {
-                Text(record.caption ?? "(nothing written yet)")
-                    .font(.custom("Noteworthy-Bold", size: 24))
-                    .foregroundStyle(Color(red: 0.12, green: 0.16, blue: 0.45).opacity(record.caption == nil ? 0.35 : 0.9))
-                Text(record.capturedAt.formatted(date: .long, time: .shortened))
-                    .font(.custom("Noteworthy-Light", size: 17))
-                    .foregroundStyle(Color(red: 0.12, green: 0.16, blue: 0.45).opacity(0.8))
-                Text("Taken with the \(CameraCatalog.camera(id: record.cameraID).name)" + (record.lookID != record.cameraID ? ", printed as the \(CameraCatalog.camera(id: record.lookID).name)" : ""))
-                    .font(.custom("Noteworthy-Light", size: 15))
-                    .foregroundStyle(Color(red: 0.12, green: 0.16, blue: 0.45).opacity(0.7))
+            VStack(alignment: .leading, spacing: 14) {
+                if let title = record.caption ?? record.memoryTitle {
+                    Text(title)
+                        .font(.custom("Noteworthy-Bold", size: 24))
+                        .foregroundStyle(Color(red: 0.12, green: 0.16, blue: 0.45).opacity(0.9))
+                }
                 Spacer()
-                Text(String(format: "No. %04d", (Int(record.id.uuid.0) << 8 | Int(record.id.uuid.1)) % 10_000))
-                    .font(.system(size: 11, design: .monospaced)).foregroundStyle(Color(white: 0.45))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(CameraCatalog.camera(id: record.cameraID).name.uppercased())
+                    if let number = record.printNumber { Text(number == 1 ? "FIRST PRINT" : "NO. \(number)") }
+                    Text(record.flashFired ? "FLASH FIRED" : "FLASH OFF")
+                    Text(record.capturedAt.formatted(date: .abbreviated, time: .shortened).uppercased())
+                    if let place = record.placeName { Text(place.uppercased()) }
+                    if let count = record.peopleCount { Text(count == 1 ? "1 PERSON" : "\(count) PEOPLE") }
+                }
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .foregroundStyle(Color(white: 0.38))
             }
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

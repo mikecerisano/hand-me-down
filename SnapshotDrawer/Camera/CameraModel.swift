@@ -210,6 +210,9 @@ private actor LiveRenderer {
     /// Safe to call repeatedly; a camera that is already running is left alone.
     func appear() async {
         wanted = true
+        #if !LOCKSCREEN
+        PrintLocation.shared.start()
+        #endif
         // Coming back to the camera, the first picture never waits on the wheel.
         winding[camera.id] = nil
         await reconcile()
@@ -218,6 +221,9 @@ private actor LiveRenderer {
     /// The camera screen has gone: stop the camera, but only after any picture or video being taken is safely stored.
     func disappear() async {
         wanted = false
+        #if !LOCKSCREEN
+        PrintLocation.shared.stop()
+        #endif
         timerRemaining = nil
         hold?.cancel()
         buttonIsDown = false
@@ -407,6 +413,18 @@ private actor LiveRenderer {
             fail(failure ?? "Camera error")
             return
         }
+        // Numbering and location are recorded after the original is safely saved.
+        #if !LOCKSCREEN
+        let coordinate = PrintLocation.shared.coordinate
+        #else
+        let coordinate: (Double, Double)? = nil
+        #endif
+        Task(priority: .utility) { [library] in
+            try? await library.numberPrint(record.id)
+            if let coordinate {
+                try? await library.addFacts(record.id) { $0.latitude = coordinate.0; $0.longitude = coordinate.1; $0.memoryComplete = nil }
+            }
+        }
         frameCount += 1
         if defaults === UserDefaults.shelf { Wear.tookPicture(with: cameraID) }
         if CameraCatalog.camera(id: cameraID).windsOn { winding[cameraID] = 0 }
@@ -484,7 +502,19 @@ private actor LiveRenderer {
             status = .ready
             await shutter()
         } else if stored == true {
-            frameCount += 1
+            // Numbering and location are recorded after the original is safely saved.
+        #if !LOCKSCREEN
+        let coordinate = PrintLocation.shared.coordinate
+        #else
+        let coordinate: (Double, Double)? = nil
+        #endif
+        Task(priority: .utility) { [library] in
+            try? await library.numberPrint(record.id)
+            if let coordinate {
+                try? await library.addFacts(record.id) { $0.latitude = coordinate.0; $0.longitude = coordinate.1; $0.memoryComplete = nil }
+            }
+        }
+        frameCount += 1
             status = .ready
             // A video with no sound says so, once it is safely kept.
             if !recordedSound, !saidNoSound { saidNoSound = true; fail("No sound: mic is off") }

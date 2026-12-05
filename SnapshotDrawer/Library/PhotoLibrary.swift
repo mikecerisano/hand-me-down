@@ -39,6 +39,7 @@ actor PhotoLibrary {
                                  flashFired: flashFired, dateStampOn: dateStampOn,
                                  originalFilename: "\(id.uuidString).\(fileExtension)")
         record.edits = edits
+        record.numberPending = true
         let url = originalURL(for: record)
         do {
             try files.createDirectory(at: originals, withIntermediateDirectories: true)
@@ -57,6 +58,9 @@ actor PhotoLibrary {
     /// when, with what settings. Used for what the lock-screen camera took.
     func adopt(_ record: PhotoRecord, fileAt source: URL) throws {
         guard !records.contains(where: { $0.id == record.id }) else { return }
+        var record = record
+        record.printNumber = nil
+        record.numberPending = !record.isVideo
         let url = originalURL(for: record)
         do {
             try files.createDirectory(at: originals, withIntermediateDirectories: true)
@@ -93,12 +97,54 @@ actor PhotoLibrary {
     func update(_ record: PhotoRecord) throws {
         guard let index = records.firstIndex(where: { $0.id == record.id }) else { return }
         var changed = records
-        changed[index] = record
+        var edited = record
+        // A drawer edit can have started before background facts arrived.
+        edited.printNumber = records[index].printNumber
+        edited.numberPending = records[index].numberPending
+        edited.latitude = records[index].latitude
+        edited.longitude = records[index].longitude
+        edited.placeName = records[index].placeName
+        edited.memoryTitle = records[index].memoryTitle
+        edited.peopleCount = records[index].peopleCount
+        edited.memoryComplete = records[index].memoryComplete
+        changed[index] = edited
         do {
             try saveIndex(changed)
         } catch {
             throw LibraryError.writeFailed
         }
+        records = changed
+        NotificationCenter.default.post(name: .photoLibraryChanged, object: nil)
+    }
+
+    /// Adds facts to the current record, leaving any writing or edits made in the meantime alone.
+    func addFacts(_ id: UUID, _ change: @Sendable (inout PhotoRecord) -> Void) throws {
+        guard let index = records.firstIndex(where: { $0.id == id }) else { return }
+        var changed = records
+        change(&changed[index])
+        try saveIndex(changed)
+        records = changed
+        NotificationCenter.default.post(name: .photoLibraryChanged, object: nil)
+    }
+
+    /// Numbers are kept separately so deleting a print never reuses its number.
+    func numberPrint(_ id: UUID) throws {
+        guard let target = records.firstIndex(where: { $0.id == id }), records[target].numberPending == true else { return }
+        let url = directory.appending(path: "camera-counts.json")
+        var counts = (try? JSONDecoder().decode([String: Int].self, from: Data(contentsOf: url))) ?? [:]
+        var changed = records
+        // Work in save order, even if background tasks happen to arrive out of order.
+        for index in changed.indices where index <= target && changed[index].numberPending == true {
+            let camera = changed[index].cameraID
+            let old = changed.filter { $0.cameraID == camera && !$0.isVideo && $0.printNumber == nil && $0.numberPending != true }.count
+            let numbered = changed.filter { $0.cameraID == camera }.compactMap(\.printNumber).max() ?? 0
+            let next = max(counts[camera] ?? 0, max(old, numbered)) + 1
+            counts[camera] = next
+            changed[index].printNumber = next
+            changed[index].numberPending = nil
+        }
+        try JSONEncoder().encode(counts).write(to: url, options: .atomic)
+        try saveIndex(changed)
         records = changed
         NotificationCenter.default.post(name: .photoLibraryChanged, object: nil)
     }

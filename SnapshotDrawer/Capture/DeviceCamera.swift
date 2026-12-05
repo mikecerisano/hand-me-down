@@ -144,6 +144,7 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
         if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
             _ = await AVCaptureDevice.requestAccess(for: .audio)
         }
+        await MainActor.run { PrintLocation.shared.request() }
         // Photos is asked for when a print is first saved there, not before the first picture.
         #endif
     }
