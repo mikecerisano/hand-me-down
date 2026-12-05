@@ -130,6 +130,9 @@ struct PaperEdge: Shape {
     var seed: UInt8 = 0
 
     func path(in rect: CGRect) -> Path {
+        // A print on its way in or out of the drawer can be asked for its edge before it has a size. An edge
+        // with no size, or a size that is not a number, is no edge. (Counting scallops along it crashed the app.)
+        guard rect.width.isFinite, rect.height.isFinite, rect.minX.isFinite, rect.minY.isFinite, rect.width > 4, rect.height > 4, rect.width < 20_000, rect.height < 20_000 else { return Path() }
         switch paper.edge {
         case .cut:
             return Path(roundedRect: rect, cornerRadius: paper.corner, style: .continuous)

@@ -1,3 +1,4 @@
+import SwiftUI
 import Foundation
 import Testing
 @testable import SnapshotDrawer
@@ -293,5 +294,15 @@ import Testing
         #expect(DeleteWords.question(videos: 0, photos: 4) == "Delete 4 prints?")
         #expect(DeleteWords.question(videos: 2, photos: 3) == "Delete 5 prints and videos?")
         #expect(DeleteWords.answer(videos: 2, photos: 3) == "Delete All")
+    }
+
+    @Test func aPrintWithNoSizeYetHasNoEdgeAndDoesNotCrash() {
+        for look in ["bw-rangefinder", "flip-phone", "pink-compact", "instant"] {
+            let edge = PaperEdge(paper: Paper.stock(for: look))
+            for rect in [CGRect.null, .infinite, .zero, CGRect(x: 0, y: 0, width: CGFloat.nan, height: 10), CGRect(x: 0, y: 0, width: 2, height: 2)] {
+                #expect(edge.path(in: rect).isEmpty)
+            }
+            #expect(!edge.path(in: CGRect(x: 0, y: 0, width: 120, height: 90)).isEmpty)
+        }
     }
 }
