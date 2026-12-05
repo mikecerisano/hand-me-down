@@ -502,19 +502,7 @@ private actor LiveRenderer {
             status = .ready
             await shutter()
         } else if stored == true {
-            // Numbering and location are recorded after the original is safely saved.
-        #if !LOCKSCREEN
-        let coordinate = PrintLocation.shared.coordinate
-        #else
-        let coordinate: (Double, Double)? = nil
-        #endif
-        Task(priority: .utility) { [library] in
-            try? await library.numberPrint(record.id)
-            if let coordinate {
-                try? await library.addFacts(record.id) { $0.latitude = coordinate.0; $0.longitude = coordinate.1; $0.memoryComplete = nil }
-            }
-        }
-        frameCount += 1
+            frameCount += 1
             status = .ready
             // A video with no sound says so, once it is safely kept.
             if !recordedSound, !saidNoSound { saidNoSound = true; fail("No sound: mic is off") }

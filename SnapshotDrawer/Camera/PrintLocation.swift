@@ -2,7 +2,7 @@
 import CoreLocation
 
 /// Keeps the latest location while the camera is in hand. A picture never waits for a fix.
-@MainActor final class PrintLocation: NSObject, CLLocationManagerDelegate {
+@MainActor final class PrintLocation: NSObject, @preconcurrency CLLocationManagerDelegate {
     static let shared = PrintLocation()
     private let manager = CLLocationManager()
     private var active = false

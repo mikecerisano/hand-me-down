@@ -7,6 +7,8 @@ import Vision
 enum TidyLimits {
     static let seconds = 60.0
     static let distance: Float = 0.25
+    /// How far apart two pictures' small grey copies may be, on average, and still be the same view.
+    static let difference: Float = 0.10
     static let darkness = 0.035
     static let sharpness = 0.00015
 }
@@ -39,11 +41,19 @@ enum TidyGrouping {
         }
         return groups.filter { $0.count > 1 }.map { TidyMoment(prints: $0) }
     }
+
+    /// The average difference between two small grey copies, from 0 (the same) to 1.
+    static func difference(_ one: Data, _ other: Data) -> Float {
+        guard one.count == other.count, !one.isEmpty else { return 1 }
+        return zip(one, other).reduce(Float(0)) { $0 + abs(Float($1.0) - Float($1.1)) } / 255 / Float(one.count)
+    }
 }
 
 /// Stored separately from the index; losing this cache never affects a print.
 private struct TidyAnalysis: Codable {
     let feature: Data
+    /// A 16 by 16 grey copy: a plain second opinion on whether two pictures show the same view.
+    var small: Data? = nil
     let score: Double
     let sharpness: Double
     let brightness: Double
@@ -56,11 +66,12 @@ actor TidyEngine {
     func results(for records: [PhotoRecord], library: PhotoLibrary) async -> (moments: [TidyMoment], rejects: [UUID]) {
         var values: [TidyValue] = []
         var features: [UUID: VNFeaturePrintObservation] = [:]
+        var smalls: [UUID: Data] = [:]
         for record in records where !record.isVideo && record.tidyKept != true {
             guard !Task.isCancelled else { break }
             let file = directory.appending(path: "\(record.id.uuidString).json")
             var analysis = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(TidyAnalysis.self, from: $0) }
-            if analysis == nil {
+            if analysis?.small == nil {
                 let original = await library.originalURL(for: record)
                 guard !Task.isCancelled else { break }
                 analysis = Self.analyse(original)
@@ -69,15 +80,19 @@ actor TidyEngine {
                     if let data = try? JSONEncoder().encode(analysis) { try? data.write(to: file, options: .atomic) }
                 }
             }
-            guard let analysis,
-                  let feature = try? NSKeyedUnarchiver.unarchivedObject(ofClass: VNFeaturePrintObservation.self, from: analysis.feature) else { continue }
-            features[record.id] = feature
+            guard let analysis else { continue }
+            // A picture whose likeness could not be taken can still be a dud; it just joins no moment.
+            smalls[record.id] = analysis.small
+            features[record.id] = try? NSKeyedUnarchiver.unarchivedObject(ofClass: VNFeaturePrintObservation.self, from: analysis.feature)
             values.append(TidyValue(id: record.id, time: record.capturedAt, score: analysis.score, sharpness: analysis.sharpness, brightness: analysis.brightness))
         }
         let moments = TidyGrouping.moments(values) { a, b in
-            guard let first = features[a], let second = features[b] else { return nil }
+            // Both must agree: the learned likeness, and the plain grey copies. (In the simulator the learned
+            // one calls every picture alike, so there the grey copies decide alone.)
+            guard let first = features[a], let second = features[b], let one = smalls[a], let other = smalls[b] else { return nil }
             var distance: Float = 0
-            return (try? first.computeDistance(&distance, to: second)) != nil ? distance : nil
+            guard (try? first.computeDistance(&distance, to: second)) != nil else { return nil }
+            return max(distance, TidyGrouping.difference(one, other) / TidyLimits.difference * TidyLimits.distance)
         }
         return (moments, values.filter(\.isDud).map(\.id))
     }
@@ -88,14 +103,27 @@ actor TidyEngine {
         let featureRequest = VNGenerateImageFeaturePrintRequest()
         let aestheticRequest = VNCalculateImageAestheticsScoresRequest()
         let handler = VNImageRequestHandler(cgImage: image)
-        guard (try? handler.perform([featureRequest])) != nil,
-              let feature = featureRequest.results?.first,
-              let data = try? NSKeyedArchiver.archivedData(withRootObject: feature, requiringSecureCoding: true),
-              let measures = measures(image) else { return nil }
+        #if targetEnvironment(simulator)
+        // The simulator has no neural engine and refuses the request otherwise.
+        featureRequest.usesCPUOnly = true
+        aestheticRequest.usesCPUOnly = true
+        #endif
+        guard let measures = measures(image) else { return nil }
+        try? handler.perform([featureRequest])
+        let data = featureRequest.results?.first.flatMap { try? NSKeyedArchiver.archivedData(withRootObject: $0, requiringSecureCoding: true) } ?? Data()
         try? handler.perform([aestheticRequest])
         let aesthetic = Double(aestheticRequest.results?.first?.overallScore ?? 0)
-        return TidyAnalysis(feature: data, score: aesthetic + min(measures.sharpness * 100, 1) + measures.brightness,
+        return TidyAnalysis(feature: data, small: small(image), score: aesthetic + min(measures.sharpness * 100, 1) + measures.brightness,
                             sharpness: measures.sharpness, brightness: measures.brightness)
+    }
+
+    static func small(_ image: CGImage) -> Data? {
+        var pixels = [UInt8](repeating: 0, count: 256)
+        guard let context = CGContext(data: &pixels, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 16,
+                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: 16, height: 16))
+        return Data(pixels)
     }
 
     /// Mean light and variance of the four-neighbour Laplacian, in a small greyscale picture.

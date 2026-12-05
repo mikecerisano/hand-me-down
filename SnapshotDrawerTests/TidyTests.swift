@@ -36,4 +36,11 @@ struct TidyTests {
         #expect(measures.brightness == 0)
         #expect(measures.sharpness == 0)
     }
+
+    @Test func greyCopiesTellTheSameViewFromADifferentOne() {
+        let view = Data((0..<256).map { UInt8($0) }), nudged = Data((0..<256).map { UInt8(min(255, $0 + 6)) })
+        let elsewhere = Data((0..<256).map { UInt8(255 - $0) })
+        #expect(TidyGrouping.difference(view, nudged) < TidyLimits.difference)
+        #expect(TidyGrouping.difference(view, elsewhere) > TidyLimits.difference)
+    }
 }
