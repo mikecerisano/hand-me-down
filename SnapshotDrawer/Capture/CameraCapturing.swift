@@ -38,6 +38,9 @@ protocol CameraCapturing: Sendable {
     func setFront(_ front: Bool) async throws
     /// Clamped to 1...4.
     func setZoom(_ factor: CGFloat) async
+    /// Steadies the moving picture against shaking hands, where the phone can. On for a video, off for stills,
+    /// so the finder shows exactly what a photograph will take in.
+    func setSteady(_ on: Bool) async
     func capture(flash: Bool) async throws -> CapturedOriginal
     /// True when the light is so low that the next picture is gathered over a moment, and the camera must be held still for it.
     var needsHoldingStill: Bool { get async }
@@ -55,6 +58,7 @@ protocol CameraCapturing: Sendable {
 enum ScreenTurn: Sendable { case landscapeRight, portrait, landscapeLeft, upsideDown }
 
 extension CameraCapturing {
+    func setSteady(_ on: Bool) async {}
     func turned(to orientation: ScreenTurn) async {}
 }
 

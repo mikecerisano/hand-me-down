@@ -53,6 +53,7 @@ actor FakeCamera: CameraCapturing {
     var isFront: Bool { front }
     func setFront(_ wanted: Bool) { front = wanted; events.append(wanted ? "front" : "back") }
     func setZoom(_ factor: CGFloat) { events.append("zoom \(factor)") }
+    func setSteady(_ on: Bool) { events.append(on ? "steady on" : "steady off") }
     var audioDelay: Duration = .zero
     func set(audioDelay: Duration) { self.audioDelay = audioDelay }
     func startAudio() async -> Bool {

@@ -77,6 +77,22 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
         }
     }
 
+    func setSteady(_ on: Bool) async {
+        _ = try? await onQueue {
+            guard let live = self.videoOutput.connection(with: .video), live.isVideoStabilizationSupported, let format = self.device?.activeFormat else {
+                print("steady: this camera cannot steady its live picture")
+                return
+            }
+            // The kind made for a picture that is watched while it is recorded: it adds no delay to the
+            // finder. Failing that, the plain kind.
+            let kinds: [AVCaptureVideoStabilizationMode] = [.previewOptimized, .standard]
+            let wanted = on ? kinds.first { format.isVideoStabilizationModeSupported($0) } ?? .off : .off
+            guard live.preferredVideoStabilizationMode != wanted else { return }
+            live.preferredVideoStabilizationMode = wanted
+            print("steady: asked for \(wanted.rawValue), got \(live.activeVideoStabilizationMode.rawValue)")
+        }
+    }
+
     func startAudio() async -> Bool {
         // Never ask here: a question appearing while the shutter is held freezes the shot. It is asked at first launch.
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return false }

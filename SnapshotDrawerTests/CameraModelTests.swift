@@ -281,6 +281,29 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
         #expect(await recorder.started == false)
     }
 
+    @Test func aButtonPressWhileAMessageIsShowingStillTakesThePicture() async throws {
+        await model.appear()
+        await camera.set(captureError: FakeCaptureError())
+        await model.shutter()
+        #expect(model.status == .failed("Camera error"))
+        await camera.set(captureError: nil)
+        // The message is still up. The button on the side of the phone must not be ignored because of it.
+        model.shutterDown()
+        try await Task.sleep(for: .milliseconds(10))
+        await model.shutterUp()
+        #expect(await library.all().count == 1)
+    }
+
+    @Test func aVideoIsSteadiedWhileItRecords() async throws {
+        await model.appear()
+        model.shutterDown()
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(await camera.events.contains("steady on"))
+        await model.shutterUp()
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(await camera.events.last { $0.hasPrefix("steady") } == "steady off")
+    }
+
     @Test func holdingTheShutterRecordsAVideoUntilItIsReleased() async throws {
         await model.appear()
         let statuses = StatusRecorder(model)

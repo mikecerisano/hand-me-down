@@ -315,7 +315,11 @@ private actor LiveRenderer {
     /// The shutter went down. A quick press takes a picture when it comes back up; holding it starts a video.
     func shutterDown() {
         // A picture still being shown on the screen never holds up the next one.
-        guard running, status == .ready || status == .reviewing, !buttonIsDown else { return }
+        guard running, !buttonIsDown else { return }
+        // Nor does a message: it gives way to the press. (It used to swallow a press of the button on the
+        // side of the phone, while a tap on the screen got through.)
+        if case .failed = status { status = .ready }
+        guard status == .ready || status == .reviewing else { return }
         if needsWinding { lockedPresses += 1; return }
         buttonIsDown = true
         hold = Task { [weak self, holdDelay] in
@@ -418,9 +422,12 @@ private actor LiveRenderer {
         startingRecording = true
         defer { startingRecording = false }
         let url = FileManager.default.temporaryDirectory.appending(path: "recording-\(UUID().uuidString).mov")
+        // A video is steadied against shaking hands; stills are not, so the finder shows what they take in.
+        await hardware.setSteady(true)
         do {
             try await recorder.start(url: url)
         } catch {
+            await hardware.setSteady(false)
             // Shown until the button is let go, then cleared.
             status = .failed("Recording error")
             return
@@ -430,6 +437,7 @@ private actor LiveRenderer {
         guard running, status == .ready else {
             await hardware.stopAudio()
             _ = await recorder.finish()
+            await hardware.setSteady(false)
             return
         }
         recordingURL = url
@@ -452,7 +460,9 @@ private actor LiveRenderer {
         // nil: too short to keep, which is not an error.
         let work = Task { [hardware, recorder, library, recordingURL, recordingCamera] () -> Bool? in
             await hardware.stopAudio()
-            guard let length = await recorder.finish(), let url = recordingURL else { return nil }
+            let length = await recorder.finish()
+            await hardware.setSteady(false)
+            guard let length, let url = recordingURL else { return nil }
             do {
                 _ = try await library.add(movieAt: url, duration: length, capturedAt: .now, cameraID: recordingCamera)
                 return true
