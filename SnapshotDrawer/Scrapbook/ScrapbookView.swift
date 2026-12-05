@@ -16,6 +16,11 @@ struct ScrapbookView: View {
     @State private var cameFromSlot = false
     /// A camera whose pictures alone are on show, or nil for everything.
     @State private var filter: String?
+    @State private var starredOnly = false
+    @State private var held: UUID?
+    @State private var binOne: UUID?
+    @State private var sweepScrolling = false
+    @State private var sweepStarted: Date?
     /// Picking several prints at once, to save or bin them together.
     @State private var selecting = false
     @State private var picked: Set<UUID> = []
@@ -41,10 +46,11 @@ struct ScrapbookView: View {
     private let cameras: CameraModel?
 
     private var binQuestion: String {
-        picked.count == 1 ? "Delete this print?"
+        if binOne != nil { return "Delete this print?" }
+        return picked.count == 1 ? "Delete this print?"
                           : "Delete \(picked.count) prints?"
     }
-    private var binAnswer: String { picked.count == 1 ? "Delete Print" : "Delete Prints" }
+    private var binAnswer: String { binOne != nil || picked.count == 1 ? "Delete Print" : "Delete Prints" }
     private static func announce(_ camera: CameraSpec) {
         UIAccessibility.post(notification: .screenChanged, argument: "You found the \(camera.name)")
     }
@@ -80,8 +86,10 @@ struct ScrapbookView: View {
                                     Button {
                                         if selecting {
                                             if picked.contains(record.id) { picked.remove(record.id) } else { picked.insert(record.id) }
-                                        } else {
+                                        } else if held == nil {
                                             selected = record
+                                        } else {
+                                            held = nil
                                         }
                                     } label: {
                                         PrintCard(record: record, image: model.thumbnails[record.id])
@@ -98,6 +106,15 @@ struct ScrapbookView: View {
                                                 }
                                             }
                                     }
+                                    .overlay(alignment: .topLeading) {
+                                        if record.starred == true { PencilStar().frame(width: 24, height: 24).padding(5).allowsHitTesting(false) }
+                                    }
+                                    .overlay(alignment: .bottom) {
+                                        if held == record.id && !selecting { holdMenu(record).fixedSize().offset(y: 32).zIndex(10) }
+                                    }
+                                    .simultaneousGesture(LongPressGesture(minimumDuration: 0.5).onEnded { _ in
+                                        if !selecting { held = record.id }
+                                    })
                                     .accessibilityAddTraits(selecting && picked.contains(record.id) ? .isSelected : [])
                                     .buttonStyle(PrintPress())
                                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("desk")) } action: { places.frames[record.id] = $0 }
@@ -115,7 +132,7 @@ struct ScrapbookView: View {
                                                       writingSpace: record.cameraID == "instant" || record.caption != nil ? 30 : 7) {
                                         model.settled(record.id)
                                     })
-                                    .zIndex(model.fresh.contains(record.id) ? 2 : Double(record.id.uuid.7) / 255)
+                                    .zIndex(held == record.id ? 100 : (model.fresh.contains(record.id) ? 2 : Double(record.id.uuid.7) / 255))
                                     .accessibilityIdentifier("photo")
                                     .accessibilityLabel("\(record.isVideo ? "Video" : "Photo") taken \(record.capturedAt.formatted(date: .abbreviated, time: .shortened))")
                                     .task { await model.loadThumbnail(for: record) }
@@ -130,12 +147,15 @@ struct ScrapbookView: View {
                     .coordinateSpace(.named("desk"))
                     // While picking, a finger swept sideways across the prints picks every one from the first
                     // to wherever it has got to, as in Photos. Up and down still scrolls.
-                    .gesture(DragGesture(minimumDistance: 14, coordinateSpace: .named("desk"))
+                    .simultaneousGesture(DragGesture(minimumDistance: 10, coordinateSpace: .named("desk"))
                         .onChanged { value in
                             let order = days.flatMap { $0.records.map(\.id) }
+                            if sweepStarted == nil { sweepStarted = value.time }
                             if sweep == nil {
-                                guard abs(value.translation.width) > abs(value.translation.height),
-                                      let first = places.print(at: value.startLocation, among: order) else { return }
+                                guard !sweepScrolling else { return }
+                                let decision = PrintSelectionGesture.decide(translation: value.translation, elapsed: value.time.timeIntervalSince(sweepStarted ?? value.time))
+                                if decision == .scroll { sweepScrolling = true; return }
+                                guard decision == .select, let first = places.print(at: value.startLocation, among: order) else { return }
                                 sweep = (first, picked, !picked.contains(first))
                             }
                             guard let sweep, let here = places.print(at: value.location, among: order),
@@ -147,7 +167,7 @@ struct ScrapbookView: View {
                                 UISelectionFeedbackGenerator().selectionChanged()
                             }
                         }
-                        .onEnded { _ in sweep = nil }, isEnabled: selecting)
+                        .onEnded { _ in sweep = nil; sweepScrolling = false; sweepStarted = nil }, isEnabled: selecting)
                 }
                 .scrollDisabled(sweep != nil)
                 .simultaneousGesture(MagnifyGesture()
@@ -334,14 +354,15 @@ struct ScrapbookView: View {
         }
         .confirmationDialog(binQuestion, isPresented: $confirmingBin, titleVisibility: .visible) {
             Button(binAnswer, role: .destructive) {
-                let chosen = model.records.filter { picked.contains($0.id) }
+                let chosen = model.records.filter { binOne == $0.id || (binOne == nil && picked.contains($0.id)) }
+                binOne = nil
                 Task {
                     for record in chosen { await model.delete(record) }
                     picked = []
                     batchMessage = nil
                 }
             }
-            Button("Cancel", role: .cancel) { }
+            Button("Cancel", role: .cancel) { binOne = nil }
         }
         .task(id: model.records, priority: .background) {
             await model.tidy()
@@ -368,6 +389,14 @@ struct ScrapbookView: View {
                     }
                 }
             }
+            // `-starFirst YES` stars the first print for a simulator screenshot.
+            if UserDefaults.standard.bool(forKey: "starFirst"), let first = model.records.first { await model.setStar(first.id, to: true) }
+            // `-holdFirst YES` opens the first print's menu for a simulator screenshot.
+            if UserDefaults.standard.bool(forKey: "holdFirst"), let first = model.records.first {
+                model.settled(first.id)
+                solo = nil
+                held = first.id
+            }
             // `-tidyFirst YES` opens Tidy for a simulator screenshot.
             if UserDefaults.standard.bool(forKey: "tidyFirst") { showingTidy = true }
             // `-viewFirst YES` picks up the first print straight away, for checking the viewer in the simulator.
@@ -384,7 +413,7 @@ struct ScrapbookView: View {
         .overlay {
             // Looking at a picture is picking its print up off the desk, not going to another screen.
             if let selected {
-                PrintViewer(start: selected, model: model, fromSlot: cameFromSlot) {
+                PrintViewer(start: selected, model: model, filter: filter, starredOnly: starredOnly, fromSlot: cameFromSlot) {
                     self.selected = nil
                     cameFromSlot = false
                 }
@@ -396,6 +425,26 @@ struct ScrapbookView: View {
         // The last print from a camera gone: its label must not leave the drawer showing bare wood.
         .onChange(of: model.records.count) { _, _ in
             if let filter, !model.records.contains(where: { $0.cameraID == filter }) { self.filter = nil }
+            if starredOnly && !model.records.contains(where: { $0.starred == true }) { starredOnly = false }
+        }
+    }
+
+    @ViewBuilder private func holdMenu(_ record: PhotoRecord) -> some View {
+        HStack(spacing: 4) {
+            Button(record.starred == true ? "UNSTAR" : "STAR") {
+                held = nil
+                Task { await model.setStar(record.id, to: record.starred != true) }
+            }.buttonStyle(LabelTape(tape: .green, size: 11))
+            if let image = model.thumbnails[record.id] {
+                ShareLink(item: PrintOnPaper(record: record, image: image), preview: SharePreview("A print from the drawer", image: Image(decorative: image, scale: 1))) { Text("SHARE") }
+                    .buttonStyle(LabelTape(size: 11))
+            } else {
+                Button("SHARE") { }.buttonStyle(LabelTape(size: 11)).disabled(true)
+            }
+            Button("SELECT") { held = nil; picked = [record.id]; selecting = true }
+                .buttonStyle(LabelTape(tape: .blue, size: 11))
+            Button("DELETE") { held = nil; binOne = record.id; confirmingBin = true }
+                .buttonStyle(LabelTape(tape: .red, size: 11))
         }
     }
 
@@ -438,15 +487,21 @@ struct ScrapbookView: View {
     }
 
     @ViewBuilder private var filters: some View {
-        if camerasUsed.count > 1 {
+        if camerasUsed.count > 1 || model.records.contains(where: { $0.starred == true }) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    Button("ALL \(model.records.count)") { withAnimation(.snappy) { filter = nil } }
-                        .buttonStyle(LabelTape(tape: filter == nil ? .green : .black, size: 12))
+                    Button("ALL \(model.records.count)") { withAnimation(.snappy) { filter = nil; starredOnly = false } }
+                        .buttonStyle(LabelTape(tape: filter == nil && !starredOnly ? .green : .black, size: 12))
                         .accessibilityLabel("Show everything")
+                    if model.records.contains(where: { $0.starred == true }) {
+                        Button("STARRED \(model.records.filter { $0.starred == true }.count)") {
+                            withAnimation(.snappy) { starredOnly.toggle(); filter = nil }
+                        }
+                        .buttonStyle(LabelTape(tape: starredOnly ? .green : .black, size: 12))
+                    }
                     ForEach(camerasUsed) { camera in
                         Button("\((camera.name.split(separator: " ").first.map(String.init) ?? camera.name).uppercased()) \(model.records.filter { $0.cameraID == camera.id }.count)") {
-                            withAnimation(.snappy) { filter = filter == camera.id ? nil : camera.id }
+                            withAnimation(.snappy) { filter = filter == camera.id ? nil : camera.id; starredOnly = false }
                         }
                         .buttonStyle(LabelTape(tape: filter == camera.id ? .green : .black, size: 12))
                         .accessibilityLabel("Show only the \(camera.name)")
@@ -484,7 +539,7 @@ struct ScrapbookView: View {
     /// The pictures on show, a day at a time, newest day first.
     private var days: [(day: Date, title: String, records: [PhotoRecord])] {
         let calendar = Calendar.current
-        let shown = model.records.filter { filter == nil || $0.cameraID == filter }
+        let shown = model.records.filter { (filter == nil || $0.cameraID == filter) && (!starredOnly || $0.starred == true) }
         let grouped = Dictionary(grouping: shown) { calendar.startOfDay(for: $0.capturedAt) }
         return grouped.keys.sorted(by: >).map { day in
             let title = calendar.isDateInToday(day) ? "TODAY" : calendar.isDateInYesterday(day) ? "YESTERDAY"
@@ -839,6 +894,24 @@ private struct Arrival: ViewModifier {
     }
 }
 
+/// A small uneven pencil star, drawn on the paper.
+private struct PencilStar: View {
+    var body: some View {
+        GeometryReader { geometry in
+            Path { path in
+                let size = min(geometry.size.width, geometry.size.height)
+                for point in 0..<10 {
+                    let angle = Double(point) * .pi / 5 - .pi / 2
+                    let radius = size * (point.isMultiple(of: 2) ? 0.43 : 0.19)
+                    let spot = CGPoint(x: size / 2 + cos(angle) * radius, y: size / 2 + sin(angle) * radius)
+                    if point == 0 { path.move(to: spot) } else { path.addLine(to: spot) }
+                }
+                path.closeSubpath()
+            }.stroke(Color(red: 0.32, green: 0.22, blue: 0.13), style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
+        }
+    }
+}
+
 /// Where the prints lie, kept out of the view's own state so that noting them redraws nothing.
 private final class Places {
     var frames: [UUID: CGRect] = [:]
@@ -1087,6 +1160,8 @@ struct Tweak: Equatable {
 /// write on its white space, and turn it over by the corner mark.
 private struct PrintViewer: View {
     let model: ScrapbookModel
+    let filter: String?
+    let starredOnly: Bool
     var close: () -> Void
     @State private var current: UUID
     @State private var drag = CGSize.zero
@@ -1124,8 +1199,10 @@ private struct PrintViewer: View {
     /// The bench is out only when asked for. A print picked up is first simply looked at.
     @State private var editing: Bool
 
-    init(start: PhotoRecord, model: ScrapbookModel, fromSlot: Bool = false, close: @escaping () -> Void) {
+    init(start: PhotoRecord, model: ScrapbookModel, filter: String?, starredOnly: Bool, fromSlot: Bool = false, close: @escaping () -> Void) {
         self.model = model
+        self.filter = filter
+        self.starredOnly = starredOnly
         self.close = close
         self.fromSlot = fromSlot
         _editing = State(initialValue: fromSlot || DebugOverrides.editing)
@@ -1136,6 +1213,7 @@ private struct PrintViewer: View {
         _arriving = State(initialValue: fromSlot)
     }
 
+    private var records: [PhotoRecord] { model.records.filter { (filter == nil || $0.cameraID == filter) && (!starredOnly || $0.starred == true) } }
     private var record: PhotoRecord? { model.records.first { $0.id == current } }
 
     var body: some View {
@@ -1154,7 +1232,7 @@ private struct PrintViewer: View {
                                 .frame(maxWidth: .infinity, maxHeight: editing && !wide && !Device.isPad ? 190 : .infinity)
                                 // Where it sat under the slot: centred on the whole screen and a little higher.
                                 .offset(x: arriving && wide ? 179 : 0, y: arriving ? -24 : 0)
-                            Filmstrip(model: model, current: $current)
+                            Filmstrip(model: model, records: records, current: $current)
                                 .opacity(lifted ? 1 : 0)
                                 .allowsHitTesting(lifted)
                             tools(for: record)
@@ -1259,7 +1337,12 @@ private struct PrintViewer: View {
         .confirmationDialog("Delete this print?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Delete Print", role: .destructive) {
                 guard let record else { return }
-                Task { await model.delete(record); close() }
+                let next = ScrapbookModel.nextAfterDeleting(record.id, in: records)
+                Task {
+                    await model.delete(record)
+                    if model.records.contains(where: { $0.id == record.id }) { return }
+                    if let next { current = next } else { close() }
+                }
             }
             Button("Cancel", role: .cancel) { }
         }
@@ -1423,8 +1506,8 @@ private struct PrintViewer: View {
                     HStack(spacing: 12) { secondLabels(record) }
                 }
             }
-            if let index = model.records.firstIndex(where: { $0.id == current }) {
-                Text("\(index + 1) of \(model.records.count)")
+            if let index = records.firstIndex(where: { $0.id == current }) {
+                Text("\(index + 1) of \(records.count)")
                     .font(.custom("AvenirNext-Medium", size: 13)).foregroundStyle(.white.opacity(0.75))
                     .accessibilityHidden(true)
             }
@@ -1583,7 +1666,7 @@ private struct PrintViewer: View {
 
     /// Deals the next print: this one slides off the way it was pushed and the next comes in behind it.
     private func step(_ offset: Int, width: CGFloat) {
-        guard let index = model.records.firstIndex(where: { $0.id == current }), model.records.indices.contains(index + offset) else {
+        guard let index = records.firstIndex(where: { $0.id == current }), records.indices.contains(index + offset) else {
             // The end of the pile: it springs back.
             withAnimation(.spring(duration: 0.35, bounce: 0.5)) { drag = .zero }
             return
@@ -1596,9 +1679,9 @@ private struct PrintViewer: View {
             instant.disablesAnimations = true
             withTransaction(instant) {
                 // Found afresh: the pile may have changed while the print was sliding.
-                guard let now = model.records.firstIndex(where: { $0.id == current }),
-                      model.records.indices.contains(now + offset) else { drag = .zero; return }
-                current = model.records[now + offset].id
+                guard let now = records.firstIndex(where: { $0.id == current }),
+                      records.indices.contains(now + offset) else { drag = .zero; return }
+                current = records[now + offset].id
                 flipped = false
                 drag = CGSize(width: CGFloat(offset) * width, height: 0)
             }
@@ -1621,13 +1704,14 @@ private struct PrintViewer: View {
 /// The neighbouring pictures in a row under the print, for jumping straight to one.
 private struct Filmstrip: View {
     let model: ScrapbookModel
+    let records: [PhotoRecord]
     @Binding var current: UUID
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 8) {
-                    ForEach(model.records) { record in
+                    ForEach(records) { record in
                         let chosen = record.id == current
                         Button { current = record.id } label: {
                             Color(white: 0.3).aspectRatio(4 / 3, contentMode: .fit)
@@ -1639,6 +1723,9 @@ private struct Filmstrip: View {
                                 .clipped()
                                 .padding(2).background(Color(red: 0.957, green: 0.941, blue: 0.902))
                                 .frame(height: 42)
+                                .overlay(alignment: .topLeading) {
+                                    if record.starred == true { PencilStar().frame(width: 15, height: 15).allowsHitTesting(false) }
+                                }
                                 .opacity(chosen ? 1 : 0.55)
                                 .offset(y: chosen ? -5 : 0)
                                 .shadow(color: .black.opacity(0.5), radius: chosen ? 4 : 1, y: chosen ? 3 : 1)

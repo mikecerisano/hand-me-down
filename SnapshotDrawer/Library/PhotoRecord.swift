@@ -22,6 +22,9 @@ struct PhotoRecord: Codable, Identifiable, Equatable, Sendable {
     /// choosing Worn again wears it differently. Nil for prints from before this was kept.
     var finishSeed: UInt8? = nil
 
+    /// A star added in the drawer. Older prints have no value here.
+    var starred: Bool? = nil
+
     /// A print deliberately kept during a tidy is never suggested again.
     var tidyKept: Bool? = nil
 

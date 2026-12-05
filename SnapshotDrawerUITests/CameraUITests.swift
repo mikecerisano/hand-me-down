@@ -76,6 +76,10 @@ final class CameraUITests: XCTestCase {
         // Deleting asks first, because the original goes too.
         XCTAssertTrue(app.buttons["Delete Print"].waitForExistence(timeout: 5))
         app.buttons["Delete Print"].tap()
+        // The next print is held up in its place; the drawer comes back only when asked for.
+        XCTAssertTrue(app.buttons["Delete Print"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Save to Photos"].waitForExistence(timeout: 5), "still in the viewer after deleting")
+        app.buttons["Done"].tap()
         XCTAssertTrue(app.buttons["Save to Photos"].waitForNonExistence(timeout: 5))
         XCTAssertEqual(photos.count, 2)
         app.terminate()

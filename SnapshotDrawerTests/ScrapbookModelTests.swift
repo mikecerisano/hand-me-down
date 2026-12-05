@@ -197,3 +197,57 @@ import Testing
         #expect(DeviceCamera.isDim(iso: 400, highestISO: 6400, shutter: 1.0 / 15))
     }
 }
+
+@MainActor @Suite struct DrawerActionsTests {
+    @Test func starsPersistWithoutChangingTheOriginalOrLosingLaterEdits() async throws {
+        let folder = tempDirectory()
+        let library = PhotoLibrary(directory: folder)
+        let original = try await library.add(original: Data([1, 2, 3]), fileExtension: "jpg", capturedAt: .now,
+                                             cameraID: "toy", flashFired: false, dateStampOn: false)
+        let model = ScrapbookModel(library: library, defaults: UserDefaults(suiteName: "drawer-\(UUID())")!)
+        await model.reload()
+        await model.setStar(original.id, to: true)
+        #expect(model.records.first?.starred == true)
+        var stale = original
+        stale.caption = "A day out"
+        try await library.update(stale)
+        let reopened = PhotoLibrary(directory: folder)
+        let saved = try #require(await reopened.all().first)
+        #expect(saved.starred == true)
+        #expect(saved.caption == "A day out")
+        #expect(try Data(contentsOf: await reopened.originalURL(for: saved)) == Data([1, 2, 3]))
+        await model.setStar(original.id, to: false)
+        #expect(await library.all().first?.starred == false)
+    }
+
+    @Test func oldRecordsWithoutStarsStillDecode() throws {
+        let record = PhotoRecord(id: UUID(), capturedAt: .now, cameraID: "toy", lookID: "toy",
+                                 flashFired: false, dateStampOn: false, originalFilename: "one.jpg")
+        var object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(record)) as? [String: Any])
+        object.removeValue(forKey: "starred")
+        let decoded = try JSONDecoder().decode(PhotoRecord.self, from: JSONSerialization.data(withJSONObject: object))
+        #expect(decoded.starred == nil)
+    }
+
+    @Test func deletingShowsTheNextPrintOrThePreviousAtTheEnd() async throws {
+        let library = PhotoLibrary(directory: tempDirectory())
+        var records: [PhotoRecord] = []
+        for index in 0..<3 {
+            records.append(try await library.add(original: Data([1]), fileExtension: "jpg", capturedAt: .now.addingTimeInterval(Double(index)),
+                                                 cameraID: "toy", flashFired: false, dateStampOn: false))
+        }
+        #expect(ScrapbookModel.nextAfterDeleting(records[0].id, in: records) == records[1].id)
+        #expect(ScrapbookModel.nextAfterDeleting(records[1].id, in: records) == records[2].id)
+        #expect(ScrapbookModel.nextAfterDeleting(records[2].id, in: records) == records[1].id)
+        #expect(ScrapbookModel.nextAfterDeleting(records[0].id, in: [records[0]]) == nil)
+        #expect(ScrapbookModel.nextAfterDeleting(UUID(), in: records) == nil)
+    }
+
+    @Test func selectionDistinguishesTapsScrollsAndSidewaysSweeps() {
+        #expect(PrintSelectionGesture.decide(translation: .zero, elapsed: 0.1) == .tap)
+        #expect(PrintSelectionGesture.decide(translation: CGSize(width: 3, height: 20), elapsed: 1) == .scroll)
+        #expect(PrintSelectionGesture.decide(translation: CGSize(width: 20, height: 3), elapsed: 0.1) == .select)
+        #expect(PrintSelectionGesture.decide(translation: CGSize(width: 11, height: 8), elapsed: 0.5) == .select)
+        #expect(PrintSelectionGesture.decide(translation: CGSize(width: 11, height: 8), elapsed: 0.1) == .tap)
+    }
+}

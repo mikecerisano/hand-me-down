@@ -343,6 +343,19 @@ import SwiftUI
         return CameraCatalog.all.filter { found.contains($0.id) }
     }
 
+    /// Changes the star without changing the original or any edits made in the meantime.
+    func setStar(_ id: UUID, to starred: Bool) async {
+        try? await library.addFacts(id) { $0.starred = starred }
+        await reload()
+    }
+
+    /// The print after the deleted one, or the one before it at the end.
+    static func nextAfterDeleting(_ id: UUID, in records: [PhotoRecord]) -> UUID? {
+        guard let index = records.firstIndex(where: { $0.id == id }) else { return nil }
+        if index + 1 < records.count { return records[index + 1].id }
+        return index > 0 ? records[index - 1].id : nil
+    }
+
     func delete(_ record: PhotoRecord) async {
         try? await library.delete(record.id)
         thumbnails[record.id] = nil
@@ -434,5 +447,18 @@ private actor Thumbnailer {
                                        lcdSize: CGSize(width: original.extent.width * fit, height: original.extent.height * fit),
                                        request: record.renderRequest, live: false)
         return LookRenderer.context.createCGImage(picture, from: picture.extent.integral)
+    }
+}
+
+/// Decides whether a finger is scrolling, sweeping across prints, or still making a tap.
+enum PrintSelectionGesture: Equatable {
+    case scroll, select, tap
+
+    static func decide(translation: CGSize, elapsed: TimeInterval) -> Self {
+        let x = abs(translation.width), y = abs(translation.height)
+        if y >= 10 && y >= x { return .scroll }
+        if x >= 14 && x > y * 1.5 { return .select }
+        if elapsed >= 0.4 && x >= 10 && x > y { return .select }
+        return .tap
     }
 }

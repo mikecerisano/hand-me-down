@@ -99,6 +99,7 @@ actor PhotoLibrary {
         var changed = records
         var edited = record
         // A drawer edit can have started before background facts arrived.
+        edited.starred = records[index].starred
         edited.printNumber = records[index].printNumber
         edited.numberPending = records[index].numberPending
         edited.latitude = records[index].latitude
