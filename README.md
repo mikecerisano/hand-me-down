@@ -67,7 +67,7 @@ Set your own development team and bundle identifier to run on a device. `scripts
 
 ## Privacy
 
-No accounts, no analytics, no network. Pictures stay on your phone unless you save or share them.
+No accounts, no analytics. Pictures stay on your phone unless you save or share them. If you allow location, the place a picture was taken is looked up by name through Apple, and nothing else is sent anywhere.
 
 ## Credits and licence
 
