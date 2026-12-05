@@ -151,6 +151,12 @@ final class CameraUITests: XCTestCase {
         sleep(1)
         saveScreenshot(named: "hold")
         XCTAssertTrue(app.buttons["STAR"].exists, "the menu stays after letting go")
+        // A tap on the bare wood puts it away, and holding brings it back.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["STAR"].waitForNonExistence(timeout: 3), "a tap anywhere puts the menu away")
+        XCTAssertFalse(app.buttons["Save to Photos"].exists, "and does nothing else")
+        photos.element(boundBy: 1).press(forDuration: 1.0)
+        XCTAssertTrue(app.buttons["STAR"].waitForExistence(timeout: 3))
         app.buttons["STAR"].tap()
         XCTAssertTrue(app.buttons["STAR"].waitForNonExistence(timeout: 3))
 

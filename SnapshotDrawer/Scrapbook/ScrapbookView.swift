@@ -22,6 +22,8 @@ struct ScrapbookView: View {
     @State private var binOne: UUID?
     /// True from the moment a held print shows its menu until that finger has let go.
     @State private var liftingFromHold = false
+    /// When the finger that held a print came away. A tap anywhere after that puts the menu away.
+    @State private var holdLetGo: Date?
     /// Picking several prints at once, to save or bin them together.
     @State private var selecting = false
     @State private var picked: Set<UUID> = []
@@ -97,7 +99,7 @@ struct ScrapbookView: View {
                                             held = nil
                                         }
                                     } label: {
-                                        PrintCard(record: record, image: model.thumbnails[record.id])
+                                        PrintCard(record: record, image: model.thumbnails[record.id], showsStar: true)
                                             .overlay(alignment: .topTrailing) {
                                                 if selecting {
                                                     // A grease-pencil tick in the corner of each one picked.
@@ -111,9 +113,6 @@ struct ScrapbookView: View {
                                                 }
                                             }
                                     }
-                                    .overlay(alignment: .topLeading) {
-                                        if record.starred == true { PencilStar().frame(width: 24, height: 24).padding(5).allowsHitTesting(false) }
-                                    }
                                     // Named before the menu is laid over it, so the menu's buttons keep their own names.
                                     .accessibilityIdentifier("photo")
                                     .accessibilityLabel("\(record.isVideo ? "Video" : "Photo") taken \(record.capturedAt.formatted(date: .abbreviated, time: .shortened))")
@@ -125,8 +124,10 @@ struct ScrapbookView: View {
                                         guard !selecting else { return }
                                         held = record.id
                                         liftingFromHold = true
+                                        holdLetGo = nil
                                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                                     }, letGo: {
+                                        holdLetGo = .now
                                         // If letting go did not count as a tap, the next real tap must not be swallowed.
                                         Task { try? await Task.sleep(for: .milliseconds(250)); liftingFromHold = false }
                                     }))
@@ -200,6 +201,12 @@ struct ScrapbookView: View {
                 .animation(.easeOut(duration: 0.5), value: soloFedOut)
             }
         }
+        // A tap anywhere puts a held print's menu away. A moment later, so one of the menu's own buttons
+        // has done its work first.
+        .simultaneousGesture(TapGesture().onEnded {
+            guard held != nil, let at = holdLetGo, Date().timeIntervalSince(at) > 0.3 else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { held = nil }
+        })
         .overlay {
             if let solo {
                 SoloArrival(record: solo, image: model.large[solo.id] ?? model.thumbnails[solo.id], fed: { soloFedOut = true }, edit: {
@@ -687,6 +694,8 @@ struct PrintCard: View {
     var window: CGRect?
     /// What sits in the writing space when the print is in hand: the words, a pen, and a corner to turn it by.
     var strip: AnyView?
+    /// Whether a starred print wears its star. Not on a print being shared or saved.
+    var showsStar = false
 
     @Environment(\.developing) private var developing
     private var isInstant: Bool { record.lookID == "instant" }
@@ -732,6 +741,12 @@ struct PrintCard: View {
             .clipped()
             .clipShape(RoundedRectangle(cornerRadius: record.isVideo ? 0 : paper.pictureCorner, style: .continuous))
             .overlay { if !record.isVideo { PaperOverPicture(paper: paper) } }
+            // The star is on the picture itself, so it is always on the print, wherever the print lies.
+            .overlay(alignment: .topLeading) {
+                if showsStar, record.starred == true {
+                    PencilStar().frame(width: large ? 30 : 22, height: large ? 30 : 22).padding(large ? 8 : 4).allowsHitTesting(false)
+                }
+            }
             // The developing haze is laid on the picture itself, so it is the picture's size and in the
             // picture's place whatever the paper round it is doing.
             .overlay { if let developing { Veil(progress: developing.progress, cool: developing.cool).allowsHitTesting(false) } }
@@ -966,7 +981,11 @@ private struct PencilStar: View {
                     if point == 0 { path.move(to: spot) } else { path.addLine(to: spot) }
                 }
                 path.closeSubpath()
-            }.stroke(Color(red: 0.32, green: 0.22, blue: 0.13), style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
+            }
+            // A gold foil star with a dark edge, so it shows on a bright picture and on a dark one.
+            .fill(Color(red: 0.98, green: 0.80, blue: 0.22))
+            .stroke(Color(red: 0.25, green: 0.16, blue: 0.06), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+            .shadow(color: .black.opacity(0.35), radius: 1, y: 1)
         }
     }
 }
@@ -1081,7 +1100,11 @@ private struct SoloArrival: View {
                         .font(.custom("AvenirNext-DemiBold", size: 15)).foregroundStyle(.white.opacity(0.9))
                         .shadow(color: .black.opacity(0.5), radius: 2)
                         .allowsHitTesting(false)
-                    if !record.isVideo {
+                    if record.isVideo {
+                        // Picked up, a video plays. It never has to be put away first.
+                        Button("PLAY") { edit() }.buttonStyle(LabelTape(tape: .green, size: 14, lean: -1))
+                            .accessibilityLabel("Play this video")
+                    } else {
                         Button("EDIT") { edit() }.buttonStyle(LabelTape(tape: .green, size: 14, lean: -1))
                             .accessibilityLabel("Edit this picture")
                     }
@@ -1140,7 +1163,7 @@ private struct SoloArrival: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel("A new \(record.isVideo ? "video" : "photo") has arrived")
         .accessibilityAction(named: "Put it with the others") { leave(toward: CGSize(width: 0, height: 1)) }
-        .accessibilityAction(named: "Edit") { if !record.isVideo { edit() } }
+        .accessibilityAction(named: record.isVideo ? "Play" : "Edit") { edit() }
     }
 
     private func leave(toward direction: CGSize) {
@@ -1431,8 +1454,9 @@ private struct PrintViewer: View {
             }
         }
         .overlay(alignment: .topLeading) {
-            if record.starred == true && !flipped {
-                PencilStar().frame(width: 24, height: 24).padding(8).allowsHitTesting(false)
+            // A still print wears its star on the picture; a video playing here has it laid over its corner.
+            if record.starred == true && record.isVideo {
+                PencilStar().frame(width: 30, height: 30).padding(22).allowsHitTesting(false)
             }
         }
         .id(record.id)
@@ -1850,7 +1874,7 @@ private struct HeldPrint: View {
     var body: some View {
         let shown = image ?? held
         ZStack {
-            PrintCard(record: record, image: shown, large: true, tweak: tweak, pan: pan, pinch: pinch, whole: whole, window: window, strip: strip)
+            PrintCard(record: record, image: shown, large: true, tweak: tweak, pan: pan, pinch: pinch, whole: whole, window: window, strip: strip, showsStar: true)
                 .opacity(flipped ? 0 : 1)
             PrintBack(record: record, shape: shown.map { CGFloat($0.width) / CGFloat($0.height) } ?? 4 / 3)
                 .rotation3DEffect(.degrees(180), axis: (x: 0, y: 1, z: 0))
