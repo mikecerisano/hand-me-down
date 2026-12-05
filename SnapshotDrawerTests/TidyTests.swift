@@ -44,3 +44,30 @@ struct TidyTests {
         #expect(TidyGrouping.difference(view, elsewhere) > TidyLimits.difference)
     }
 }
+
+@MainActor @Suite struct TidyStarTests {
+    @Test func starredPrintsAreNeitherSuggestedNorRemoved() async throws {
+        let folder = tempDirectory()
+        let library = PhotoLibrary(directory: folder)
+        let starred = try await library.add(original: Data([1]), fileExtension: "jpg", capturedAt: .now,
+                                            cameraID: "toy", flashFired: false, dateStampOn: false)
+        let other = try await library.add(original: Data([2]), fileExtension: "jpg", capturedAt: .now,
+                                          cameraID: "toy", flashFired: false, dateStampOn: false)
+        try await library.addFacts(starred.id) { $0.starred = true }
+        let directory = await library.tidyDirectory()
+        let cache = directory.appending(path: "Tidy")
+        try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        let analysis: [String: Any] = ["feature": "", "small": Data(repeating: 0, count: 256).base64EncodedString(),
+                                       "score": 0, "sharpness": 0, "brightness": 0]
+        let data = try JSONSerialization.data(withJSONObject: analysis)
+        for id in [starred.id, other.id] { try data.write(to: cache.appending(path: "\(id.uuidString).json")) }
+        let model = ScrapbookModel(library: library, defaults: UserDefaults(suiteName: "tidy-\(UUID())")!)
+        await model.reload()
+        await model.tidy()
+        #expect(model.tidyRejects == [other.id])
+        #expect(!model.tidyMoments.flatMap(\.prints).contains { $0.id == starred.id })
+        await model.deleteFromTidy([starred.id, other.id])
+        #expect(model.records.map(\.id) == [starred.id])
+        #expect(try Data(contentsOf: await library.originalURL(for: starred)) == Data([1]))
+    }
+}

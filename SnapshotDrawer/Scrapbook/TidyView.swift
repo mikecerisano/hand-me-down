@@ -90,7 +90,7 @@ struct TidyView: View {
                 rejects.removeAll { ids.contains($0) }
                 Task {
                     if let keeper { await model.change(keeper) { $0.tidyKept = true } }
-                    for record in model.records.filter({ ids.contains($0.id) }) { await model.delete(record) }
+                    await model.deleteFromTidy(ids)
                 }
             }
             Button("Cancel", role: .cancel) { }

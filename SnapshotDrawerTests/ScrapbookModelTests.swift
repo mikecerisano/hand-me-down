@@ -251,3 +251,38 @@ import Testing
         #expect(PrintSelectionGesture.decide(translation: CGSize(width: 11, height: 8), elapsed: 0.1) == .tap)
     }
 }
+
+@MainActor @Suite struct BatchStarTests {
+    @Test func mixedSelectionStarsAllAndAnAllStarredSelectionUnstarsAll() async throws {
+        let library = PhotoLibrary(directory: tempDirectory())
+        let first = try await library.add(original: Data([1]), fileExtension: "jpg", capturedAt: .now,
+                                          cameraID: "toy", flashFired: false, dateStampOn: false)
+        let second = try await library.add(original: Data([2]), fileExtension: "jpg", capturedAt: .now,
+                                           cameraID: "toy", flashFired: false, dateStampOn: false)
+        let model = ScrapbookModel(library: library, defaults: UserDefaults(suiteName: "stars-\(UUID())")!)
+        await model.reload()
+        await model.setStar(first.id, to: true)
+        let ids: Set<UUID> = [first.id, second.id]
+        #expect(ScrapbookModel.starChoice(model.records))
+        await model.setStars(ids)
+        #expect(model.records.allSatisfy { $0.starred == true })
+        #expect(!ScrapbookModel.starChoice(model.records))
+        await model.setStars(ids)
+        #expect(model.records.allSatisfy { $0.starred == false })
+        #expect(!ScrapbookModel.starChoice([]))
+    }
+
+    @Test func unstarredPrintAdvancesWithinTheStarredPile() async throws {
+        let library = PhotoLibrary(directory: tempDirectory())
+        var prints: [PhotoRecord] = []
+        for _ in 0..<3 {
+            prints.append(try await library.add(original: Data([1]), fileExtension: "jpg", capturedAt: .now,
+                                                cameraID: "toy", flashFired: false, dateStampOn: false))
+        }
+        prints[0].starred = true
+        prints[2].starred = true
+        #expect(ScrapbookModel.nextAfterUnstarring(prints[0].id, in: prints) == prints[2].id)
+        #expect(ScrapbookModel.nextAfterUnstarring(prints[2].id, in: prints) == prints[0].id)
+        #expect(ScrapbookModel.nextAfterUnstarring(prints[0].id, in: [prints[0]]) == nil)
+    }
+}

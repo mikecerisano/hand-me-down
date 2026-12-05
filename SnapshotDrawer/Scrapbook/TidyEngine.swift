@@ -67,7 +67,7 @@ actor TidyEngine {
         var values: [TidyValue] = []
         var features: [UUID: VNFeaturePrintObservation] = [:]
         var smalls: [UUID: Data] = [:]
-        for record in records where !record.isVideo && record.tidyKept != true {
+        for record in records where !record.isVideo && record.tidyKept != true && record.starred != true {
             guard !Task.isCancelled else { break }
             let file = directory.appending(path: "\(record.id.uuidString).json")
             var analysis = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(TidyAnalysis.self, from: $0) }

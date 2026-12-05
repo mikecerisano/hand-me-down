@@ -47,8 +47,19 @@ import UIKit
     static func startup() { _ = Clips.shared }
     /// The lens motor of a camera that has one, when it zooms.
     static func zoom() {
-        guard ["pink-compact", "silver-brick", "tough", "camcorder"].contains(camera) else { return }
-        Clips.shared.play(.zoomMotor, volume: 0.35)
+        // One recording of a real lens motor, run at each camera's own speed: the old silver one slower and
+        // lower, the tough one quick and tight, the camcorder's long servo lowest and quietest.
+        let motor: (Clips.Clip, Float)
+        switch camera {
+        case "pink-compact": motor = (.zoomMotor, 0.28)
+        case "silver-brick": motor = (.zoomMotorLow, 0.28)
+        case "tough": motor = (.zoomMotorHigh, 0.26)
+        case "camcorder": motor = (.zoomMotorTape, 0.18)
+        default: return
+        }
+        // The motor runs while the lens moves and winds down when it stops. Another press while it is
+        // still running keeps it running: it never starts again from the top.
+        Clips.shared.run(motor.0, volume: motor.1, for: 0.34)
     }
     /// The self-timer counting down.
     static func beep() { Clips.shared.play(.timerBeep, volume: 0.45); tap(.rigid) }
@@ -82,7 +93,7 @@ import UIKit
     enum Clip: String, CaseIterable {
         case plasticShutter = "shutter-plastic", windClick = "wind-click", instantEject = "instant-eject"
         case digitalShutter = "shutter-digital", phoneShutter = "shutter-phone"
-        case camcorderShutter = "shutter-camcorder", zoomMotor = "zoom-motor", motorShutter = "shutter-motor"
+        case camcorderShutter = "shutter-camcorder", zoomMotor = "zoom-motor", zoomMotorLow = "zoom-motor-low", zoomMotorHigh = "zoom-motor-high", zoomMotorTape = "zoom-motor-tape", motorShutter = "shutter-motor"
         case buttonClick = "button-click", lensOpen = "lens-open", timerBeep = "timer-beep"
         case drawerOpen = "drawer-open", printPick = "print-pick", penWrite = "pen-write"
         case thermalPrint = "thermal-print", stickerPress = "sticker-press", printDeal = "print-deal", traySlosh = "tray-slosh"
@@ -107,6 +118,31 @@ import UIKit
 
     /// Whether every clip was found in the app. Used by a test, so a missing file cannot go unnoticed.
     var allLoaded: Bool { Clip.allCases.allSatisfy { players[$0]?.count == 2 } }
+
+    private var winding: Task<Void, Never>?
+
+    /// Runs a motor's recording for a moment and fades it away. Asked again while it is still going, it
+    /// carries on from where it is, and only goes back to the middle of the recording if it is about to run out.
+    func run(_ clip: Clip, volume: Float, for seconds: TimeInterval) {
+        guard let player = players[clip]?.first else { return }
+        winding?.cancel()
+        if player.isPlaying {
+            player.setVolume(volume, fadeDuration: 0.03)
+            if player.duration - player.currentTime < seconds + 0.2 { player.currentTime = player.duration * 0.3 }
+        } else {
+            player.volume = volume
+            player.currentTime = 0
+            player.play()
+        }
+        winding = Task {
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled else { return }
+            player.setVolume(0, fadeDuration: 0.12)
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            player.stop()
+        }
+    }
 
     func play(_ clip: Clip, volume: Float) {
         guard let pair = players[clip], let player = pair.first(where: { !$0.isPlaying }) ?? pair.first else { return }

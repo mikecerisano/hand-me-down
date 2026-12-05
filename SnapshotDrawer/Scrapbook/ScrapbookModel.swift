@@ -74,9 +74,13 @@ import SwiftUI
         let engine = TidyEngine(directory: await library.tidyDirectory())
         let result = await engine.results(for: records, library: library)
         guard !Task.isCancelled else { return }
-        tidyMoments = result.moments
-        let inMoments = Set(result.moments.flatMap { $0.prints.map(\.id) })
-        tidyRejects = result.rejects.filter { !inMoments.contains($0) }
+        let protected = Set(records.filter { $0.starred == true }.map(\.id))
+        tidyMoments = result.moments.compactMap { moment in
+            let prints = moment.prints.filter { !protected.contains($0.id) }
+            return prints.count > 1 ? TidyMoment(prints: prints) : nil
+        }
+        let inMoments = Set(tidyMoments.flatMap { $0.prints.map(\.id) })
+        tidyRejects = result.rejects.filter { !protected.contains($0) && !inMoments.contains($0) }
     }
 
     private let library: PhotoLibrary
@@ -347,6 +351,32 @@ import SwiftUI
     func setStar(_ id: UUID, to starred: Bool) async {
         try? await library.addFacts(id) { $0.starred = starred }
         await reload()
+    }
+
+    /// Stars every picked print, unless they are all already starred.
+    static func starChoice(_ records: [PhotoRecord]) -> Bool {
+        !records.isEmpty && !records.allSatisfy { $0.starred == true }
+    }
+
+    func setStars(_ ids: Set<UUID>) async {
+        let chosen = records.filter { ids.contains($0.id) }
+        guard !chosen.isEmpty else { return }
+        let star = Self.starChoice(chosen)
+        for record in chosen { try? await library.addFacts(record.id) { $0.starred = star } }
+        await reload()
+    }
+
+    /// Tidy never removes a starred print, even if its suggestions have become stale.
+    func deleteFromTidy(_ ids: [UUID]) async {
+        for id in ids {
+            guard let record = records.first(where: { $0.id == id }), record.starred != true else { continue }
+            await delete(record)
+        }
+    }
+
+    /// The next starred print when one is unstarred while looking through the starred pile.
+    static func nextAfterUnstarring(_ id: UUID, in records: [PhotoRecord]) -> UUID? {
+        nextAfterDeleting(id, in: records.filter { $0.starred == true })
     }
 
     /// The print after the deleted one, or the one before it at the end.

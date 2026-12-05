@@ -91,6 +91,7 @@ struct ScrapbookView: View {
                                             // The finger that held the print is only now letting go: the menu stays.
                                             liftingFromHold = false
                                         } else if held == nil {
+                                            held = nil
                                             selected = record
                                         } else {
                                             held = nil
@@ -172,6 +173,9 @@ struct ScrapbookView: View {
                             UISelectionFeedbackGenerator().selectionChanged()
                         }
                     }, ended: { sweep = nil }))
+                }
+                .onScrollPhaseChange { _, phase in
+                    if phase != .idle { held = nil }
                 }
                 .scrollDisabled(sweep != nil)
                 .simultaneousGesture(MagnifyGesture()
@@ -331,9 +335,9 @@ struct ScrapbookView: View {
                     if let batchMessage {
                         Text(batchMessage).font(.custom("AvenirNext-DemiBold", size: 14)).foregroundStyle(Self.ink)
                     }
-                    HStack(spacing: 16) {
-                        Text(picked.isEmpty ? "Tap or sweep to pick" : "\(picked.count) picked")
-                            .font(.custom("AvenirNext-DemiBold", size: 15)).foregroundStyle(Self.ink)
+                    Text(picked.isEmpty ? "Tap or sweep to pick" : "\(picked.count) picked")
+                        .font(.custom("AvenirNext-DemiBold", size: 15)).foregroundStyle(Self.ink)
+                    HStack(spacing: 12) {
                         Button("SAVE TO PHOTOS") {
                             let chosen = model.records.filter { picked.contains($0.id) }
                             Task {
@@ -344,6 +348,11 @@ struct ScrapbookView: View {
                         }
                         .buttonStyle(LabelTape(tape: .green, size: 14, lean: -0.6)).disabled(picked.isEmpty).opacity(picked.isEmpty ? 0.4 : 1)
                         .accessibilityLabel("Save the picked ones to Photos")
+                        Button(ScrapbookModel.starChoice(model.records.filter { picked.contains($0.id) }) || picked.isEmpty ? "STAR" : "UNSTAR") {
+                            let ids = picked
+                            Task { await model.setStars(ids) }
+                        }
+                        .buttonStyle(LabelTape(tape: .green, size: 14)).disabled(picked.isEmpty).opacity(picked.isEmpty ? 0.4 : 1)
                         Button("DELETE") { confirmingBin = true }
                             .buttonStyle(LabelTape(tape: .red, size: 14, lean: 0.8)).disabled(picked.isEmpty).opacity(picked.isEmpty ? 0.4 : 1)
                             .accessibilityLabel("Delete the picked ones")
@@ -401,6 +410,13 @@ struct ScrapbookView: View {
                 solo = nil
                 held = first.id
             }
+            // `-selectFirst YES` picks the first print in select mode for a simulator screenshot.
+            if UserDefaults.standard.bool(forKey: "selectFirst"), let first = model.records.first {
+                model.settled(first.id)
+                solo = nil
+                picked = [first.id]
+                selecting = true
+            }
             // `-tidyFirst YES` opens Tidy for a simulator screenshot.
             if UserDefaults.standard.bool(forKey: "tidyFirst") { showingTidy = true }
             // `-viewFirst YES` picks up the first print straight away, for checking the viewer in the simulator.
@@ -429,7 +445,9 @@ struct ScrapbookView: View {
         // The last print from a camera gone: its label must not leave the drawer showing bare wood.
         .onChange(of: model.records.count) { _, _ in
             if let filter, !model.records.contains(where: { $0.cameraID == filter }) { self.filter = nil }
-            if starredOnly && !model.records.contains(where: { $0.starred == true }) { starredOnly = false }
+        }
+        .onChange(of: model.records.filter { $0.starred == true }.map(\.id)) { _, stars in
+            if starredOnly && stars.isEmpty { starredOnly = false }
         }
     }
 
@@ -442,6 +460,7 @@ struct ScrapbookView: View {
             if let image = model.thumbnails[record.id] {
                 ShareLink(item: PrintOnPaper(record: record, image: image), preview: SharePreview("A print from the drawer", image: Image(decorative: image, scale: 1))) { Text("SHARE") }
                     .buttonStyle(LabelTape(size: 11))
+                    .simultaneousGesture(TapGesture().onEnded { held = nil })
             } else {
                 Button("SHARE") { }.buttonStyle(LabelTape(size: 11)).disabled(true)
             }
@@ -519,13 +538,14 @@ struct ScrapbookView: View {
 
     @ViewBuilder private var tidyButton: some View {
         if !model.tidyMoments.isEmpty || !model.tidyRejects.isEmpty {
-            Button("TIDY") { showingTidy = true }
+            Button("TIDY") { held = nil; showingTidy = true }
                 .buttonStyle(LabelTape(tape: .green, size: 12, lean: -0.6))
         }
     }
 
     private var selectButton: some View {
         Button(selecting ? "DONE" : "SELECT") {
+            held = nil
             withAnimation(.snappy) {
                 selecting.toggle()
                 picked = []
@@ -1410,6 +1430,11 @@ private struct PrintViewer: View {
                     .accessibilityAction(named: "Turn over") { flip() }
             }
         }
+        .overlay(alignment: .topLeading) {
+            if record.starred == true && !flipped {
+                PencilStar().frame(width: 24, height: 24).padding(8).allowsHitTesting(false)
+            }
+        }
         .id(record.id)
         .offset(y: hop ? -22 : 0)
         .scaleEffect(hop ? 1.04 : 1)
@@ -1541,7 +1566,8 @@ private struct PrintViewer: View {
                 }
                 VStack(spacing: 10) {
                     HStack(spacing: 12) { firstLabels(record, part: .main) }
-                    HStack(spacing: 12) { firstLabels(record, part: .rest) }
+                    HStack(spacing: 12) { starLabel(record); shareLabel(record) }
+                    HStack(spacing: 12) { originalLabel(record) }
                     HStack(spacing: 12) { secondLabels(record) }
                 }
             }
@@ -1595,6 +1621,22 @@ private struct PrintViewer: View {
     }
 
     @ViewBuilder private func restLabels(_ record: PhotoRecord) -> some View {
+        starLabel(record); shareLabel(record); originalLabel(record)
+    }
+
+    @ViewBuilder private func starLabel(_ record: PhotoRecord) -> some View {
+        Button(record.starred == true ? "UNSTAR" : "STAR") {
+            let next = starredOnly && record.starred == true ? ScrapbookModel.nextAfterUnstarring(record.id, in: records) : nil
+            Task {
+                await model.setStar(record.id, to: record.starred != true)
+                if starredOnly && record.starred == true {
+                    if let next { current = next } else { close() }
+                }
+            }
+        }.buttonStyle(LabelTape(tape: .green, size: 13))
+    }
+
+    @ViewBuilder private func originalLabel(_ record: PhotoRecord) -> some View {
         // The picture as the phone saw it, with no look at all: so nothing is ever lost to a silly camera.
         if !record.isVideo {
             Button(savedPlain.contains(record.id) ? "SAVED  ✓" : "SAVE ORIGINAL") {
@@ -1611,6 +1653,9 @@ private struct PrintViewer: View {
             }
             .buttonStyle(LabelTape(size: 13, lean: 0.5)).accessibilityLabel("Save the original to Photos")
         }
+    }
+
+    @ViewBuilder private func shareLabel(_ record: PhotoRecord) -> some View {
         // Only once the full print is drawn: never the small stand-in.
         if !record.isVideo, let image = model.large[record.id] {
             let picture = Image(decorative: image, scale: 1)

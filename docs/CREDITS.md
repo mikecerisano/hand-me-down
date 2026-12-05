@@ -11,7 +11,7 @@ licence checked on the sound's own page. The originals, at full quality, need a 
 | `shutter-digital.wav` | "Canon Powershot A480 AiAF - Shutter sound" | JIM46_PLAYER.TXT | freesound.org/s/738231 | CC0 |
 | `button-click.wav` | "Canon Powershot A480 AiAF - Button click" | JIM46_PLAYER.TXT | freesound.org/s/738232 | CC0 |
 | `lens-open.wav` | "Canon Powershot A480 AiAF - Lens opening" | JIM46_PLAYER.TXT | freesound.org/s/738233 | CC0 |
-| `zoom-motor.wav` | "Canon Powershot A480 AiAF - Zoom in" | JIM46_PLAYER.TXT | freesound.org/s/738236 | CC0 |
+| `zoom-motor.wav` (and `-low`, `-high`, `-tape`: the same recording at other speeds) | "Canon Powershot A480 AiAF - Zoom in" | JIM46_PLAYER.TXT | freesound.org/s/738236 | CC0 |
 | `shutter-plastic.wav` | "Disposable_camera_shutter.aif" | tmkappelt | freesound.org/s/85675 | CC0 |
 | `wind-click.wav` | "Disposable_camera_wind.aif" (one stroke) | tmkappelt | freesound.org/s/85676 | CC0 |
 | `instant-eject.wav` | "polaroid_600.wav" | tomschuetz | freesound.org/s/331709 | CC0 |
