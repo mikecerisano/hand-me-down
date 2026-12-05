@@ -66,6 +66,19 @@ import SwiftUI
     /// The one new picture that came in by itself, if that is what happened.
     private var lone: UUID?
 
+    private(set) var tidyMoments: [TidyMoment] = []
+    private(set) var tidyRejects: [UUID] = []
+
+    /// Runs only while the drawer is on screen. A cancelled pass can resume from its cache.
+    func tidy() async {
+        let engine = TidyEngine(directory: await library.tidyDirectory())
+        let result = await engine.results(for: records, library: library)
+        guard !Task.isCancelled else { return }
+        tidyMoments = result.moments
+        let inMoments = Set(result.moments.flatMap { $0.prints.map(\.id) })
+        tidyRejects = result.rejects.filter { !inMoments.contains($0) }
+    }
+
     private let library: PhotoLibrary
     private let defaults: UserDefaults
     private let renderer = LookRenderer()

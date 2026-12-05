@@ -7,6 +7,7 @@ import SwiftUI
 struct ScrapbookView: View {
     @State private var model: ScrapbookModel
     @State private var selected: PhotoRecord?
+    @State private var showingTidy = false
     @State private var showingCredits = UserDefaults.standard.bool(forKey: "aboutFirst")
     @State private var solo: PhotoRecord?
     @State private var presentedSolo: Set<UUID> = []
@@ -342,6 +343,10 @@ struct ScrapbookView: View {
             }
             Button("Cancel", role: .cancel) { }
         }
+        .task(id: model.records, priority: .background) {
+            await model.tidy()
+        }
+        .sheet(isPresented: $showingTidy) { TidyView(model: model) }
         .sheet(isPresented: $showingCredits) { CreditsNote() }
         .onAppear { Feedback.drawer() }
         .task {
@@ -363,6 +368,8 @@ struct ScrapbookView: View {
                     }
                 }
             }
+            // `-tidyFirst YES` opens Tidy for a simulator screenshot.
+            if UserDefaults.standard.bool(forKey: "tidyFirst") { showingTidy = true }
             // `-viewFirst YES` picks up the first print straight away, for checking the viewer in the simulator.
             if UserDefaults.standard.bool(forKey: "viewFirst") { selected = model.records.first }
             // `-arrive <camera id>` plays that camera's print arriving on its own, for checking each entrance.
@@ -400,12 +407,14 @@ struct ScrapbookView: View {
                 titleAndCount
                 Spacer(minLength: 8)
                 filters.frame(maxWidth: 440)
+                tidyButton
                 selectButton
             }
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 14) {
                     titleAndCount
                     Spacer(minLength: 8)
+                    tidyButton
                     selectButton
                 }
                 filters
@@ -444,6 +453,13 @@ struct ScrapbookView: View {
                 .padding(.vertical, 6).padding(.horizontal, 14)
             }
             .mask(EdgeFade())
+        }
+    }
+
+    @ViewBuilder private var tidyButton: some View {
+        if !model.tidyMoments.isEmpty || !model.tidyRejects.isEmpty {
+            Button("TIDY") { showingTidy = true }
+                .buttonStyle(LabelTape(tape: .green, size: 12, lean: -0.6))
         }
     }
 

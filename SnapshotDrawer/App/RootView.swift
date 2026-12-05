@@ -8,7 +8,13 @@ struct RootView<Camera: View, Scrapbook: View>: View {
 
     @State private var reading: HingeReading? = DebugOverrides.hinge
     /// On an iPad: whether the drawer is out. It opens on the camera.
-    @State private var padDrawer = DebugOverrides.drawerOut
+    @State private var padDrawer = DebugOverrides.drawerOut || {
+        #if DEBUG
+        return UserDefaults.standard.bool(forKey: "tidyFirst")
+        #else
+        return false
+        #endif
+    }()
 
     var body: some View {
         GeometryReader { geometry in

@@ -108,6 +108,8 @@ actor PhotoLibrary {
         records.sorted { $0.capturedAt > $1.capturedAt }
     }
 
+    func tidyDirectory() -> URL { directory }
+
     func originalURL(for record: PhotoRecord) -> URL {
         originals.appending(path: record.originalFilename)
     }
