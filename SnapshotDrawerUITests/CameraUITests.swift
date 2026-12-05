@@ -131,4 +131,36 @@ final class CameraUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["\(cameras.count) pictures"].waitForExistence(timeout: 5), "one picture from each camera")
         saveScreenshot(named: "scrapbook-all-cameras")
     }
+
+    /// Needs a folder of pictures to fill the drawer: run with TEST_RUNNER_BRING=<folder of .jpg files>.
+    func testADrawerBeingPickedFromStillScrollsAndAHeldPrintKeepsItsMenu() throws {
+        guard let folder = ProcessInfo.processInfo.environment["BRING"] else { throw XCTSkip("no folder of pictures given") }
+        let library = "ui-\(UUID().uuidString.prefix(6))"
+        var app = XCUIApplication()
+        app.launchArguments = ["-hinge", "open", "-library", library, "-bringIn", folder]
+        app.launch()
+        let photos = app.buttons.matching(identifier: "photo")
+        XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: 30))
+        sleep(25)
+        app.terminate()
+        app = launch(hinge: "open", library: library)
+        XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: 15))
+
+        // Held, a print shows its menu, and the menu is still there after the finger is lifted.
+        photos.element(boundBy: 1).press(forDuration: 1.0)
+        sleep(1)
+        saveScreenshot(named: "hold")
+        XCTAssertTrue(app.buttons["STAR"].exists, "the menu stays after letting go")
+        app.buttons["STAR"].tap()
+        XCTAssertTrue(app.buttons["STAR"].waitForNonExistence(timeout: 3))
+
+        // While picking, a finger moved up the screen from on top of a print scrolls and picks nothing.
+        app.buttons["Select pictures"].tap()
+        let first = photos.firstMatch, before = first.frame.minY
+        photos.element(boundBy: 1).swipeUp()
+        sleep(1)
+        saveScreenshot(named: "scrolled")
+        XCTAssertTrue(!first.exists || first.frame.minY < before - 40, "the drawer scrolled")
+        XCTAssertTrue(app.staticTexts["Tap or sweep to pick"].exists, "nothing was picked by scrolling")
+    }
 }

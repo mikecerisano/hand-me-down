@@ -1,3 +1,4 @@
+import UIKit.UIGestureRecognizerSubclass
 import AVKit
 import PhotosUI
 import CoreTransferable
@@ -19,8 +20,8 @@ struct ScrapbookView: View {
     @State private var starredOnly = false
     @State private var held: UUID?
     @State private var binOne: UUID?
-    @State private var sweepScrolling = false
-    @State private var sweepStarted: Date?
+    /// True from the moment a held print shows its menu until that finger has let go.
+    @State private var liftingFromHold = false
     /// Picking several prints at once, to save or bin them together.
     @State private var selecting = false
     @State private var picked: Set<UUID> = []
@@ -86,6 +87,9 @@ struct ScrapbookView: View {
                                     Button {
                                         if selecting {
                                             if picked.contains(record.id) { picked.remove(record.id) } else { picked.insert(record.id) }
+                                        } else if liftingFromHold {
+                                            // The finger that held the print is only now letting go: the menu stays.
+                                            liftingFromHold = false
                                         } else if held == nil {
                                             selected = record
                                         } else {
@@ -109,14 +113,22 @@ struct ScrapbookView: View {
                                     .overlay(alignment: .topLeading) {
                                         if record.starred == true { PencilStar().frame(width: 24, height: 24).padding(5).allowsHitTesting(false) }
                                     }
+                                    // Named before the menu is laid over it, so the menu's buttons keep their own names.
+                                    .accessibilityIdentifier("photo")
+                                    .accessibilityLabel("\(record.isVideo ? "Video" : "Photo") taken \(record.capturedAt.formatted(date: .abbreviated, time: .shortened))")
                                     .overlay(alignment: .bottom) {
                                         if held == record.id && !selecting { holdMenu(record).fixedSize().offset(y: 32).zIndex(10) }
                                     }
-                                    .simultaneousGesture(LongPressGesture(minimumDuration: 0.5).onEnded { _ in
-                                        if !selecting { held = record.id }
-                                    })
                                     .accessibilityAddTraits(selecting && picked.contains(record.id) ? .isSelected : [])
-                                    .buttonStyle(PrintPress())
+                                    .buttonStyle(PrintPress(held: {
+                                        guard !selecting else { return }
+                                        held = record.id
+                                        liftingFromHold = true
+                                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                    }, letGo: {
+                                        // If letting go did not count as a tap, the next real tap must not be swallowed.
+                                        Task { try? await Task.sleep(for: .milliseconds(250)); liftingFromHold = false }
+                                    }))
                                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("desk")) } action: { places.frames[record.id] = $0 }
                                     // Tipped into a drawer: each crooked and off its mark, corners lapping over their neighbours.
                                     .rotationEffect(.degrees(Tilted.angle(for: record.id) * 1.5))
@@ -133,8 +145,6 @@ struct ScrapbookView: View {
                                         model.settled(record.id)
                                     })
                                     .zIndex(held == record.id ? 100 : (model.fresh.contains(record.id) ? 2 : Double(record.id.uuid.7) / 255))
-                                    .accessibilityIdentifier("photo")
-                                    .accessibilityLabel("\(record.isVideo ? "Video" : "Photo") taken \(record.capturedAt.formatted(date: .abbreviated, time: .shortened))")
                                     .task { await model.loadThumbnail(for: record) }
                                 }
                             }
@@ -147,27 +157,21 @@ struct ScrapbookView: View {
                     .coordinateSpace(.named("desk"))
                     // While picking, a finger swept sideways across the prints picks every one from the first
                     // to wherever it has got to, as in Photos. Up and down still scrolls.
-                    .simultaneousGesture(DragGesture(minimumDistance: 10, coordinateSpace: .named("desk"))
-                        .onChanged { value in
-                            let order = days.flatMap { $0.records.map(\.id) }
-                            if sweepStarted == nil { sweepStarted = value.time }
-                            if sweep == nil {
-                                guard !sweepScrolling else { return }
-                                let decision = PrintSelectionGesture.decide(translation: value.translation, elapsed: value.time.timeIntervalSince(sweepStarted ?? value.time))
-                                if decision == .scroll { sweepScrolling = true; return }
-                                guard decision == .select, let first = places.print(at: value.startLocation, among: order) else { return }
-                                sweep = (first, picked, !picked.contains(first))
-                            }
-                            guard let sweep, let here = places.print(at: value.location, among: order),
-                                  let a = order.firstIndex(of: sweep.from), let b = order.firstIndex(of: here) else { return }
-                            let swept = Set(order[min(a, b)...max(a, b)])
-                            let now = sweep.picks ? sweep.before.union(swept) : sweep.before.subtracting(swept)
-                            if now != picked {
-                                picked = now
-                                UISelectionFeedbackGenerator().selectionChanged()
-                            }
+                    .gesture(SweepRecognizer(enabled: selecting, changed: { start, here in
+                        let order = days.flatMap { $0.records.map(\.id) }
+                        if sweep == nil {
+                            guard let first = places.print(at: start, among: order) else { return }
+                            sweep = (first, picked, !picked.contains(first))
                         }
-                        .onEnded { _ in sweep = nil; sweepScrolling = false; sweepStarted = nil }, isEnabled: selecting)
+                        guard let sweep, let here = places.print(at: here, among: order),
+                              let a = order.firstIndex(of: sweep.from), let b = order.firstIndex(of: here) else { return }
+                        let swept = Set(order[min(a, b)...max(a, b)])
+                        let now = sweep.picks ? sweep.before.union(swept) : sweep.before.subtracting(swept)
+                        if now != picked {
+                            picked = now
+                            UISelectionFeedbackGenerator().selectionChanged()
+                        }
+                    }, ended: { sweep = nil }))
                 }
                 .scrollDisabled(sweep != nil)
                 .simultaneousGesture(MagnifyGesture()
@@ -850,10 +854,45 @@ struct PrintOnPaper: Transferable, @unchecked Sendable {
 
 /// A print lifts slightly under the finger.
 private struct PrintPress: ButtonStyle {
+    /// Called when a finger has rested on the print for a moment without moving off or scrolling.
+    var held: () -> Void = {}
+    /// Called when that finger comes away.
+    var letGo: () -> Void = {}
+
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 1.06 : 1)
-            .animation(.spring(duration: 0.25, bounce: 0.4), value: configuration.isPressed)
+        Pressed(label: configuration.label, down: configuration.isPressed, held: held, letGo: letGo)
+    }
+
+    /// The press is timed here, on the button's own idea of being pressed: scrolling cancels that, so a
+    /// finger that starts a scroll on a print never counts as holding it, and scrolling is left alone.
+    private struct Pressed: View {
+        let label: ButtonStyleConfiguration.Label
+        let down: Bool
+        let held: () -> Void
+        let letGo: () -> Void
+        @State private var waiting: Task<Void, Never>?
+        @State private var fired = false
+
+        var body: some View {
+            label
+                .scaleEffect(down ? 1.06 : 1)
+                .animation(.spring(duration: 0.25, bounce: 0.4), value: down)
+                .onChange(of: down) { _, down in
+                    waiting?.cancel()
+                    if down {
+                        fired = false
+                        waiting = Task {
+                            try? await Task.sleep(for: .milliseconds(450))
+                            guard !Task.isCancelled else { return }
+                            fired = true
+                            held()
+                        }
+                    } else if fired {
+                        fired = false
+                        letGo()
+                    }
+                }
+        }
     }
 }
 
@@ -2316,5 +2355,53 @@ private struct EmptyDrawer: View {
                                                phone: "Nothing here yet. Press Camera and take a picture.",
                                                pad: "Nothing here yet. Press Camera and take a picture."))
         }
+    }
+}
+
+
+/// A finger swept sideways across the prints. It gives up at once on a finger moving up or down, so that
+/// one scrolls the drawer exactly as it does when nothing is being picked.
+private struct SweepRecognizer: UIGestureRecognizerRepresentable {
+    var enabled: Bool
+    /// Where the finger first came down and where it is now, on the desk.
+    var changed: (CGPoint, CGPoint) -> Void
+    var ended: () -> Void
+
+    func makeUIGestureRecognizer(context: Context) -> SidewaysPan { SidewaysPan() }
+    func updateUIGestureRecognizer(_ recognizer: SidewaysPan, context: Context) { recognizer.isEnabled = enabled }
+
+    func handleUIGestureRecognizerAction(_ recognizer: SidewaysPan, context: Context) {
+        switch recognizer.state {
+        case .began, .changed:
+            let here = context.converter.location(in: .named("desk")), moved = context.converter.localTranslation
+            changed(CGPoint(x: here.x - (moved?.x ?? 0), y: here.y - (moved?.y ?? 0)), here)
+        case .ended, .cancelled, .failed: ended()
+        default: break
+        }
+    }
+}
+
+/// A pan that only ever begins sideways.
+final class SidewaysPan: UIPanGestureRecognizer {
+    private var start: CGPoint?
+    private var began: TimeInterval = 0
+    private var decided = false
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        start = touches.first?.location(in: view)
+        began = event.timestamp
+        decided = false
+        super.touchesBegan(touches, with: event)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        if !decided, let start, let now = touches.first?.location(in: view) {
+            switch PrintSelectionGesture.decide(translation: CGSize(width: now.x - start.x, height: now.y - start.y), elapsed: event.timestamp - began) {
+            case .scroll: state = .failed; return
+            case .select: decided = true
+            case .tap: return
+            }
+        }
+        super.touchesMoved(touches, with: event)
     }
 }
