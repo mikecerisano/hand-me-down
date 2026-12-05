@@ -213,7 +213,11 @@ import SwiftUI
         guard var record = records.first(where: { $0.id == id }) else { return }
         let trimmed = caption.trimmingCharacters(in: .whitespacesAndNewlines)
         record.caption = trimmed.isEmpty ? nil : String(trimmed.prefix(60))
+        if record.caption == nil && record.memoryTitle == nil { record.memoryComplete = nil }
         try? await library.update(record)
+        if record.caption == nil && record.memoryTitle == nil {
+            try? await library.addFacts(id) { $0.memoryComplete = nil }
+        }
         await reload()
     }
 
@@ -265,8 +269,25 @@ import SwiftUI
         guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0 else { return nil }
         let record = try? await library.add(original: data, fileExtension: fileExtension.lowercased(), capturedAt: Self.dateTaken(source) ?? .now,
                                             cameraID: camera, flashFired: false, dateStampOn: false)
+        if let record {
+            let coordinate = Self.coordinate(source)
+            Task(priority: .utility) { [library] in
+                try? await library.numberPrint(record.id)
+                if let coordinate { try? await library.addFacts(record.id) { $0.latitude = coordinate.0; $0.longitude = coordinate.1; $0.memoryComplete = nil } }
+            }
+        }
         await reload()
         return record
+    }
+
+    private static func coordinate(_ source: CGImageSource) -> (Double, Double)? {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let gps = properties[kCGImagePropertyGPSDictionary] as? [CFString: Any],
+              let lat = gps[kCGImagePropertyGPSLatitude] as? Double,
+              let lon = gps[kCGImagePropertyGPSLongitude] as? Double else { return nil }
+        let south = (gps[kCGImagePropertyGPSLatitudeRef] as? String)?.uppercased() == "S"
+        let west = (gps[kCGImagePropertyGPSLongitudeRef] as? String)?.uppercased() == "W"
+        return (south ? -lat : lat, west ? -lon : lon)
     }
 
     private static func dateTaken(_ source: CGImageSource) -> Date? {
@@ -277,6 +298,30 @@ import SwiftUI
         format.locale = Locale(identifier: "en_US_POSIX")
         format.dateFormat = "yyyy:MM:dd HH:mm:ss"
         return format.date(from: written)
+    }
+
+    /// Fills in the back when it is first turned over, without holding up the drawer.
+    func remember(_ id: UUID) async {
+        guard let record = records.first(where: { $0.id == id }), !record.isVideo,
+              record.memoryComplete != true else { return }
+        let url = await library.originalURL(for: record)
+        let found = await Task.detached(priority: .utility) { PrintMemory.inspect(url) }.value
+        var place = record.placeName
+        #if DEBUG
+        if let fake = UserDefaults.standard.string(forKey: "fakePlace"), !fake.isEmpty { place = fake }
+        #endif
+        if place == nil, let lat = record.latitude, let lon = record.longitude {
+            place = await PrintMemory.place(latitude: lat, longitude: lon)
+        }
+        let title = record.caption == nil ? await PrintMemory.phrase(place: place, day: PrintMemory.partOfDay(record.capturedAt), labels: found.labels) : nil
+        let savedPlace = place
+        try? await library.addFacts(id) { current in
+            current.placeName = savedPlace
+            current.peopleCount = found.faces
+            if current.caption == nil { current.memoryTitle = title }
+            current.memoryComplete = true
+        }
+        await reload()
     }
 
     /// The looks a print can be given: the cameras found so far, and always its own.

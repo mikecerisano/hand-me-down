@@ -50,6 +50,7 @@ enum LockScreenShots {
             for record in records.reversed() {
                 do {
                     try await library.adopt(record, fileAt: await theirs.originalURL(for: record))
+                    try? await library.numberPrint(record.id)
                     UserDefaults.standard.set(tally.kept + 1, forKey: "lockShotsKept")
                 } catch {
                     allKept = false
@@ -63,12 +64,13 @@ enum LockScreenShots {
             .sorted { $0.1 < $1.1 }
         for (url, taken) in pictures {
             guard let data = try? Data(contentsOf: url),
-                  (try? await library.add(original: data, fileExtension: "heic", capturedAt: taken,
-                                          cameraID: "pink-compact", flashFired: false, dateStampOn: true)) != nil else {
+                  let record = try? await library.add(original: data, fileExtension: "heic", capturedAt: taken,
+                                          cameraID: "pink-compact", flashFired: false, dateStampOn: true) else {
                 allKept = false
                 UserDefaults.standard.set(tally.lost + 1, forKey: "lockShotsLost")
                 continue
             }
+            try? await library.numberPrint(record.id)
             UserDefaults.standard.set(tally.kept + 1, forKey: "lockShotsKept")
             try? files.removeItem(at: url)
         }

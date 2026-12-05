@@ -22,6 +22,16 @@ struct PhotoRecord: Codable, Identifiable, Equatable, Sendable {
     /// choosing Worn again wears it differently. Nil for prints from before this was kept.
     var finishSeed: UInt8? = nil
 
+    /// Facts kept on the back of the print, when they are known.
+    var printNumber: Int? = nil
+    var numberPending: Bool? = nil
+    var latitude: Double? = nil
+    var longitude: Double? = nil
+    var placeName: String? = nil
+    var memoryTitle: String? = nil
+    var peopleCount: Int? = nil
+    var memoryComplete: Bool? = nil
+
     var isVideo: Bool { duration != nil }
 }
 
