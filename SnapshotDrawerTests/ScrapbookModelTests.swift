@@ -285,4 +285,13 @@ import Testing
         #expect(ScrapbookModel.nextAfterUnstarring(prints[2].id, in: prints) == prints[0].id)
         #expect(ScrapbookModel.nextAfterUnstarring(prints[0].id, in: [prints[0]]) == nil)
     }
+
+    @Test func aVideoIsCalledAVideoWhenAskingToDeleteIt() {
+        #expect(DeleteWords.question(videos: 1, photos: 0) == "Delete this video?")
+        #expect(DeleteWords.answer(videos: 1, photos: 0) == "Delete Video")
+        #expect(DeleteWords.question(videos: 0, photos: 1) == "Delete this print?")
+        #expect(DeleteWords.question(videos: 0, photos: 4) == "Delete 4 prints?")
+        #expect(DeleteWords.question(videos: 2, photos: 3) == "Delete 5 prints and videos?")
+        #expect(DeleteWords.answer(videos: 2, photos: 3) == "Delete All")
+    }
 }

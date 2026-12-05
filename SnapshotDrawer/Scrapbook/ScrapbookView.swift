@@ -48,12 +48,10 @@ struct ScrapbookView: View {
     @Environment(\.backToCamera) private var backToCamera
     private let cameras: CameraModel?
 
-    private var binQuestion: String {
-        if binOne != nil { return "Delete this print?" }
-        return picked.count == 1 ? "Delete this print?"
-                          : "Delete \(picked.count) prints?"
-    }
-    private var binAnswer: String { binOne != nil || picked.count == 1 ? "Delete Print" : "Delete Prints" }
+    /// What is about to be deleted: the one print held, or everything picked.
+    private var binning: [PhotoRecord] { model.records.filter { binOne == $0.id || (binOne == nil && picked.contains($0.id)) } }
+    private var binQuestion: String { DeleteWords.question(binning) }
+    private var binAnswer: String { DeleteWords.answer(binning) }
     private static func announce(_ camera: CameraSpec) {
         UIAccessibility.post(notification: .screenChanged, argument: "You found the \(camera.name)")
     }
@@ -372,7 +370,7 @@ struct ScrapbookView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .confirmationDialog(binQuestion, isPresented: $confirmingBin, titleVisibility: .visible) {
+        .alert(binQuestion, isPresented: $confirmingBin) {
             Button(binAnswer, role: .destructive) {
                 let chosen = model.records.filter { binOne == $0.id || (binOne == nil && picked.contains($0.id)) }
                 binOne = nil
@@ -1416,8 +1414,8 @@ private struct PrintViewer: View {
         } message: {
             Text("Leave it empty to clear it.")
         }
-        .confirmationDialog("Delete this print?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-            Button("Delete Print", role: .destructive) {
+        .alert(DeleteWords.question(record.map { [$0] } ?? []), isPresented: $confirmingDelete) {
+            Button(DeleteWords.answer(record.map { [$0] } ?? []), role: .destructive) {
                 guard let record else { return }
                 let next = ScrapbookModel.nextAfterDeleting(record.id, in: records)
                 Task {

@@ -492,3 +492,30 @@ enum PrintSelectionGesture: Equatable {
         return .tap
     }
 }
+
+
+/// The words for asking before something is deleted: a video is called a video, not a print.
+enum DeleteWords {
+    static func question(videos: Int, photos: Int) -> String {
+        switch (videos, photos) {
+        case (1, 0): "Delete this video?"
+        case (0, 1), (0, 0): "Delete this print?"
+        case (_, 0): "Delete \(videos) videos?"
+        case (0, _): "Delete \(photos) prints?"
+        default: "Delete \(photos + videos) prints and videos?"
+        }
+    }
+
+    static func answer(videos: Int, photos: Int) -> String {
+        switch (videos, photos) {
+        case (1, 0): "Delete Video"
+        case (0, 1), (0, 0): "Delete Print"
+        case (_, 0): "Delete Videos"
+        case (0, _): "Delete Prints"
+        default: "Delete All"
+        }
+    }
+
+    static func question(_ records: [PhotoRecord]) -> String { question(videos: records.filter(\.isVideo).count, photos: records.filter { !$0.isVideo }.count) }
+    static func answer(_ records: [PhotoRecord]) -> String { answer(videos: records.filter(\.isVideo).count, photos: records.filter { !$0.isVideo }.count) }
+}

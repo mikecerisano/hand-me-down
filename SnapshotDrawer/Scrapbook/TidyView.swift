@@ -82,8 +82,8 @@ struct TidyView: View {
         .onChange(of: model.tidyMoments.map(\.id) + model.tidyRejects) { _, _ in
             if !reviewing { refresh() }
         }
-        .confirmationDialog(pending.count == 1 ? "Delete this print?" : "Delete \(pending.count) prints?", isPresented: $confirming, titleVisibility: .visible) {
-            Button(pending.count == 1 ? "Delete Print" : "Delete Prints", role: .destructive) {
+        .alert(DeleteWords.question(videos: 0, photos: pending.count), isPresented: $confirming) {
+            Button(DeleteWords.answer(videos: 0, photos: pending.count), role: .destructive) {
                 let ids = pending
                 let keeper = keeperToSave
                 moments.removeAll { moment in moment.prints.contains { ids.contains($0.id) } }
