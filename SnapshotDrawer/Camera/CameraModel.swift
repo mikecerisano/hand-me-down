@@ -10,6 +10,8 @@ private actor LiveRenderer {
         let look: any Look
         let size: CGSize
         let request: RenderRequest
+        /// The camera's own light settings, laid on the frame before its look, as they will be on the picture.
+        var light: Edits? = nil
         /// Whether this picture was asked for at the video's size, to go into a recording.
         var forVideo = false
     }
@@ -17,7 +19,7 @@ private actor LiveRenderer {
     private let renderer = LookRenderer()
 
     func render(_ frame: CameraFrame, _ job: Job) -> CGImage? {
-        let picture = renderer.preview(frame: frame.image, look: job.look, lcdSize: job.size, request: job.request)
+        let picture = renderer.preview(frame: LookRenderer.apply(job.light, to: frame.image), look: job.look, lcdSize: job.size, request: job.request)
         return LookRenderer.context.createCGImage(picture, from: picture.extent.integral)
     }
 }
@@ -28,6 +30,8 @@ private actor LiveRenderer {
 
     private static let cameraKey = "camera"
     private let finds: Finds
+    /// How each camera has been set up: what its live view and new pictures start from.
+    private let settings: CameraDefaults
     /// The size video is recorded at (4:3; a square look records the centre square of it).
     private static let videoSize = CGSize(width: 960, height: 720)
 
@@ -139,8 +143,12 @@ private actor LiveRenderer {
          recorder: any MovieRecording = MovieWriter(), defaults: UserDefaults = .shelf) {
         self.defaults = defaults
         // A model given its own settings keeps its own finds, so a test run never adds to the app's.
-        self.finds = defaults === UserDefaults.shelf ? .shared : Finds(defaults: defaults, everything: false)
-        self.camera = CameraCatalog.camera(id: defaults.string(forKey: Self.cameraKey) ?? "")
+        let finds = defaults === UserDefaults.shelf ? Finds.shared : Finds(defaults: defaults, everything: false)
+        self.finds = finds
+        self.settings = defaults === UserDefaults.shelf ? .shared : CameraDefaults(defaults: defaults)
+        let last = CameraCatalog.camera(id: defaults.string(forKey: Self.cameraKey) ?? "")
+        // The camera last in hand may have been left on the shelf since: the next one in the bag is picked up.
+        self.camera = finds.isCarried(last.id) || !finds.found.contains(last.id) ? last : finds.camera(after: last.id, by: 1)
         self.hardware = camera
         #if DEBUG
         if defaults.bool(forKey: "flashOn") { flashOn = true }   // `-flashOn YES`, for screenshots
@@ -177,8 +185,9 @@ private actor LiveRenderer {
         // A camera picked up is ready to shoot: its film is found already wound on. Winding is for between pictures.
         winding[camera.id] = nil
         defaults.set(camera.id, forKey: Self.cameraKey)
-        // A camera in hand is a camera found, however it got there.
+        // A camera in hand is a camera found, however it got there, and one being carried.
         finds.keep(camera.id)
+        finds.carry(camera.id)
         timerRemaining = nil
         // Nothing wearing the last camera's look stays on this camera's screen.
         lcdImage = nil
@@ -302,9 +311,10 @@ private actor LiveRenderer {
         guard running, status == .ready || status == .saving || status == .recording else { return nil }
         liveFrameNumber &+= 1
         let stamp = dateStampOn && camera.hasDateStamp ? Date.now : nil
+        let own = settings.edits(for: camera.id)
         return LiveRenderer.Job(look: look, size: status == .recording ? Self.videoSize : lcdSize,
-                                request: RenderRequest(flashFired: false, dateStamp: stamp, seed: liveFrameNumber &* 7919),
-                                forVideo: status == .recording)
+                                request: RenderRequest(flashFired: false, dateStamp: stamp, seed: liveFrameNumber &* 7919, effect: own?.effect ?? 0),
+                                light: own, forVideo: status == .recording)
     }
 
     /// Puts a finished live picture on the screen. Returns whether it should also go into the recording.
@@ -387,6 +397,8 @@ private actor LiveRenderer {
         // it. The print is that middle; the rest is kept, and "As shot" at the bench brings it back.
         var finderCrop: Edits?
         if Device.padUpright { var crop = Edits(); crop.aspect = 4.0 / 3; finderCrop = crop }
+        // The camera's own settings go on the print as edits, so they can still be changed at the bench.
+        finderCrop = settings.starting(cameraID, with: finderCrop)
         let work = Task { [hardware, library, finderCrop] in
             do {
                 let original = try await hardware.capture(flash: flash)
@@ -543,7 +555,8 @@ private actor LiveRenderer {
         let renderer = renderer, size = lcdSize
         let shown = await Task.detached(priority: .userInitiated) { () -> Developed? in
             guard let original = try? renderer.develop(originalAt: url, longEdge: max(size.width, size.height)) else { return nil }
-            let picture = renderer.preview(frame: original, look: LookRegistry.look(id: record.lookID), lcdSize: size,
+            // With the camera's own light on it, as the print will have.
+            let picture = renderer.preview(frame: LookRenderer.apply(record.edits?.light, to: original), look: LookRegistry.look(id: record.lookID), lcdSize: size,
                                            request: record.renderRequest, live: false)
             // Drawn here, so nothing is left to decode on the main thread when it reaches the screen.
             guard let drawn = LookRenderer.context.createCGImage(picture, from: picture.extent.integral) else { return nil }

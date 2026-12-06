@@ -9,6 +9,8 @@ struct ScrapbookView: View {
     @State private var model: ScrapbookModel
     @State private var selected: PhotoRecord?
     @State private var showingTidy = false
+    /// The camera bag and shelf: which cameras are carried, and how each is set up.
+    @State private var showingBag = false
     @State private var showingCredits = UserDefaults.standard.bool(forKey: "aboutFirst")
     @State private var solo: PhotoRecord?
     @State private var presentedSolo: Set<UUID> = []
@@ -241,6 +243,9 @@ struct ScrapbookView: View {
                             .buttonStyle(LabelTape(tape: .red, size: 14, lean: 0.6))
                             .accessibilityLabel("Back to the camera")
                     }
+                    Button("CAMERA BAG") { withAnimation(.easeOut(duration: 0.25)) { showingBag = true } }
+                        .buttonStyle(LabelTape(tape: .blue, size: 11, lean: -0.6))
+                        .accessibilityLabel("Camera bag: choose which cameras to carry and set each one up")
                     // Any picture already on the phone can be printed by the camera in hand, then reprinted as any other.
                     PhotosPicker(selection: $broughtIn, maxSelectionCount: 12, matching: .images) {
                         Text("+ FROM PHOTOS").modifier(Taped(size: 11, lean: 0.8))
@@ -424,6 +429,8 @@ struct ScrapbookView: View {
             }
             // `-tidyFirst YES` opens Tidy for a simulator screenshot.
             if UserDefaults.standard.bool(forKey: "tidyFirst") { showingTidy = true }
+            // `-bagFirst YES` opens the camera bag for a simulator screenshot.
+            if UserDefaults.standard.bool(forKey: "bagFirst") { showingBag = true }
             // `-viewFirst YES` picks up the first print straight away, for checking the viewer in the simulator.
             if UserDefaults.standard.bool(forKey: "viewFirst") { selected = model.records.first }
             // `-backFirst YES` picks up the first print turned over for simulator screenshots.
@@ -442,6 +449,16 @@ struct ScrapbookView: View {
                     self.selected = nil
                     cameFromSlot = false
                 }
+                .accessibilityElement(children: .contain)
+                .accessibilityAddTraits(.isModal)
+            }
+        }
+        .overlay {
+            if showingBag {
+                CameraBagView(model: model, cameras: cameras) {
+                    withAnimation(.easeIn(duration: 0.2)) { showingBag = false }
+                }
+                .transition(.opacity)
                 .accessibilityElement(children: .contain)
                 .accessibilityAddTraits(.isModal)
             }
@@ -593,7 +610,7 @@ struct ScrapbookView: View {
 }
 
 /// A warm desk top for the prints to lie on.
-private struct Desk: View {
+struct Desk: View {
     var body: some View {
         ZStack {
             Color(red: 0.71, green: 0.52, blue: 0.33)
@@ -2182,7 +2199,7 @@ private struct EditBench: View {
 }
 
 /// A ruler you slide under a fixed needle, like the scale on an enlarger. Tap twice to put it back to rest.
-private struct RulerDial: View {
+struct RulerDial: View {
     let name: String
     @Binding var value: Double
     var range: ClosedRange<Double> = -1...1

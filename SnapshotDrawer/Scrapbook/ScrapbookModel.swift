@@ -44,6 +44,61 @@ import SwiftUI
     }
     func stopTrying() { wanted = nil; trying = nil }
 
+    /// The picture a camera's settings are tried on: the newest photo in the drawer, uncropped and unedited.
+    var testPicture: PhotoRecord? {
+        records.filter { !$0.isVideo }.max { $0.capturedAt < $1.capturedAt }
+    }
+
+    /// The test picture as a camera takes it with these settings, drawn as the rulers move. Only ever the newest.
+    private(set) var tuning: (camera: String, edits: Edits, image: CGImage)?
+    private var tuningWanted: (camera: String, edits: Edits)?
+    private var tuningBusy = false
+
+    func tune(_ camera: String, edits: Edits) {
+        tuningWanted = (camera, edits.light)
+        guard !tuningBusy else { return }
+        tuningBusy = true
+        Task {
+            while let next = tuningWanted {
+                tuningWanted = nil
+                guard let record = testPicture.map({ Self.taken(by: next.camera, from: $0, edits: next.edits) }) else { continue }
+                let url = await library.originalURL(for: record)
+                if let image = await thumbnailer.render(record: record, originalAt: url, longEdge: 1000, from: 1000, keepDeveloped: true) {
+                    tuning = (next.camera, next.edits, image)
+                }
+            }
+            tuningBusy = false
+        }
+    }
+
+    /// Each camera in the bag and on the shelf, taking the test picture with its own settings: small, for the cards.
+    private(set) var cameraSamples: [String: CGImage] = [:]
+    private var cameraSampleStates: [String: String] = [:]
+
+    func loadCameraSamples(_ cameras: [CameraSpec]) async {
+        guard let picture = testPicture else { return }
+        let url = await library.originalURL(for: picture)
+        for camera in cameras {
+            let edits = CameraDefaults.shared.edits(for: camera.id) ?? Edits()
+            let state = "\(picture.id) \(edits)"
+            guard cameraSampleStates[camera.id] != state else { continue }
+            let record = Self.taken(by: camera.id, from: picture, edits: edits)
+            guard let image = await thumbnailer.render(record: record, originalAt: url, longEdge: 360, from: 900), !Task.isCancelled else { return }
+            cameraSamples[camera.id] = image
+            cameraSampleStates[camera.id] = state
+        }
+    }
+
+    /// A print as a camera would have taken it, with only that camera's light settings: no crop, no date.
+    private static func taken(by camera: String, from record: PhotoRecord, edits: Edits) -> PhotoRecord {
+        var out = record
+        out.lookID = camera
+        out.edits = edits.light.isUntouched ? nil : edits.light
+        out.dateStampOn = false
+        out.finish = nil
+        return out
+    }
+
     func loadWhole(for record: PhotoRecord) async {
         guard !record.isVideo, let size = pictureSizes[record.id] else { return }
         var uncropped = record
@@ -285,7 +340,8 @@ import SwiftUI
     @discardableResult func bringIn(_ data: Data, fileExtension: String, camera: String) async -> PhotoRecord? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0 else { return nil }
         let record = try? await library.add(original: data, fileExtension: fileExtension.lowercased(), capturedAt: Self.dateTaken(source) ?? .now,
-                                            cameraID: camera, flashFired: false, dateStampOn: false)
+                                            cameraID: camera, flashFired: false, dateStampOn: false,
+                                            edits: CameraDefaults.shared.starting(camera, with: nil))
         if let record {
             let coordinate = Self.coordinate(source)
             Task(priority: .utility) { [library] in
