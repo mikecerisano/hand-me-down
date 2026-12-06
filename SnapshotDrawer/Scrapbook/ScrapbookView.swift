@@ -70,6 +70,66 @@ struct ScrapbookView: View {
     }
 
     var body: some View {
+        desk
+        .alert(binQuestion, isPresented: $confirmingBin) {
+            Button(binAnswer, role: .destructive) {
+                let chosen = model.records.filter { binOne == $0.id || (binOne == nil && picked.contains($0.id)) }
+                binOne = nil
+                Task {
+                    for record in chosen { await model.delete(record) }
+                    picked = []
+                    batchMessage = nil
+                }
+            }
+            Button("Cancel", role: .cancel) { binOne = nil }
+        }
+        .task(id: model.records, priority: .background) {
+            await model.tidy()
+        }
+        .sheet(isPresented: $showingTidy) { TidyView(model: model) }
+        .sheet(isPresented: $showingCredits) { CreditsNote() }
+        .onAppear { Feedback.drawer() }
+        .task { await reloadWhenLockScreenShotsArrive() }
+        .task {
+            await model.reload()
+            #if DEBUG
+            await debugSetUp()
+            #endif
+            await model.watch()
+        }
+        .overlay {
+            // Looking at a picture is picking its print up off the desk, not going to another screen.
+            if let selected {
+                PrintViewer(start: selected, model: model, filter: filter, starredOnly: starredOnly, fromSlot: cameFromSlot) {
+                    self.selected = nil
+                    cameFromSlot = false
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityAddTraits(.isModal)
+            }
+        }
+        .overlay {
+            if showingBag {
+                CameraBagView(model: model, cameras: cameras) {
+                    withAnimation(.easeIn(duration: 0.2)) { showingBag = false }
+                }
+                .transition(.opacity)
+                .accessibilityElement(children: .contain)
+                .accessibilityAddTraits(.isModal)
+            }
+        }
+        .statusBarHidden()
+        // The last print from a camera gone: its label must not leave the drawer showing bare wood.
+        .onChange(of: model.records.count) { _, _ in
+            if let filter, !model.records.contains(where: { $0.cameraID == filter }) { self.filter = nil }
+        }
+        .onChange(of: model.records.filter { $0.starred == true }.map(\.id)) { _, stars in
+            if starredOnly && stars.isEmpty { starredOnly = false }
+        }
+    }
+
+    /// The desk with everything lying on it. Apart from `body` so that each stays quick for the compiler to check.
+    private var desk: some View {
         ZStack {
             Desk()
             if model.loaded, model.records.isEmpty {
@@ -375,103 +435,58 @@ struct ScrapbookView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .alert(binQuestion, isPresented: $confirmingBin) {
-            Button(binAnswer, role: .destructive) {
-                let chosen = model.records.filter { binOne == $0.id || (binOne == nil && picked.contains($0.id)) }
-                binOne = nil
-                Task {
-                    for record in chosen { await model.delete(record) }
-                    picked = []
-                    batchMessage = nil
-                }
-            }
-            Button("Cancel", role: .cancel) { binOne = nil }
-        }
-        .task(id: model.records, priority: .background) {
-            await model.tidy()
-        }
-        .sheet(isPresented: $showingTidy) { TidyView(model: model) }
-        .sheet(isPresented: $showingCredits) { CreditsNote() }
-        .onAppear { Feedback.drawer() }
-        .task {
-            for await _ in NotificationCenter.default.notifications(named: LockScreenShots.arrived).map({ _ in () }) {
-                await model.reload()
-            }
-        }
-        .task {
+    }
+
+    // These two are functions, not closures in `body`, so that `body` stays quick for the compiler to check.
+    private func reloadWhenLockScreenShotsArrive() async {
+        for await _ in NotificationCenter.default.notifications(named: LockScreenShots.arrived).map({ _ in () }) {
             await model.reload()
-            #if DEBUG
-            // `-bringIn <folder>` prints every picture in a folder, each as the camera its name ends with
-            // (`01__toy.jpg`), for filling the drawer before a screenshot.
-            if let folder = UserDefaults.standard.string(forKey: "bringIn"),
-               let names = try? FileManager.default.contentsOfDirectory(atPath: folder).sorted() {
-                for name in names where name.hasSuffix(".jpg") {
-                    let camera = name.dropLast(4).components(separatedBy: "__").last ?? "pink-compact"
-                    if let data = FileManager.default.contents(atPath: folder + "/" + name) {
-                        await model.bringIn(data, fileExtension: "jpg", camera: camera)
-                    }
-                }
-            }
-            // `-starFirst YES` stars the first print for a simulator screenshot.
-            if UserDefaults.standard.bool(forKey: "starFirst"), let first = model.records.first { await model.setStar(first.id, to: true) }
-            // `-holdFirst YES` opens the first print's menu for a simulator screenshot.
-            if UserDefaults.standard.bool(forKey: "holdFirst"), let first = model.records.first {
-                model.settled(first.id)
-                solo = nil
-                held = first.id
-            }
-            // `-selectFirst YES` picks the first print in select mode for a simulator screenshot.
-            if UserDefaults.standard.bool(forKey: "selectFirst"), let first = model.records.first {
-                model.settled(first.id)
-                solo = nil
-                picked = [first.id]
-                selecting = true
-            }
-            // `-tidyFirst YES` opens Tidy for a simulator screenshot.
-            if UserDefaults.standard.bool(forKey: "tidyFirst") { showingTidy = true }
-            // `-bagFirst YES` opens the camera bag for a simulator screenshot.
-            if UserDefaults.standard.bool(forKey: "bagFirst") { showingBag = true }
-            // `-viewFirst YES` picks up the first print straight away, for checking the viewer in the simulator.
-            if UserDefaults.standard.bool(forKey: "viewFirst") { selected = model.records.first }
-            // `-backFirst YES` picks up the first print turned over for simulator screenshots.
-            if UserDefaults.standard.bool(forKey: "backFirst") { selected = model.records.first }
-            // `-arrive <camera id>` plays that camera's print arriving on its own, for checking each entrance.
-            if let id = UserDefaults.standard.string(forKey: "arrive") { solo = model.records.first { $0.cameraID == id } }
-            // `-turnedUp YES` shows the camera lying in the drawer as just picked up.
-            if UserDefaults.standard.bool(forKey: "turnedUp") { turnedUp = Finds.shared.lying(pictures: model.records.count) }
-            #endif
-            await model.watch()
-        }
-        .overlay {
-            // Looking at a picture is picking its print up off the desk, not going to another screen.
-            if let selected {
-                PrintViewer(start: selected, model: model, filter: filter, starredOnly: starredOnly, fromSlot: cameFromSlot) {
-                    self.selected = nil
-                    cameFromSlot = false
-                }
-                .accessibilityElement(children: .contain)
-                .accessibilityAddTraits(.isModal)
-            }
-        }
-        .overlay {
-            if showingBag {
-                CameraBagView(model: model, cameras: cameras) {
-                    withAnimation(.easeIn(duration: 0.2)) { showingBag = false }
-                }
-                .transition(.opacity)
-                .accessibilityElement(children: .contain)
-                .accessibilityAddTraits(.isModal)
-            }
-        }
-        .statusBarHidden()
-        // The last print from a camera gone: its label must not leave the drawer showing bare wood.
-        .onChange(of: model.records.count) { _, _ in
-            if let filter, !model.records.contains(where: { $0.cameraID == filter }) { self.filter = nil }
-        }
-        .onChange(of: model.records.filter { $0.starred == true }.map(\.id)) { _, stars in
-            if starredOnly && stars.isEmpty { starredOnly = false }
         }
     }
+
+    #if DEBUG
+    /// Launch arguments that set the drawer up for a simulator screenshot.
+    private func debugSetUp() async {
+        // `-bringIn <folder>` prints every picture in a folder, each as the camera its name ends with
+        // (`01__toy.jpg`), for filling the drawer before a screenshot.
+        if let folder = UserDefaults.standard.string(forKey: "bringIn"),
+           let names = try? FileManager.default.contentsOfDirectory(atPath: folder).sorted() {
+            for name in names where name.hasSuffix(".jpg") {
+                let camera = name.dropLast(4).components(separatedBy: "__").last ?? "pink-compact"
+                if let data = FileManager.default.contents(atPath: folder + "/" + name) {
+                    await model.bringIn(data, fileExtension: "jpg", camera: camera)
+                }
+            }
+        }
+        // `-starFirst YES` stars the first print for a simulator screenshot.
+        if UserDefaults.standard.bool(forKey: "starFirst"), let first = model.records.first { await model.setStar(first.id, to: true) }
+        // `-holdFirst YES` opens the first print's menu for a simulator screenshot.
+        if UserDefaults.standard.bool(forKey: "holdFirst"), let first = model.records.first {
+            model.settled(first.id)
+            solo = nil
+            held = first.id
+        }
+        // `-selectFirst YES` picks the first print in select mode for a simulator screenshot.
+        if UserDefaults.standard.bool(forKey: "selectFirst"), let first = model.records.first {
+            model.settled(first.id)
+            solo = nil
+            picked = [first.id]
+            selecting = true
+        }
+        // `-tidyFirst YES` opens Tidy for a simulator screenshot.
+        if UserDefaults.standard.bool(forKey: "tidyFirst") { showingTidy = true }
+        // `-bagFirst YES` opens the camera bag for a simulator screenshot.
+        if UserDefaults.standard.bool(forKey: "bagFirst") { showingBag = true }
+        // `-viewFirst YES` picks up the first print straight away, for checking the viewer in the simulator.
+        if UserDefaults.standard.bool(forKey: "viewFirst") { selected = model.records.first }
+        // `-backFirst YES` picks up the first print turned over for simulator screenshots.
+        if UserDefaults.standard.bool(forKey: "backFirst") { selected = model.records.first }
+        // `-arrive <camera id>` plays that camera's print arriving on its own, for checking each entrance.
+        if let id = UserDefaults.standard.string(forKey: "arrive") { solo = model.records.first { $0.cameraID == id } }
+        // `-turnedUp YES` shows the camera lying in the drawer as just picked up.
+        if UserDefaults.standard.bool(forKey: "turnedUp") { turnedUp = Finds.shared.lying(pictures: model.records.count) }
+    }
+    #endif
 
     @ViewBuilder private func holdMenu(_ record: PhotoRecord) -> some View {
         HStack(spacing: 4) {
@@ -1322,24 +1337,28 @@ private struct PrintViewer: View {
                 if let record {
                     // The print and its neighbours; the bench comes out beside them when EDIT is pressed.
                     let layout = wide ? AnyLayout(HStackLayout(spacing: 22)) : AnyLayout(VStackLayout(spacing: 14))
+                    // An upright phone with the bench out: the picture and the bench share the screen between
+                    // them. The other prints and everything not to do with editing wait until DONE.
+                    let tight = editing && !wide && !Device.isPad && !record.isVideo
                     layout {
                         VStack(spacing: 12) {
                             print(of: record, width: geometry.size.width)
-                                // On an upright phone the print steps back while the bench is out, so the bench has room.
-                                .frame(maxWidth: .infinity, maxHeight: editing && !wide && !Device.isPad ? 190 : .infinity)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
                                 // Where it sat under the slot: centred on the whole screen and a little higher.
                                 .offset(x: arriving && wide ? 179 : 0, y: arriving ? -24 : 0)
-                            Filmstrip(model: model, records: records, current: $current)
-                                .opacity(lifted ? 1 : 0)
-                                .allowsHitTesting(lifted)
-                            tools(for: record)
+                            if !tight {
+                                Filmstrip(model: model, records: records, current: $current)
+                                    .opacity(lifted ? 1 : 0)
+                                    .allowsHitTesting(lifted)
+                            }
+                            tools(for: record, tight: tight)
                         }
                         if !record.isVideo, editing {
                             EditBench(record: record, model: model, tweak: $tweak)
                                 .transition(.move(edge: wide ? .trailing : .bottom).combined(with: .opacity))
                                 .frame(width: wide ? 336 : nil)
-                                // On an upright phone the bench gets what the print and its labels leave, and scrolls inside that.
-                                .frame(maxHeight: wide ? .infinity : Device.isPad ? 500 : max(230, geometry.size.height - 470))
+                                // On an upright phone the bench has a little under half the screen, and scrolls inside that.
+                                .frame(maxHeight: wide ? .infinity : Device.isPad ? 500 : max(230, geometry.size.height * 0.46))
                                 .opacity(lifted ? 1 : 0)
                                 .allowsHitTesting(lifted)
                                 .offset(x: lifted || !wide ? 0 : (fromSlot ? 340 : 50), y: lifted || wide ? 0 : 50)
@@ -1586,11 +1605,18 @@ private struct PrintViewer: View {
         Task { await model.write(words, on: record.id) }
     }
 
-    @ViewBuilder private func tools(for record: PhotoRecord) -> some View {
+    @ViewBuilder private func tools(for record: PhotoRecord, tight: Bool = false) -> some View {
         VStack(spacing: 8) {
             if let saveMessage {
                 Text(saveMessage).font(.custom("AvenirNext-DemiBold", size: 14)).foregroundStyle(.white)
             }
+            if tight {
+                // At the bench on an upright phone: only what editing needs, in one row.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) { drawerLabel; editLabel; holdLabel(record) }
+                    HStack(spacing: 12) { editLabel; holdLabel(record) }
+                }
+            } else {
             // One row of labels where there is room, two where there is not.
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 14) { firstLabels(record); secondLabels(record) }
@@ -1605,12 +1631,19 @@ private struct PrintViewer: View {
                 }
                 VStack(spacing: 10) {
                     HStack(spacing: 12) { firstLabels(record, part: .main) }
+                    HStack(spacing: 12) { restLabels(record) }
+                    HStack(spacing: 12) { secondLabels(record) }
+                }
+                // The narrowest phones.
+                VStack(spacing: 10) {
+                    HStack(spacing: 12) { firstLabels(record, part: .main) }
                     HStack(spacing: 12) { starLabel(record); shareLabel(record) }
                     HStack(spacing: 12) { originalLabel(record) }
                     HStack(spacing: 12) { secondLabels(record) }
                 }
             }
-            if let index = records.firstIndex(where: { $0.id == current }) {
+            }
+            if !tight, let index = records.firstIndex(where: { $0.id == current }) {
                 Text("\(index + 1) of \(records.count)")
                     .font(.custom("AvenirNext-Medium", size: 13)).foregroundStyle(.white.opacity(0.75))
                     .accessibilityHidden(true)
@@ -1628,16 +1661,22 @@ private struct PrintViewer: View {
         if part != .main { restLabels(record) }
     }
 
-    @ViewBuilder private func mainLabels(_ record: PhotoRecord) -> some View {
+    private var drawerLabel: some View {
         Button("‹ DRAWER") { putBack() }.buttonStyle(LabelTape(size: 13, lean: -0.8)).accessibilityLabel("Done")
-        if !record.isVideo {
-            Button(editing ? "DONE" : "EDIT") {
-                Feedback.button()
-                withAnimation(.spring(duration: 0.4, bounce: 0.2)) { editing.toggle() }
-            }
-            .buttonStyle(LabelTape(tape: editing ? .green : .blue, size: 13, lean: 0.7))
-            .accessibilityLabel(editing ? "Put the editing bench away" : "Edit this picture")
+    }
+
+    private var editLabel: some View {
+        Button(editing ? "DONE" : "EDIT") {
+            Feedback.button()
+            withAnimation(.spring(duration: 0.4, bounce: 0.2)) { editing.toggle() }
         }
+        .buttonStyle(LabelTape(tape: editing ? .green : .blue, size: 13, lean: 0.7))
+        .accessibilityLabel(editing ? "Put the editing bench away" : "Edit this picture")
+    }
+
+    @ViewBuilder private func mainLabels(_ record: PhotoRecord) -> some View {
+        drawerLabel
+        if !record.isVideo { editLabel }
         Button(saved.contains(record.id) ? "SAVED  ✓" : "SAVE TO PHOTOS") {
             let id = record.id
             Task {
@@ -1713,25 +1752,27 @@ private struct PrintViewer: View {
             }
             .buttonStyle(LabelTape(tape: .blue, size: 13, lean: -0.6)).accessibilityLabel("Caption")
         }
-        // Always there: hold it down to see the picture as the phone saw it, before any camera got at it.
-        // (It used to come and go with whether anything had been changed, which only looked like a fault.)
-        if !record.isVideo {
-            Text("HOLD: ORIGINAL").modifier(Taped(size: 13, lean: 0.5))
-                .opacity(comparing ? 0.7 : 1)
-                .onLongPressGesture(minimumDuration: 600, pressing: { down in
-                    comparing = down
-                    if down { Task { await model.loadAsShot(for: record) } }
-                }, perform: { })
-                .accessibilityLabel("Show the original")
-                .accessibilityValue(comparing ? "On" : "Off")
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction {
-                    comparing.toggle()
-                    if comparing { Task { await model.loadAsShot(for: record) } }
-                }
-        }
+        if !record.isVideo { holdLabel(record) }
         Button("DELETE") { confirmingDelete = true }.buttonStyle(LabelTape(tape: .red, size: 13, lean: 1)).accessibilityLabel("Delete")
             .padding(.leading, 30)
+    }
+
+    // Always there: hold it down to see the picture as the phone saw it, before any camera got at it.
+    // (It used to come and go with whether anything had been changed, which only looked like a fault.)
+    private func holdLabel(_ record: PhotoRecord) -> some View {
+        Text("HOLD: ORIGINAL").modifier(Taped(size: 13, lean: 0.5))
+            .opacity(comparing ? 0.7 : 1)
+            .onLongPressGesture(minimumDuration: 600, pressing: { down in
+                comparing = down
+                if down { Task { await model.loadAsShot(for: record) } }
+            }, perform: { })
+            .accessibilityLabel("Show the original")
+            .accessibilityValue(comparing ? "On" : "Off")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction {
+                comparing.toggle()
+                if comparing { Task { await model.loadAsShot(for: record) } }
+            }
     }
 
     private func pictureSize(_ record: PhotoRecord) -> CGSize? {
