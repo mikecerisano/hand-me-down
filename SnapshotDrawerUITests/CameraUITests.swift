@@ -191,7 +191,9 @@ final class CameraUITests: XCTestCase {
         camera.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).press(forDuration: 0.7, thenDragTo: app.staticTexts["IN THE BAG"].coordinate(withNormalizedOffset: CGVector(dx: 3, dy: 2)))
         XCTAssertEqual(camera.value as? String, "In the bag", "dragged back above the shelf's label, it is carried again")
 
-        // A tap, not a hold, opens the camera to be set up, with the sample picture.
+        // A tap, not a hold, opens the camera to be set up, with the sample picture. (A moment after
+        // putting it down: a touch in the instant a camera is let go is taken as part of letting go.)
+        sleep(1)
         camera.tap()
         XCTAssertTrue(app.buttons["SAVE FOR THIS CAMERA"].waitForExistence(timeout: 5))
     }

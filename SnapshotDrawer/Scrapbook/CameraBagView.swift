@@ -182,6 +182,12 @@ struct CameraBagView: View {
     }
 }
 
+/// The small stills of the cameras in the bag, kept for as long as the app runs.
+@MainActor @Observable final class BagPictures {
+    static let shared = BagPictures()
+    var kept: [String: UIImage] = [:]
+}
+
 extension EnvironmentValues {
     /// The bag's own screen, so a camera let go knows where the edges are.
     @Entry var bagScreen = CGRect.zero
@@ -202,14 +208,34 @@ private struct BagCamera: View {
     var letGo: (CGPoint?, CGRect) -> Void
     var move: () -> Void
     @Environment(\.bagScreen) private var screen
+    @Environment(\.displayScale) private var displayScale
+    @State private var probe = BagPictureProbe()
+
+    private var pictureKey: String { "\(camera.id) w\(Wear.level(for: camera.id)) \(Int(width)) \(Device.hasHinge)" }
 
     private static let ink = Color(red: 0.25, green: 0.16, blue: 0.09)
 
     var body: some View {
         VStack(spacing: 7) {
             Group {
-                if let cameras {
-                    FoundCamera(camera: camera, model: cameras, width: width)
+                if let picture = BagPictures.shared.kept[pictureKey] {
+                    // A small still of the camera: all the bag ever needs once it has been drawn.
+                    Image(uiImage: picture).resizable().frame(width: width, height: width * 466 / 678)
+                        .shadow(color: .black.opacity(0.5), radius: 10, y: 6)
+                        .accessibilityHidden(true)
+                } else if let cameras {
+                    // The first time only: the body itself, until its picture has been taken.
+                    FoundCamera(camera: camera, model: cameras, width: width).environment(\.bodyFrozen, true)
+                        .task(id: BodyFreezer.shared.stills.count) {
+                            guard BagPictures.shared.kept[pictureKey] == nil else { return }
+                            let renderer = ImageRenderer(content: FoundCamera(camera: camera, model: cameras, width: width, shadowed: false)
+                                .environment(\.bodyFrozen, true).environment(\.bagPictureProbe, probe))
+                            renderer.scale = displayScale
+                            probe.found = false
+                            // Only once the body inside has its own still: until then the picture would be an empty shell.
+                            guard let image = renderer.uiImage, probe.found else { return }
+                            BagPictures.shared.kept[pictureKey] = image
+                        }
                 } else {
                     RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.25)).frame(width: width, height: width * 466 / 678)
                 }

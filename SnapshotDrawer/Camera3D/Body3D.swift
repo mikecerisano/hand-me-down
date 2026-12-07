@@ -527,9 +527,43 @@ struct Control {
     }
 }
 
+/// Bodies shown as things lying about (the cameras in the bag) are drawn once and then kept as still
+/// pictures: a row of live 3D views under a scrolling finger is far too much to redraw. A frozen body never
+/// touches the stills or the built bodies the camera in hand uses.
+@MainActor @Observable final class BodyFreezer {
+    static let shared = BodyFreezer()
+    /// The still of each body, by the key it was built for.
+    private(set) var stills: [String: UIImage] = [:]
+    @ObservationIgnored private var views: [String: () -> SCNView?] = [:]
+
+    func register(_ view: SCNView, for key: String) { views[key] = { [weak view] in view } }
+
+    /// Takes the still once the body is on screen and drawn. Returns whether it could.
+    func freeze(_ key: String) -> Bool {
+        guard let view = views[key]?(), view.bounds.width > 10, view.window != nil else { return false }
+        stills[key] = view.snapshot()
+        views[key] = nil
+        return true
+    }
+}
+
+extension EnvironmentValues {
+    /// True for a body that is only to be looked at: it is drawn once and kept as a still picture.
+    @Entry var bodyFrozen = false
+}
+
+/// Told by a frozen body that it drew from its still, so whoever is making a picture of it knows the picture is whole.
+final class BagPictureProbe { var found = false }
+
+extension EnvironmentValues {
+    @Entry var bagPictureProbe: BagPictureProbe? = nil
+}
+
 private struct SceneLayer: UIViewRepresentable {
     let scene: SCNScene
     let id: String
+    /// Set for a frozen body: the key its still is kept under.
+    var frozenKey: String?
 
     /// A scene view that redraws when its size changes. It otherwise draws only when the scene changes, and
     /// after the phone was opened and closed it kept showing its last frame stretched to the new shape.
@@ -563,7 +597,7 @@ private struct SceneLayer: UIViewRepresentable {
 
     func updateUIView(_ view: SCNView, context: Context) {
         if view.scene !== scene { view.scene = scene }
-        BodyStills.register(view, for: id)
+        if let frozenKey { BodyFreezer.shared.register(view, for: frozenKey) } else { BodyStills.register(view, for: id) }
     }
 }
 
@@ -612,14 +646,22 @@ struct Body3D<Print: View, Live: View>: View {
     @State private var tiltToken: UUID?
     @Environment(\.bodyIsActive) private var isActive
     @Environment(\.flashIsOn) private var flashIsOn
+    @Environment(\.bodyFrozen) private var frozen
+    @Environment(\.bagPictureProbe) private var probe
 
     var body: some View {
         let u = ctx.unit
         let width = ctx.size.width / u
         let hole = ctx.hole.applying(CGAffineTransform(scaleX: 1 / u, y: 1 / u))
+        let still = frozen ? BodyFreezer.shared.stills[key(width: width, hole: hole)] : nil
         ZStack(alignment: .topLeading) {
-            if let stage { SceneLayer(scene: stage.scene, id: id).ignoresSafeArea() }
-            if stage != nil { Finish().ignoresSafeArea() }
+            if let still {
+                let _ = probe?.found = true
+                Image(uiImage: still).resizable().ignoresSafeArea()
+            } else if let stage {
+                SceneLayer(scene: stage.scene, id: id, frozenKey: frozen ? key(width: width, hole: hole) : nil).ignoresSafeArea()
+            }
+            if stage != nil || still != nil { Finish().ignoresSafeArea() }
             live().environment(\.bodyFont, font)
             // Only the camera in hand has controls. Neighbours waiting off screen are pictures of cameras, nothing more.
             if isActive {
@@ -635,6 +677,10 @@ struct Body3D<Print: View, Live: View>: View {
         // Built for the screen's current shape (once: bodies are kept), and rebuilt if that changes.
         .task(id: key(width: width, hole: hole)) {
             let key = key(width: width, hole: hole)
+            if frozen {
+                await freeze(key, width: width, hole: hole)
+                return
+            }
             let scene: BodyScene
             if let kept = BodySceneCache.scene(for: key) {
                 scene = kept
@@ -692,6 +738,38 @@ struct Body3D<Print: View, Live: View>: View {
             if let tiltToken { Tilt.shared.stopListening(tiltToken) }
             tiltToken = nil
         }
+    }
+
+    /// Builds the body only long enough to take its picture. Nothing the camera in hand uses is touched.
+    private func freeze(_ key: String, width: CGFloat, hole: CGRect) async {
+        guard BodyFreezer.shared.stills[key] == nil else { return }
+        let scene: BodyScene
+        if let kept = BodySceneCache.scene(for: key) {
+            scene = kept
+        } else {
+            let made = build(width, hole)
+            scene = BodyScene(width: width, shell: made.shell, parts: made.parts)
+            let lettering = Decal.image(ZStack(alignment: .topLeading) {
+                print()
+                Scuffs(camera: id, level: Wear.level(for: id), size: ctx.size)
+            }.environment(\.bodyFont, font).blur(radius: 0.35), size: ctx.size)
+            if let lettering {
+                scene.print(lettering)
+                // Waited for here, so the still has the lettering pressed into it.
+                if let normals = await Task.detached(priority: .userInitiated, operation: { Decal.engraving(of: lettering) }).value {
+                    scene.engrave(normals)
+                }
+            }
+        }
+        for (name, place) in poses { scene.move(name, to: place) }
+        stage = scene
+        // Once it has had a moment to draw. Tried again if the view was not yet on screen.
+        for _ in 0..<8 {
+            try? await Task.sleep(for: .milliseconds(450))
+            if Task.isCancelled { return }
+            if BodyFreezer.shared.freeze(key) { break }
+        }
+        stage = nil
     }
 
     private func key(width: CGFloat, hole: CGRect) -> String {

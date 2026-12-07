@@ -2459,6 +2459,7 @@ struct FoundCamera: View {
     let camera: CameraSpec
     let model: CameraModel
     var width: CGFloat
+    var shadowed = true
 
     /// Where the cover screen's camera hole falls on a body, in points.
     private static let eyepiece = CGRect(x: 30, y: 23, width: 35, height: 62)
@@ -2483,7 +2484,7 @@ struct FoundCamera: View {
             .clipShape(RoundedRectangle(cornerRadius: 34))
             .scaleEffect(scale)
             .frame(width: width, height: made.height * scale)
-            .shadow(color: .black.opacity(0.5), radius: 10, y: 6)
+            .shadow(color: .black.opacity(shadowed ? 0.5 : 0), radius: 10, y: 6)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
