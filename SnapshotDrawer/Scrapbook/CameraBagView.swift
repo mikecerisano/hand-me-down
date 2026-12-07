@@ -65,6 +65,12 @@ struct CameraBagView: View {
         .task(id: "\(CameraDefaults.shared.settings) \(model.testPicture?.id.uuidString ?? "")") {
             await model.loadCameraSamples(finds.cameras)
         }
+        #if DEBUG
+        // `-tuneFirst <camera id>` opens that camera on the bench for a simulator screenshot.
+        .onAppear {
+            if let id = UserDefaults.standard.string(forKey: "tuneFirst") { tuning = CameraCatalog.camera(id: id) }
+        }
+        #endif
         .statusBarHidden()
     }
 
@@ -163,52 +169,89 @@ private struct CameraTuner: View {
     private var changed: Bool { draft.light != saved }
 
     var body: some View {
-        ZStack {
-            Color.black.opacity(0.9).ignoresSafeArea()
-            ScrollView(showsIndicators: false) {
-                VStack(spacing: 14) {
-                    HStack {
-                        Button("‹ BACK") { close() }.buttonStyle(LabelTape(size: 12, lean: -0.8))
-                        Spacer()
-                        Text(camera.name.uppercased()).modifier(Taped(tape: .red, size: 15, lean: 0.6)).accessibilityAddTraits(.isHeader)
-                    }
-                    picture
-                    Text("\(camera.era): \(camera.trait)")
-                        .font(.custom("AvenirNext-Medium", size: 13)).foregroundStyle(.white.opacity(0.8))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    rulers
-                    HStack(spacing: 12) {
-                        Button("AS IT CAME") {
-                            draft = Edits()
-                            model.tune(camera.id, edits: draft)
+        GeometryReader { geometry in
+            let wide = geometry.size.width > geometry.size.height
+            ZStack {
+                // Dark enough that the bag behind does not show through the words.
+                Color.black.opacity(0.96).ignoresSafeArea()
+                if wide {
+                    // Side by side, as at the editing bench: the whole picture and every ruler in view at once.
+                    HStack(spacing: 22) {
+                        picture.frame(maxWidth: .infinity, maxHeight: .infinity)
+                        ScrollView(showsIndicators: false) {
+                            VStack(spacing: 14) { header; trait; rulers; buttons; note }
                         }
-                        .buttonStyle(LabelTape(size: 13, lean: -0.6))
-                        .disabled(draft.light.isUntouched).opacity(draft.light.isUntouched ? 0.4 : 1)
-                        .accessibilityLabel("Put every ruler back to rest")
-                        Spacer()
-                        Button("SAVE FOR THIS CAMERA") {
-                            CameraDefaults.shared.set(draft, for: camera.id)
-                            UINotificationFeedbackGenerator().notificationOccurred(.success)
-                            close()
-                        }
-                        .buttonStyle(LabelTape(tape: .green, size: 13, lean: 0.6))
-                        .disabled(!changed).opacity(changed ? 1 : 0.4)
+                        .scrollBounceBehavior(.basedOnSize)
+                        .frame(width: 336)
                     }
-                    Text("Saved settings show in the camera's screen and go on every picture it takes from now on. Each picture can still be changed afterwards.")
-                        .font(.custom("AvenirNext-Medium", size: 12)).foregroundStyle(.white.opacity(0.6))
-                        .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 22).padding(.vertical, 18)
+                } else {
+                    ScrollView(showsIndicators: false) {
+                        VStack(spacing: 14) { header; picture; trait; rulers; buttons; note }
+                            .padding(.horizontal, 18).padding(.vertical, 16)
+                            .frame(maxWidth: 620)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
                 }
-                .padding(.horizontal, 18).padding(.vertical, 16)
-                .frame(maxWidth: 620)
-                .frame(maxWidth: .infinity)
             }
-            .scrollBounceBehavior(.basedOnSize)
+            .frame(width: geometry.size.width, height: geometry.size.height)
         }
         .onAppear {
             draft = saved
             model.tune(camera.id, edits: draft)
         }
         .statusBarHidden()
+    }
+
+    private var header: some View {
+        HStack {
+            Button("‹ BACK") { close() }.buttonStyle(LabelTape(size: 12, lean: -0.8))
+            Spacer()
+            Text(camera.name.uppercased()).modifier(Taped(tape: .red, size: 15, lean: 0.6)).accessibilityAddTraits(.isHeader)
+        }
+    }
+
+    private var trait: some View {
+        Text("\(camera.era): \(camera.trait)")
+            .font(.custom("AvenirNext-Medium", size: 13)).foregroundStyle(.white.opacity(0.8))
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var buttons: some View {
+        // Side by side where there is room; one above the other in the narrow column beside the picture.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { resetButton; Spacer(); saveButton }
+            VStack(spacing: 10) { saveButton; resetButton }
+        }
+    }
+
+    private var resetButton: some View {
+        Button("AS IT CAME") {
+            draft = Edits()
+            model.tune(camera.id, edits: draft)
+        }
+        .buttonStyle(LabelTape(size: 13, lean: -0.6))
+        .disabled(draft.light.isUntouched).opacity(draft.light.isUntouched ? 0.4 : 1)
+        .accessibilityLabel("Put every ruler back to rest")
+    }
+
+    private var saveButton: some View {
+        Button("SAVE FOR THIS CAMERA") {
+            CameraDefaults.shared.set(draft, for: camera.id)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            close()
+        }
+        .buttonStyle(LabelTape(tape: .green, size: 13, lean: 0.6))
+        .disabled(!changed).opacity(changed ? 1 : 0.4)
+    }
+
+    private var note: some View {
+        Text("Saved settings show in the camera's screen and go on every picture it takes from now on. Each picture can still be changed afterwards.")
+            .font(.custom("AvenirNext-Medium", size: 12)).foregroundStyle(.white.opacity(0.6))
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// The test picture: as this camera takes it with the rulers where they are, or as it came while held.
@@ -227,7 +270,8 @@ private struct CameraTuner: View {
                 .overlay {
                     if let shown { Image(decorative: shown, scale: 1).resizable().scaledToFit() } else { ProgressView().tint(.white) }
                 }
-                .padding(8).background(Color(red: 0.957, green: 0.941, blue: 0.902))
+                // The paper stops at its own edge: it must not run on into the margin beside the screen.
+                .padding(8).background(Color(red: 0.957, green: 0.941, blue: 0.902), ignoresSafeAreaEdges: [])
                 .shadow(color: .black.opacity(0.5), radius: 8, y: 5)
                 .overlay(alignment: .bottomLeading) {
                     Text(comparing ? "AS IT CAME" : "HOLD TO COMPARE").modifier(Taped(tape: comparing ? .red : .black, size: 10, lean: -1)).padding(14)

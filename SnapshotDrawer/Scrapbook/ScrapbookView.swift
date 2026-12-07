@@ -297,23 +297,10 @@ struct ScrapbookView: View {
         }
         .overlay(alignment: .bottomTrailing) {
             if !selecting, solo == nil {
-                HStack(spacing: 12) {
-                    if let backToCamera {
-                        Button("‹ CAMERA") { backToCamera() }
-                            .buttonStyle(LabelTape(tape: .red, size: 14, lean: 0.6))
-                            .accessibilityLabel("Back to the camera")
-                    }
-                    Button("CAMERA BAG") { withAnimation(.easeOut(duration: 0.25)) { showingBag = true } }
-                        .buttonStyle(LabelTape(tape: .blue, size: 11, lean: -0.6))
-                        .accessibilityLabel("Camera bag: choose which cameras to carry and set each one up")
-                    // Any picture already on the phone can be printed by the camera in hand, then reprinted as any other.
-                    PhotosPicker(selection: $broughtIn, maxSelectionCount: 12, matching: .images) {
-                        Text("+ FROM PHOTOS").modifier(Taped(size: 11, lean: 0.8))
-                    }
-                    .accessibilityLabel("Print pictures from Photos")
-                    Button("ABOUT") { showingCredits = true }
-                        .buttonStyle(LabelTape(size: 11, lean: -1))
-                        .accessibilityLabel("About and credits")
+                // Said in full where there is room; shorter on an upright phone, so none runs off the edge.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) { drawerLabels(short: false) }
+                    HStack(spacing: 8) { drawerLabels(short: true) }
                 }
                 .padding(16)
             }
@@ -510,6 +497,26 @@ struct ScrapbookView: View {
 
     private static let ink = Color(red: 0.25, green: 0.16, blue: 0.09)
 
+    /// The labels along the bottom of the drawer: back to the camera, the bag, bringing pictures in, and about.
+    @ViewBuilder private func drawerLabels(short: Bool) -> some View {
+        if let backToCamera {
+            Button("‹ CAMERA") { backToCamera() }
+                .buttonStyle(LabelTape(tape: .red, size: 14, lean: 0.6))
+                .accessibilityLabel("Back to the camera")
+        }
+        Button(short ? "BAG" : "CAMERA BAG") { withAnimation(.easeOut(duration: 0.25)) { showingBag = true } }
+            .buttonStyle(LabelTape(tape: .blue, size: 11, lean: -0.6))
+            .accessibilityLabel("Camera bag: choose which cameras to carry and set each one up")
+        // Any picture already on the phone can be printed by the camera in hand, then reprinted as any other.
+        PhotosPicker(selection: $broughtIn, maxSelectionCount: 12, matching: .images) {
+            Text("+ FROM PHOTOS").modifier(Taped(size: 11, lean: 0.8))
+        }
+        .accessibilityLabel("Print pictures from Photos")
+        Button("ABOUT") { showingCredits = true }
+            .buttonStyle(LabelTape(size: 11, lean: -1))
+            .accessibilityLabel("About and credits")
+    }
+
     /// The name, the count, and a strip of labels for looking at one camera's pictures at a time.
     private var titleBar: some View {
         // One row on a wide screen. On a narrow one, the name and count above and the labels below.
@@ -530,6 +537,19 @@ struct ScrapbookView: View {
                 }
                 filters
             }
+            // An upright phone: the count goes down beside the labels, so the name and buttons keep their margins.
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    title
+                    Spacer(minLength: 6)
+                    tidyButton
+                    selectButton
+                }
+                HStack(spacing: 2) {
+                    count
+                    filters
+                }
+            }
         }
         .foregroundStyle(Self.ink)
         .padding(.horizontal, 26).padding(.top, 10).padding(.bottom, 14)
@@ -539,9 +559,17 @@ struct ScrapbookView: View {
     }
 
     @ViewBuilder private var titleAndCount: some View {
-        // Handwriting is kept for what is written on prints. Everything else is label tape or plain type.
+        title
+        count
+    }
+
+    // Handwriting is kept for what is written on prints. Everything else is label tape or plain type.
+    private var title: some View {
         Text("HANDMEDOWN").modifier(Taped(tape: .red, size: 17, lean: -1.2))
             .accessibilityLabel("HandMeDown")
+    }
+
+    private var count: some View {
         Text(summary).font(.custom("AvenirNext-Medium", size: 14)).fixedSize()
             .accessibilityAddTraits(.isHeader)
     }
