@@ -197,4 +197,26 @@ final class CameraUITests: XCTestCase {
         camera.tap()
         XCTAssertTrue(app.buttons["SAVE FOR THIS CAMERA"].waitForExistence(timeout: 5))
     }
+
+    /// Every camera opened from the bag, one after another, shows the sample picture as it takes it.
+    func testEachCameraOpenedFromTheBagShowsItsSamplePicture() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-hinge", "open", "-bagFirst", "YES"]
+        app.launch()
+        let cameras = ["pink-compact", "disposable", "instant"].map { app.descendants(matching: .any)["bag-\($0)"] }
+        XCTAssertTrue(cameras[0].waitForExistence(timeout: 15))
+        let picture = app.descendants(matching: .any)["tuner-picture"]
+        for round in 0..<4 {
+            for camera in cameras {
+                camera.tap()
+                guard picture.waitForExistence(timeout: 5) else { throw XCTSkip("no picture in this simulator's drawer to try settings on") }
+                let shown = NSPredicate(format: "value == %@", "Shown")
+                let arrived = XCTWaiter().wait(for: [expectation(for: shown, evaluatedWith: picture)], timeout: 6) == .completed
+                if !arrived { saveScreenshot(named: "missing-\(round)-\(camera.identifier)") }
+                XCTAssertTrue(arrived, "round \(round): \(camera.identifier) shows its sample picture")
+                app.buttons["‹ BACK"].tap()
+                XCTAssertTrue(picture.waitForNonExistence(timeout: 3))
+            }
+        }
+    }
 }

@@ -35,7 +35,7 @@ import SwiftUI
                 guard var record = records.first(where: { $0.id == next.id }), !record.isVideo else { continue }
                 record.edits = next.edits
                 let url = await library.originalURL(for: record)
-                if let image = await thumbnailer.render(record: record, originalAt: url, longEdge: 1000, from: 1000, keepDeveloped: true) {
+                if let image = await bench.render(record: record, originalAt: url, longEdge: 1000, from: 1000, keepDeveloped: true) {
                     trying = (next.id, next.edits, image)
                 }
             }
@@ -63,13 +63,38 @@ import SwiftUI
                 tuningWanted = nil
                 guard let record = testPicture.map({ Self.taken(by: next.camera, from: $0, edits: next.edits) }) else { continue }
                 let url = await library.originalURL(for: record)
-                if let image = await thumbnailer.render(record: record, originalAt: url, longEdge: 1000, from: 1000, keepDeveloped: true) {
+                if let image = await bench.render(record: record, originalAt: url, longEdge: 1000, from: 1000, keepDeveloped: true) {
                     tuning = (next.camera, next.edits, image)
+                    if tunedOn == record.id { tuned[next.camera] = (next.edits, image) }
                 }
             }
             tuningBusy = false
         }
     }
+
+    /// The test picture as each camera takes it with its own settings, drawn ahead when the bag is opened so
+    /// that a camera tapped shows its picture at once. Kept only while the bag is open.
+    private(set) var tuned: [String: (edits: Edits, image: CGImage)] = [:]
+    private var tunedOn: UUID?
+
+    func warmTuning(_ cameras: [CameraSpec]) async {
+        guard let picture = testPicture else { return }
+        if tunedOn != picture.id { tuned = [:]; tunedOn = picture.id }
+        let url = await library.originalURL(for: picture)
+        for camera in cameras {
+            let edits = (CameraDefaults.shared.edits(for: camera.id) ?? Edits()).light
+            if tuned[camera.id]?.edits == edits { continue }
+            let record = Self.taken(by: camera.id, from: picture, edits: edits)
+            guard let image = await bench.render(record: record, originalAt: url, longEdge: 1000, from: 1000, keepDeveloped: true),
+                  !Task.isCancelled, tunedOn == picture.id else { return }
+            tuned[camera.id] = (edits, image)
+        }
+    }
+
+    /// A camera newly opened starts from its own picture, not from whatever the last one left on the bench.
+    func startTuning() { tuning = nil }
+
+    func forgetTuning() { tuning = nil; tuned = [:]; tunedOn = nil; tuningWanted = nil }
 
     /// A print as a camera would have taken it, with only that camera's light settings: no crop, no date.
     private static func taken(by camera: String, from record: PhotoRecord, edits: Edits) -> PhotoRecord {
@@ -124,6 +149,9 @@ import SwiftUI
     private let defaults: UserDefaults
     private let renderer = LookRenderer()
     private let thumbnailer = Thumbnailer()
+    /// What is being changed under a finger is drawn on its own, never behind a drawer full of prints waiting
+    /// for their pictures: on a full drawer a ruler's picture, or a camera's in the bag, came seconds late.
+    private let bench = Thumbnailer()
     private static let seenKey = "drawerLastSeen"
 
     init(library: PhotoLibrary, defaults: UserDefaults = .shelf) {

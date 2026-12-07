@@ -97,6 +97,11 @@ struct CameraBagView: View {
                 .accessibilityAddTraits(.isModal)
             }
         }
+        // Each camera's sample picture is drawn as soon as the bag is open, so a camera tapped shows it at once.
+        .task(id: "\(CameraDefaults.shared.settings) \(model.testPicture?.id.uuidString ?? "") \(finds.cameras.count)") {
+            await model.warmTuning(finds.cameras)
+        }
+        .onDisappear { model.forgetTuning() }
         #if DEBUG
         // `-tuneFirst <camera id>` opens that camera on the bench for a simulator screenshot.
         .onAppear {
@@ -356,6 +361,7 @@ private struct CameraTuner: View {
         }
         .onAppear {
             draft = saved
+            model.startTuning()
             model.tune(camera.id, edits: draft)
         }
         .statusBarHidden()
@@ -422,11 +428,14 @@ private struct CameraTuner: View {
             .frame(maxWidth: .infinity).aspectRatio(4 / 3, contentMode: .fit)
             .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
         } else {
-            let shown = model.tuning.flatMap { $0.camera == camera.id ? $0.image : nil }
+            // The picture drawn ahead when the bag was opened, until one drawn for these rulers arrives.
+            let shown = model.tuning.flatMap { $0.camera == camera.id ? $0.image : nil } ?? model.tuned[camera.id]?.image
             Color(white: 0.15).aspectRatio(4 / 3, contentMode: .fit)
                 .overlay {
-                    if let shown { Image(decorative: shown, scale: 1).resizable().scaledToFit() } else { ProgressView().tint(.white) }
+                    // One not yet drawn comes up out of the dark, never popping in while the bench is still arriving.
+                    if let shown { Image(decorative: shown, scale: 1).resizable().scaledToFit().transition(.opacity) } else { ProgressView().tint(.white) }
                 }
+                .animation(.easeOut(duration: 0.25), value: shown == nil)
                 // The paper stops at its own edge: it must not run on into the margin beside the screen.
                 .padding(8).background(Color(red: 0.957, green: 0.941, blue: 0.902), ignoresSafeAreaEdges: [])
                 .shadow(color: .black.opacity(0.5), radius: 8, y: 5)
@@ -439,7 +448,10 @@ private struct CameraTuner: View {
                     comparing = pressing
                     model.tune(camera.id, edits: pressing ? Edits() : draft)
                 })
+                .accessibilityElement(children: .ignore)
                 .accessibilityLabel("The newest picture, as the \(camera.name) takes it with these settings")
+                .accessibilityValue(shown == nil ? "Loading" : "Shown")
+                .accessibilityIdentifier("tuner-picture")
         }
     }
 

@@ -658,7 +658,7 @@ struct Desk: View {
         ZStack {
             Color(red: 0.71, green: 0.52, blue: 0.33)
             // The bottom of a wooden drawer: boards running across, each its own shade, with grain that
-            // wanders and the odd knot. Drawn once from a fixed seed, so it is the same wood every time.
+            // wanders. Drawn once from a fixed seed, so it is the same wood every time.
             Canvas { context, size in
                 var state: UInt32 = 0xDE5C_7A61
                 func next() -> Double { state = state &* 1_664_525 &+ 1_013_904_223; return Double(state >> 8) / Double(1 << 24) }
@@ -686,23 +686,9 @@ struct Desk: View {
                                        lineWidth: 0.6 + CGFloat(next()) * 1.6)
                         y += 2.5 + CGFloat(next()) * 7
                     }
-                    // About one board in three has a knot: dark at the heart, with rings round it.
-                    if next() > 0.62 {
-                        // Kept out of the top-left corner, where the drawer's name is taped.
-                        let centre = CGPoint(x: (0.3 + CGFloat(next()) * 0.7) * size.width, y: top + height * (0.3 + CGFloat(next()) * 0.4))
-                        let wide = 16 + CGFloat(next()) * 16
-                        // The grain bends round a knot unevenly: a few rings, none quite centred, none the same weight.
-                        for ring in 0..<3 {
-                            let grow = CGFloat(ring) * 7 + CGFloat(next()) * 3
-                            let off = CGSize(width: (CGFloat(next()) - 0.5) * 6, height: (CGFloat(next()) - 0.5) * 3)
-                            let oval = CGRect(x: centre.x + off.width - wide - grow * 2.2, y: centre.y + off.height - wide * 0.4 - grow * 0.7,
-                                              width: (wide + grow * 2.2) * 2, height: (wide * 0.4 + grow * 0.7) * 2)
-                            context.stroke(Path(ellipseIn: oval), with: .color(Color(red: 0.28, green: 0.14, blue: 0.05).opacity(0.13 - Double(ring) * 0.03)),
-                                           lineWidth: 0.6 + CGFloat(next()))
-                        }
-                        context.fill(Path(ellipseIn: CGRect(x: centre.x - wide * 0.55, y: centre.y - wide * 0.22, width: wide * 1.1, height: wide * 0.44)),
-                                     with: .color(Color(red: 0.24, green: 0.12, blue: 0.05).opacity(0.5)))
-                    }
+                    // No knots: drawn as ovals they read as marks on the glass, not as part of the wood. The numbers
+                    // a knot used are still drawn, so every board and line of grain stays exactly where it was.
+                    if next() > 0.62 { for _ in 0..<15 { _ = next() } }
                     // The joint between boards: a dark line with the next board's edge catching the light under it.
                     context.fill(Path(CGRect(x: 0, y: top + height - 1.5, width: size.width, height: 1.5)), with: .color(Color(red: 0.20, green: 0.10, blue: 0.04).opacity(0.55)))
                     context.fill(Path(CGRect(x: 0, y: top + height, width: size.width, height: 1)), with: .color(.white.opacity(0.14)))
