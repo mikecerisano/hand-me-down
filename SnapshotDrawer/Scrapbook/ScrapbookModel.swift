@@ -71,24 +71,6 @@ import SwiftUI
         }
     }
 
-    /// Each camera in the bag and on the shelf, taking the test picture with its own settings: small, for the cards.
-    private(set) var cameraSamples: [String: CGImage] = [:]
-    private var cameraSampleStates: [String: String] = [:]
-
-    func loadCameraSamples(_ cameras: [CameraSpec]) async {
-        guard let picture = testPicture else { return }
-        let url = await library.originalURL(for: picture)
-        for camera in cameras {
-            let edits = CameraDefaults.shared.edits(for: camera.id) ?? Edits()
-            let state = "\(picture.id) \(edits)"
-            guard cameraSampleStates[camera.id] != state else { continue }
-            let record = Self.taken(by: camera.id, from: picture, edits: edits)
-            guard let image = await thumbnailer.render(record: record, originalAt: url, longEdge: 360, from: 900), !Task.isCancelled else { return }
-            cameraSamples[camera.id] = image
-            cameraSampleStates[camera.id] = state
-        }
-    }
-
     /// A print as a camera would have taken it, with only that camera's light settings: no crop, no date.
     private static func taken(by camera: String, from record: PhotoRecord, edits: Edits) -> PhotoRecord {
         var out = record

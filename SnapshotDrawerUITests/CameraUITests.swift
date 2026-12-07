@@ -169,4 +169,30 @@ final class CameraUITests: XCTestCase {
         XCTAssertTrue(!first.exists || first.frame.minY < before - 40, "the drawer scrolled")
         XCTAssertTrue(app.staticTexts["Tap or sweep to pick"].exists, "nothing was picked by scrolling")
     }
+
+    /// A camera held and dragged below the shelf's label is left at home; dragged back above it, it is carried again.
+    func testACameraIsDraggedToTheShelfAndBackToTheBag() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-hinge", "open", "-library", UUID().uuidString, "-bagFirst", "YES"]
+        app.launch()
+        let camera = app.descendants(matching: .any)["bag-disposable"]
+        XCTAssertTrue(camera.waitForExistence(timeout: 15), "the cameras lie in the bag")
+        // Left in the bag whatever an earlier run did.
+        if camera.value as? String == "On the shelf" {
+            camera.press(forDuration: 0.7, thenDragTo: app.staticTexts["CAMERA BAG"])
+        }
+        XCTAssertEqual(camera.value as? String, "In the bag")
+        saveScreenshot(named: "bag")
+
+        camera.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).press(forDuration: 0.7, thenDragTo: app.staticTexts["ON THE SHELF"].coordinate(withNormalizedOffset: CGVector(dx: 3, dy: 4)))
+        XCTAssertEqual(camera.value as? String, "On the shelf", "held and dragged below the shelf's label, it is left at home")
+        saveScreenshot(named: "bag-one-shelved")
+
+        camera.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).press(forDuration: 0.7, thenDragTo: app.staticTexts["IN THE BAG"].coordinate(withNormalizedOffset: CGVector(dx: 3, dy: 2)))
+        XCTAssertEqual(camera.value as? String, "In the bag", "dragged back above the shelf's label, it is carried again")
+
+        // A tap, not a hold, opens the camera to be set up, with the sample picture.
+        camera.tap()
+        XCTAssertTrue(app.buttons["SAVE FOR THIS CAMERA"].waitForExistence(timeout: 5))
+    }
 }

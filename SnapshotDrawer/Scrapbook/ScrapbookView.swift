@@ -2455,7 +2455,7 @@ private struct FilmPlayer: UIViewRepresentable {
 
 
 /// A camera as an object lying about: its real body, built small and not for pressing.
-private struct FoundCamera: View {
+struct FoundCamera: View {
     let camera: CameraSpec
     let model: CameraModel
     var width: CGFloat
