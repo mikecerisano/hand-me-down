@@ -40,25 +40,29 @@ enum LockScreenShots {
         var allKept = true
         // The lock-screen camera is the real one, and keeps a small library of its own in the folder.
         let pocket = folder.appending(path: "Library")
-        if files.fileExists(atPath: pocket.path) {
+        guard let found = try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.creationDateKey]) else { return false }
+        if found.contains(where: { $0.lastPathComponent == "Library" }) {
             let theirs = PhotoLibrary(directory: pocket)
-            let records = await theirs.all()
+            guard let records = try? await theirs.checkedRecords() else { return false }
             // Files that the little library cannot account for are not thrown away with the folder: it is
             // kept for another try, as it is if the list itself could not be read.
-            let onDisk = ((try? files.contentsOfDirectory(atPath: pocket.appending(path: "Originals").path)) ?? []).count
-            if records.count < onDisk { allKept = false }
+            guard let contents = try? files.contentsOfDirectory(atPath: pocket.path) else { return false }
+            if contents.contains("Originals") {
+                guard let names = try? files.contentsOfDirectory(atPath: pocket.appending(path: "Originals").path) else { return false }
+                let indexed = Set(records.map(\.originalFilename))
+                if !Set(names).isSubset(of: indexed) { allKept = false }
+            }
             for record in records.reversed() {
                 do {
-                    try await library.adopt(record, fileAt: await theirs.originalURL(for: record))
+                    let added = try await library.adopt(record, fileAt: await theirs.originalURL(for: record))
                     try? await library.numberPrint(record.id)
-                    UserDefaults.standard.set(tally.kept + 1, forKey: "lockShotsKept")
+                    if added { UserDefaults.standard.set(tally.kept + 1, forKey: "lockShotsKept") }
                 } catch {
                     allKept = false
                     UserDefaults.standard.set(tally.lost + 1, forKey: "lockShotsLost")
                 }
             }
         }
-        let found = (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.creationDateKey])) ?? []
         let pictures = found.filter { $0.pathExtension.lowercased() == "heic" }
             .map { ($0, (try? $0.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? Date.now) }
             .sorted { $0.1 < $1.1 }

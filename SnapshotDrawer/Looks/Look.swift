@@ -41,13 +41,10 @@ extension Look {
 }
 
 enum LookRegistry {
-    static let all: [any Look] = [
-        PinkCompactLook(), SilverBrickLook(), DisposableLook(), InstantLook(), HandheldLook(),
-        CamcorderLook(), ToyLook(), RangefinderLook(), ToughLook(), SuperzoomLook(),
-    ]
+    static let all = CameraCatalog.all.map(\.look)
 
     /// An unknown id (for example a photo recovered without its settings) gets the first camera's look.
     static func look(id: String) -> any Look {
-        all.first { $0.id == id } ?? all[0]
+        CameraCatalog.camera(id: id).look
     }
 }

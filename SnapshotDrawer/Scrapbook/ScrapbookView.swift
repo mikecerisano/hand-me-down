@@ -54,16 +54,6 @@ struct ScrapbookView: View {
     private var binning: [PhotoRecord] { model.records.filter { binOne == $0.id || (binOne == nil && picked.contains($0.id)) } }
     private var binQuestion: String { DeleteWords.question(binning) }
     private var binAnswer: String { DeleteWords.answer(binning) }
-    private static func announce(_ camera: CameraSpec) {
-        UIAccessibility.post(notification: .screenChanged, argument: "You found the \(camera.name)")
-    }
-
-    /// "From 2001. Four shades of green in big even dots."
-    private static func story(of camera: CameraSpec) -> String {
-        let trait: String = camera.trait.prefix(1).uppercased() + camera.trait.dropFirst()
-        return "From \(camera.era). \(trait)."
-    }
-
     init(library: PhotoLibrary, cameras: CameraModel? = nil) {
         _model = State(initialValue: ScrapbookModel(library: library))
         self.cameras = cameras
@@ -76,7 +66,7 @@ struct ScrapbookView: View {
                 let chosen = model.records.filter { binOne == $0.id || (binOne == nil && picked.contains($0.id)) }
                 binOne = nil
                 Task {
-                    for record in chosen { await model.delete(record) }
+                    guard await model.delete(Set(chosen.map(\.id))) else { return }
                     picked = []
                     batchMessage = nil
                 }
@@ -90,6 +80,9 @@ struct ScrapbookView: View {
         .sheet(isPresented: $showingCredits) { CreditsNote() }
         .onAppear { Feedback.drawer() }
         .task { await reloadWhenLockScreenShotsArrive() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+            if model.loadState == .unavailable { Task { await model.reload() } }
+        }
         .task {
             await model.reload()
             #if DEBUG
@@ -118,6 +111,10 @@ struct ScrapbookView: View {
                 .accessibilityAddTraits(.isModal)
             }
         }
+        .alert("Drawer", isPresented: Binding(get: { model.storageError != nil && !showingTidy },
+                                               set: { if !$0 { model.storageError = nil } })) {
+            Button("OK") { model.storageError = nil }
+        } message: { Text(model.storageError ?? "") }
         .statusBarHidden()
         // The last print from a camera gone: its label must not leave the drawer showing bare wood.
         .onChange(of: model.records.count) { _, _ in
@@ -132,10 +129,16 @@ struct ScrapbookView: View {
     private var desk: some View {
         ZStack {
             Desk()
-            if model.loaded, model.records.isEmpty {
+            if model.loadState == .unavailable {
+                VStack(spacing: 14) {
+                    Text("Couldn’t open the drawer.").font(.custom("AvenirNext-DemiBold", size: 18))
+                        .foregroundStyle(Self.ink)
+                    Button("TRY AGAIN") { Task { await model.reload() } }.buttonStyle(LabelTape(tape: .blue))
+                }
+            } else if model.loadState == .ready, model.records.isEmpty {
                 EmptyDrawer()
             } else {
-                let waitingForSolo = model.soloArrival.map { !presentedSolo.contains($0.id) } ?? false
+                let waitingForSolo = !selecting && (model.soloArrival.map { !presentedSolo.contains($0.id) } ?? false)
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
                         ForEach(days, id: \.day) { group in
@@ -146,68 +149,70 @@ struct ScrapbookView: View {
                             let size = min(Self.largest, max(Self.smallest, printWidth * pinching))
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: size, maximum: size * 1.37), spacing: 12)], alignment: .leading, spacing: 18) {
                                 ForEach(group.records) { record in
-                                    Button {
-                                        if selecting {
-                                            if picked.contains(record.id) { picked.remove(record.id) } else { picked.insert(record.id) }
-                                        } else if liftingFromHold {
-                                            // The finger that held the print is only now letting go: the menu stays.
-                                            liftingFromHold = false
-                                        } else if held == nil {
-                                            held = nil
-                                            selected = record
-                                        } else {
-                                            held = nil
-                                        }
-                                    } label: {
-                                        PrintCard(record: record, image: model.thumbnails[record.id], showsStar: true)
-                                            .overlay(alignment: .topTrailing) {
-                                                if selecting {
-                                                    // A grease-pencil tick in the corner of each one picked.
-                                                    let on = picked.contains(record.id)
-                                                    ZStack {
-                                                        Circle().fill(on ? Color(red: 0.91, green: 0.78, blue: 0.29) : Color.black.opacity(0.35))
-                                                        Circle().strokeBorder(.white, lineWidth: 2)
-                                                        if on { Image(systemName: "checkmark").font(.system(size: 12, weight: .heavy)).foregroundStyle(.black) }
-                                                    }
-                                                    .frame(width: 26, height: 26).padding(10)
-                                                }
+                                    PrintThumbnail(record: record, model: model) { thumbnail in
+                                        Button {
+                                            if selecting {
+                                                if picked.contains(record.id) { picked.remove(record.id) } else { picked.insert(record.id) }
+                                            } else if liftingFromHold {
+                                                // The finger that held the print is only now letting go: the menu stays.
+                                                liftingFromHold = false
+                                            } else if held == nil {
+                                                held = nil
+                                                selected = record
+                                            } else {
+                                                held = nil
                                             }
+                                        } label: {
+                                            PrintCard(record: record, image: thumbnail, showsStar: true)
+                                                .overlay(alignment: .topTrailing) {
+                                                    if selecting {
+                                                        // A grease-pencil tick in the corner of each one picked.
+                                                        let on = picked.contains(record.id)
+                                                        ZStack {
+                                                            Circle().fill(on ? Color(red: 0.91, green: 0.78, blue: 0.29) : Color.black.opacity(0.35))
+                                                            Circle().strokeBorder(.white, lineWidth: 2)
+                                                            if on { Image(systemName: "checkmark").font(.system(size: 12, weight: .heavy)).foregroundStyle(.black) }
+                                                        }
+                                                        .frame(width: 26, height: 26).padding(10)
+                                                    }
+                                                }
+                                        }
+                                        // Named before the menu is laid over it, so the menu's buttons keep their own names.
+                                        .accessibilityIdentifier("photo")
+                                        .accessibilityLabel("\(record.isVideo ? "Video" : "Photo") taken \(record.capturedAt.formatted(date: .abbreviated, time: .shortened))")
+                                        .overlay(alignment: .bottom) {
+                                            if held == record.id && !selecting { holdMenu(record, thumbnail: thumbnail).fixedSize().offset(y: 32).zIndex(10) }
+                                        }
+                                        .accessibilityAddTraits(selecting && picked.contains(record.id) ? .isSelected : [])
+                                        .buttonStyle(PrintPress(held: {
+                                            guard !selecting else { return }
+                                            held = record.id
+                                            liftingFromHold = true
+                                            holdLetGo = nil
+                                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                        }, letGo: {
+                                            holdLetGo = .now
+                                            // If letting go did not count as a tap, the next real tap must not be swallowed.
+                                            Task { try? await Task.sleep(for: .milliseconds(250)); liftingFromHold = false }
+                                        }))
+                                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("desk")) } action: { places.frames[record.id] = $0 }
+                                        .onDisappear { places.frames.removeValue(forKey: record.id) }
+                                        // Tipped into a drawer: each crooked and off its mark, corners lapping over their neighbours.
+                                        .rotationEffect(.degrees(Tilted.angle(for: record.id) * 1.5))
+                                        .offset(Tilted.nudge(for: record.id))
+                                        // A lone new picture is presented on its own first, and only then takes its place here.
+                                        .opacity(solo?.id == record.id ? 0 : 1)
+                                        .modifier(Arrival(isFresh: model.fresh.contains(record.id) && solo?.id != record.id && !presentedSolo.contains(record.id),
+                                                          order: freshOrder(record.id),
+                                                          // The developing haze lies over the picture only: not the paper
+                                                          // border, the writing space, or a video's film edges.
+                                                          // Only film comes up in the chemistry. A digital print arrives finished.
+                                                          develops: !record.isVideo && ["instant", "bw-rangefinder"].contains(record.cameraID),
+                                                          writingSpace: record.cameraID == "instant" || record.caption != nil ? 30 : 7) {
+                                            model.settled(record.id)
+                                        })
                                     }
-                                    // Named before the menu is laid over it, so the menu's buttons keep their own names.
-                                    .accessibilityIdentifier("photo")
-                                    .accessibilityLabel("\(record.isVideo ? "Video" : "Photo") taken \(record.capturedAt.formatted(date: .abbreviated, time: .shortened))")
-                                    .overlay(alignment: .bottom) {
-                                        if held == record.id && !selecting { holdMenu(record).fixedSize().offset(y: 32).zIndex(10) }
-                                    }
-                                    .accessibilityAddTraits(selecting && picked.contains(record.id) ? .isSelected : [])
-                                    .buttonStyle(PrintPress(held: {
-                                        guard !selecting else { return }
-                                        held = record.id
-                                        liftingFromHold = true
-                                        holdLetGo = nil
-                                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                    }, letGo: {
-                                        holdLetGo = .now
-                                        // If letting go did not count as a tap, the next real tap must not be swallowed.
-                                        Task { try? await Task.sleep(for: .milliseconds(250)); liftingFromHold = false }
-                                    }))
-                                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("desk")) } action: { places.frames[record.id] = $0 }
-                                    // Tipped into a drawer: each crooked and off its mark, corners lapping over their neighbours.
-                                    .rotationEffect(.degrees(Tilted.angle(for: record.id) * 1.5))
-                                    .offset(Tilted.nudge(for: record.id))
-                                    // A lone new picture is presented on its own first, and only then takes its place here.
-                                    .opacity(solo?.id == record.id ? 0 : 1)
-                                    .modifier(Arrival(isFresh: model.fresh.contains(record.id) && solo?.id != record.id && !presentedSolo.contains(record.id),
-                                                      order: freshOrder(record.id),
-                                                      // The developing haze lies over the picture only: not the paper
-                                                      // border, the writing space, or a video's film edges.
-                                                      // Only film comes up in the chemistry. A digital print arrives finished.
-                                                      develops: !record.isVideo && ["instant", "bw-rangefinder"].contains(record.cameraID),
-                                                      writingSpace: record.cameraID == "instant" || record.caption != nil ? 30 : 7) {
-                                        model.settled(record.id)
-                                    })
                                     .zIndex(held == record.id ? 100 : (model.fresh.contains(record.id) ? 2 : Double(record.id.uuid.7) / 255))
-                                    .task { await model.loadThumbnail(for: record) }
                                 }
                             }
                             .padding(.horizontal, 26)
@@ -269,31 +274,39 @@ struct ScrapbookView: View {
         })
         .overlay {
             if let solo {
-                SoloArrival(record: solo, image: model.large[solo.id] ?? model.thumbnails[solo.id], fed: { soloFedOut = true }, edit: {
-                    presentedSolo.insert(solo.id)
-                    model.settled(solo.id)
-                    soloFedOut = false
-                    // The same print carries on to the bench: one goes and the other is there in the same instant.
-                    var instant = Transaction()
-                    instant.disablesAnimations = true
-                    withTransaction(instant) {
-                        cameFromSlot = true
-                        selected = solo
-                        self.solo = nil
+                PrintThumbnail(record: solo, model: model) { thumbnail in
+                    SoloArrival(record: solo, image: model.large[solo.id] ?? thumbnail, fed: { soloFedOut = true }, edit: {
+                        presentedSolo.insert(solo.id)
+                        model.settled(solo.id)
+                        soloFedOut = false
+                        // The same print carries on to the bench: one goes and the other is there in the same instant.
+                        var instant = Transaction()
+                        instant.disablesAnimations = true
+                        withTransaction(instant) {
+                            cameFromSlot = true
+                            selected = solo
+                            self.solo = nil
+                        }
+                    }) {
+                        presentedSolo.insert(solo.id)
+                        soloFedOut = false
+                        model.settled(solo.id)
+                        withAnimation(.spring(duration: 0.4, bounce: 0.3)) { self.solo = nil }
                     }
-                }) {
-                    presentedSolo.insert(solo.id)
-                    soloFedOut = false
-                    model.settled(solo.id)
-                    withAnimation(.spring(duration: 0.4, bounce: 0.3)) { self.solo = nil }
                 }
+                .id(solo.id)
                 .task { await model.loadLarge(for: solo) }
                 .transition(.opacity)
             }
         }
         .onChange(of: model.soloArrival?.id) { _, id in
             // Decided once per look at the desk: later arrivals while one is being shown join the grid as usual.
-            if solo == nil, id != nil { solo = model.soloArrival }
+            guard let id else { return }
+            if selecting {
+                model.settled(id)
+            } else if solo == nil {
+                solo = model.soloArrival
+            }
         }
         .overlay(alignment: .bottomTrailing) {
             if !selecting, solo == nil {
@@ -332,27 +345,9 @@ struct ScrapbookView: View {
         }
         .overlay {
             if let turnedUp, let cameras {
-                ZStack {
-                    Color.black.opacity(0.86).ignoresSafeArea()
-                    VStack(spacing: 16) {
-                        Text("YOU FOUND THE \(turnedUp.name.uppercased())").modifier(Taped(tape: .red, size: 17, lean: -1))
-                        FoundCamera(camera: turnedUp, model: cameras, width: widthClass == .compact ? 320 : 520)
-                        Text(Self.story(of: turnedUp))
-                            .font(.custom("AvenirNext-Medium", size: 16)).foregroundStyle(.white.opacity(0.85))
-                        Button("GOT IT") {
-                            UINotificationFeedbackGenerator().notificationOccurred(.success)
-                            withAnimation(.easeIn(duration: 0.25)) { self.turnedUp = nil }
-                        }
-                        .buttonStyle(LabelTape(tape: .green, size: 16, lean: 0.6))
-                        Text(Device.say(duo: "Close the phone to use it.", phone: "Press CAMERA to use it.", pad: "Press CAMERA to use it."))
-                            .font(.custom("AvenirNext-Medium", size: 14)).foregroundStyle(.white.opacity(0.85))
-                    }
-                    .padding(24)
+                CameraFindView(camera: turnedUp, cameras: cameras, drawer: model) {
+                    withAnimation(.easeIn(duration: 0.25)) { self.turnedUp = nil }
                 }
-                .transition(.opacity)
-                .accessibilityElement(children: .contain)
-                .accessibilityAddTraits(.isModal)
-                .onAppear { Self.announce(turnedUp) }
             }
         }
         .onChange(of: broughtIn) { _, items in
@@ -392,8 +387,11 @@ struct ScrapbookView: View {
                     if let batchMessage {
                         Text(batchMessage).font(.custom("AvenirNext-DemiBold", size: 14)).foregroundStyle(Self.ink)
                     }
-                    Text(picked.isEmpty ? "Tap or sweep to pick" : "\(picked.count) picked")
-                        .font(.custom("AvenirNext-DemiBold", size: 15)).foregroundStyle(Self.ink)
+                    HStack(spacing: 12) {
+                        Text(picked.isEmpty ? "Tap or sweep to pick" : "\(picked.count) picked")
+                            .font(.custom("AvenirNext-DemiBold", size: 15)).foregroundStyle(Self.ink)
+                        DrawerShareButton(records: model.records.filter { picked.contains($0.id) }, printer: model.sharePrinter)
+                    }
                     HStack(spacing: 12) {
                         Button("SAVE TO PHOTOS") {
                             let chosen = model.records.filter { picked.contains($0.id) }
@@ -453,11 +451,13 @@ struct ScrapbookView: View {
             solo = nil
             held = first.id
         }
-        // `-selectFirst YES` picks the first print in select mode for a simulator screenshot.
-        if UserDefaults.standard.bool(forKey: "selectFirst"), let first = model.records.first {
+        // `-selectFirst YES` picks the first print. A count picks that many for a batch preview.
+        if (UserDefaults.standard.bool(forKey: "selectFirst") || UserDefaults.standard.integer(forKey: "selectFirst") > 0),
+           let first = model.records.first {
             model.settled(first.id)
             solo = nil
-            picked = [first.id]
+            let count = max(1, UserDefaults.standard.integer(forKey: "selectFirst"))
+            picked = Set(model.records.prefix(count).map(\.id))
             selecting = true
         }
         // `-tidyFirst YES` opens Tidy for a simulator screenshot.
@@ -470,23 +470,30 @@ struct ScrapbookView: View {
         if UserDefaults.standard.bool(forKey: "backFirst") { selected = model.records.first }
         // `-arrive <camera id>` plays that camera's print arriving on its own, for checking each entrance.
         if let id = UserDefaults.standard.string(forKey: "arrive") { solo = model.records.first { $0.cameraID == id } }
-        // `-turnedUp YES` shows the camera lying in the drawer as just picked up.
-        if UserDefaults.standard.bool(forKey: "turnedUp") { turnedUp = Finds.shared.lying(pictures: model.records.count) }
+        // Preview a particular discovery card, or use YES for the next camera earned in this drawer.
+        if let find = UserDefaults.standard.string(forKey: "turnedUp") {
+            turnedUp = CameraCatalog.all.first { $0.id == find }
+            if turnedUp == nil, UserDefaults.standard.bool(forKey: "turnedUp") {
+                turnedUp = Finds.shared.lying(pictures: model.records.count)
+            }
+        }
     }
     #endif
 
-    @ViewBuilder private func holdMenu(_ record: PhotoRecord) -> some View {
+    @ViewBuilder private func holdMenu(_ record: PhotoRecord, thumbnail: CGImage?) -> some View {
         HStack(spacing: 4) {
             Button(record.starred == true ? "UNSTAR" : "STAR") {
                 held = nil
                 Task { await model.setStar(record.id, to: record.starred != true) }
             }.buttonStyle(LabelTape(tape: .green, size: 11))
-            if let image = model.thumbnails[record.id] {
+            if let image = thumbnail {
                 ShareLink(item: PrintOnPaper(record: record, image: image), preview: SharePreview("A print from the drawer", image: Image(decorative: image, scale: 1))) { Text("SHARE") }
                     .buttonStyle(LabelTape(size: 11))
+                    .accessibilityLabel("Share print")
                     .simultaneousGesture(TapGesture().onEnded { held = nil })
             } else {
                 Button("SHARE") { }.buttonStyle(LabelTape(size: 11)).disabled(true)
+                    .accessibilityLabel("Share print")
             }
             Button("SELECT") { held = nil; picked = [record.id]; selecting = true }
                 .buttonStyle(LabelTape(tape: .blue, size: 11))
@@ -740,6 +747,7 @@ struct PrintCard: View {
     var strip: AnyView?
     /// Whether a starred print wears its star. Not on a print being shared or saved.
     var showsStar = false
+    var showsLookBadge = false
 
     @Environment(\.developing) private var developing
     private var isInstant: Bool { record.lookID == "instant" }
@@ -785,6 +793,13 @@ struct PrintCard: View {
             .clipped()
             .clipShape(RoundedRectangle(cornerRadius: record.isVideo ? 0 : paper.pictureCorner, style: .continuous))
             .overlay { if !record.isVideo { PaperOverPicture(paper: paper) } }
+            .overlay(alignment: .bottomLeading) {
+                if showsLookBadge {
+                    // Let the badge straddle the photo and its paper margin.
+                    CameraLookBadge(camera: CameraCatalog.camera(id: record.lookID))
+                        .offset(x: -3, y: 11)
+                }
+            }
             // The star is on the picture itself, so it is always on the print, wherever the print lies.
             .overlay(alignment: .topLeading) {
                 if showsStar, record.starred == true {
@@ -1013,7 +1028,7 @@ private struct Arrival: ViewModifier {
 }
 
 /// A small uneven pencil star, drawn on the paper.
-private struct PencilStar: View {
+struct PencilStar: View {
     var body: some View {
         GeometryReader { geometry in
             Path { path in
@@ -1282,731 +1297,6 @@ struct Tweak: Equatable {
     var warmth = 0.0
 }
 
-/// One print picked up off the desk. Swipe it sideways for the next one, flick it down to put it back,
-/// write on its white space, and turn it over by the corner mark.
-private struct PrintViewer: View {
-    let model: ScrapbookModel
-    let filter: String?
-    let starredOnly: Bool
-    var close: () -> Void
-    @State private var current: UUID
-    @State private var drag = CGSize.zero
-    @State private var lifted = false
-    @State private var saveMessage: String?
-    @State private var confirmingDelete = false
-    @State private var flipped = false
-    @State private var writing = false
-    @State private var draftCaption = ""
-    @FocusState private var penDown: Bool
-    /// Prints saved to Photos while the viewer has been open, and the little hop one makes as it is saved.
-    @State private var saved: Set<UUID> = []
-    @State private var hop = false
-    @State private var savedPlain: Set<UUID> = []
-    @State private var tweak = Tweak()
-    /// Cropping with the fingers: where the picture has been pushed and pinched to, until the print is redrawn.
-    @State private var pan = CGSize.zero
-    @State private var pinch: CGFloat = 1
-    @State private var printSize = CGSize.zero
-    /// True while the "as shot" label is held down.
-    @State private var comparing = false
-    @State private var cropping = false
-    /// The part of the whole picture the print showed when the fingers took hold of it. Held until the
-    /// redrawn print arrives, because the record itself moves on to the new crop at once.
-    @State private var panWindow: CGRect?
-    @State private var pinching = false
-    @State private var dragging = false
-
-    /// True when this print has just come from the slot: it is already in view, centred, and glides over
-    /// to make room for the bench, where otherwise a print rises from the desk.
-    private let fromSlot: Bool
-    @State private var arriving: Bool
-    @State private var leaving = false
-
-    /// The bench is out only when asked for. A print picked up is first simply looked at.
-    @State private var editing: Bool
-
-    init(start: PhotoRecord, model: ScrapbookModel, filter: String?, starredOnly: Bool, fromSlot: Bool = false, close: @escaping () -> Void) {
-        self.model = model
-        self.filter = filter
-        self.starredOnly = starredOnly
-        self.close = close
-        self.fromSlot = fromSlot
-        _editing = State(initialValue: fromSlot || DebugOverrides.editing)
-        #if DEBUG
-        _flipped = State(initialValue: UserDefaults.standard.bool(forKey: "backFirst"))
-        #endif
-        _current = State(initialValue: start.id)
-        _arriving = State(initialValue: fromSlot)
-    }
-
-    private var records: [PhotoRecord] { model.records.filter { (filter == nil || $0.cameraID == filter) && (!starredOnly || $0.starred == true) } }
-    private var record: PhotoRecord? { model.records.first { $0.id == current } }
-
-    var body: some View {
-        GeometryReader { geometry in
-            let wide = geometry.size.width > geometry.size.height
-            ZStack {
-                Color.black.opacity(lifted ? 0.93 : 0).ignoresSafeArea()
-                    .onTapGesture { putBack() }
-                if let record {
-                    // The print and its neighbours; the bench comes out beside them when EDIT is pressed.
-                    let layout = wide ? AnyLayout(HStackLayout(spacing: 22)) : AnyLayout(VStackLayout(spacing: 14))
-                    // An upright phone with the bench out: the picture and the bench share the screen between
-                    // them. The other prints and everything not to do with editing wait until DONE.
-                    let tight = editing && !wide && !Device.isPad && !record.isVideo
-                    layout {
-                        VStack(spacing: 12) {
-                            print(of: record, width: geometry.size.width)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                // Where it sat under the slot: centred on the whole screen and a little higher.
-                                .offset(x: arriving && wide ? 179 : 0, y: arriving ? -24 : 0)
-                            if !tight {
-                                Filmstrip(model: model, records: records, current: $current)
-                                    .opacity(lifted ? 1 : 0)
-                                    .allowsHitTesting(lifted)
-                            }
-                            tools(for: record, tight: tight)
-                        }
-                        if !record.isVideo, editing {
-                            EditBench(record: record, model: model, tweak: $tweak)
-                                .transition(.move(edge: wide ? .trailing : .bottom).combined(with: .opacity))
-                                .frame(width: wide ? 336 : nil)
-                                // On an upright phone the bench has a little under half the screen, and scrolls inside that.
-                                .frame(maxHeight: wide ? .infinity : Device.isPad ? 500 : max(230, geometry.size.height * 0.46))
-                                .opacity(lifted ? 1 : 0)
-                                .allowsHitTesting(lifted)
-                                .offset(x: lifted || !wide ? 0 : (fromSlot ? 340 : 50), y: lifted || wide ? 0 : 50)
-                        }
-                    }
-                    .padding(.horizontal, 22).padding(.vertical, 18)
-                }
-            }
-            // Never taller than the screen: taller, the whole viewer slid down and left a strip of desk undimmed.
-            .frame(width: geometry.size.width, height: geometry.size.height)
-        }
-        .onAppear {
-            Feedback.print()
-            withAnimation(.spring(duration: fromSlot ? 0.6 : 0.42, bounce: fromSlot ? 0.15 : 0.28)) {
-                lifted = true
-                arriving = false
-            }
-
-        }
-        #if DEBUG
-        // `-shareTest <path>` writes what SHARE would send for the first print to that file.
-        .task {
-            guard let path = UserDefaults.standard.string(forKey: "shareTest"), let record else { return }
-            await model.loadLarge(for: record)
-            guard let image = model.large[record.id] else { return }
-            try? PrintOnPaper(record: record, image: image).png().write(to: URL(fileURLWithPath: path))
-            try? PrintOnPaper(record: record, image: image).small().write(to: URL(fileURLWithPath: path + ".heic"))
-        }
-        // `-finishTest <name>` puts the first print on that paper.
-        .task {
-            guard let name = UserDefaults.standard.string(forKey: "finishTest"), let record else { return }
-            await model.change(record.id) { $0.finish = name }
-        }
-        // `-shapeTest "<look id>,<width over height>"` prints the first picture as that camera in that shape.
-        .task {
-            guard let parts = UserDefaults.standard.string(forKey: "shapeTest")?.split(separator: ","), parts.count == 2,
-                  let aspect = Double(parts[1]), let record else { return }
-            await model.change(record.id) { var e = Edits(); e.aspect = aspect; $0.edits = e; $0.lookID = String(parts[0]) }
-        }
-        // `-panTest "x,y"` crops the first print square and close, then pushes the picture that far in its
-        // frame and leaves it there, so the moving picture can be looked at in a screenshot.
-        .task {
-            guard let text = UserDefaults.standard.string(forKey: "panTest"), let record else { return }
-            let parts = text.split(separator: ",").compactMap { Double($0) }
-            await model.loadPictureSize(for: record)
-            await model.change(record.id) { var e = Edits(); e.aspect = 1; e.zoom = 1.6; $0.edits = e }
-            try? await Task.sleep(for: .seconds(3))
-            guard let cropped = model.records.first(where: { $0.id == record.id }), parts.count == 2 else { return }
-            await model.loadWhole(for: cropped)
-            takeHold(cropped)
-            pan = CGSize(width: parts[0], height: parts[1])
-        }
-        #endif
-        .onChange(of: current) { _, _ in
-            model.stopTrying()
-            saveMessage = nil
-            flipped = false
-            writing = false
-            tweak = Tweak()
-            pan = .zero
-            pinch = 1
-            panWindow = nil
-            comparing = false
-            // A crop begun on one print must never land on the next.
-            cropping = false
-            pinching = false
-            dragging = false
-        }
-        // Once the redrawn print arrives it already has the changes in it.
-        .onChange(of: model.large[current].map { ObjectIdentifier($0) }) { _, _ in
-            tweak = Tweak()
-            // Not out from under fingers that are already making the next crop.
-            if !cropping {
-                pan = .zero
-                pinch = 1
-                panWindow = nil
-            }
-        }
-        // Lifting the pen, by any means, keeps what was written.
-        .onChange(of: penDown) { _, down in
-            if !down, writing, let record, !record.isVideo { finishWriting(record) }
-        }
-        .alert("Caption", isPresented: Binding(get: { writing && record?.isVideo == true }, set: { writing = $0 })) {
-            TextField("A few words", text: $draftCaption)
-            Button("Save") {
-                if let record { Task { await model.write(draftCaption, on: record.id) } }
-            }
-            Button("Cancel", role: .cancel) { }
-        } message: {
-            Text("Leave it empty to clear it.")
-        }
-        .alert(DeleteWords.question(record.map { [$0] } ?? []), isPresented: $confirmingDelete) {
-            Button(DeleteWords.answer(record.map { [$0] } ?? []), role: .destructive) {
-                guard let record else { return }
-                let next = ScrapbookModel.nextAfterDeleting(record.id, in: records)
-                Task {
-                    await model.delete(record)
-                    if model.records.contains(where: { $0.id == record.id }) { return }
-                    if let next { current = next } else { close() }
-                }
-            }
-            Button("Cancel", role: .cancel) { }
-        }
-    }
-
-    @ViewBuilder private func print(of record: PhotoRecord, width: CGFloat) -> some View {
-        Group {
-            if record.isVideo {
-                MoviePage(record: record, model: model, isCurrent: true)
-            } else {
-                HeldPrint(record: record, image: comparing ? (model.asShot[record.id] ?? model.large[record.id] ?? model.thumbnails[record.id])
-                                                           : (model.trying.flatMap { $0.id == record.id ? $0.image : nil } ?? model.large[record.id] ?? model.thumbnails[record.id]),
-                          flipped: flipped, tweak: comparing ? Tweak() : tweak, pan: comparing ? .zero : pan, pinch: comparing ? 1 : pinch,
-                          whole: model.whole.flatMap { $0.id == record.id ? $0.image : nil }, window: panWindow,
-                          strip: AnyView(strip(for: record)))
-                    // Drawn ahead for any print that has been cropped, so it is there the moment a finger moves it.
-                    .task(id: "\(record.id) \(record.lookID) \(String(describing: record.edits)) \(model.pictureSizes[record.id] != nil)") {
-                        if canMove(record) { await model.loadWhole(for: record) }
-                    }
-                    .task(id: "\(record.id) \(record.lookID) \(String(describing: record.edits))") { await model.loadLarge(for: record) }
-                    .task(id: record.id) { await model.loadPictureSize(for: record) }
-                    .task(id: "\(record.id) \(flipped) \(String(describing: record.latitude)) \(String(describing: record.longitude)) \(record.caption ?? "")") { if flipped { await model.remember(record.id) } }
-                    .onGeometryChange(for: CGSize.self) { $0.size } action: { printSize = $0 }
-                    // The back has nothing on it to press, so a tap anywhere turns it face up again.
-                    .onTapGesture { if flipped { flip() } }
-                    .accessibilityAction(named: "Turn over") { flip() }
-            }
-        }
-        .overlay(alignment: .topLeading) {
-            // A still print wears its star on the picture; a video playing here has it laid over its corner.
-            if record.starred == true && record.isVideo {
-                PencilStar().frame(width: 30, height: 30).padding(22).allowsHitTesting(false)
-            }
-        }
-        .id(record.id)
-        .offset(y: hop ? -22 : 0)
-        .scaleEffect(hop ? 1.04 : 1)
-        .rotationEffect(.degrees(Double(drag.width) / 26))
-        .offset(x: drag.width, y: drag.height)
-        .scaleEffect(lifted || (fromSlot && !leaving) ? 1 : 0.55)
-        .opacity(lifted || (fromSlot && !leaving) ? 1 : 0)
-        .gesture(DragGesture(minimumDistance: 12)
-            .onChanged { value in
-                dragging = true
-                // A cropped picture moves inside its frame under the finger, and so does one being pinched.
-                // A whole one has nowhere to go, so the same push deals the next print instead.
-                if cropping || pinching || canMove(record) {
-                    takeHold(record)
-                    cropping = true
-                    drag = .zero
-                    pan = value.translation
-                } else {
-                    drag = CGSize(width: value.translation.width, height: max(-24, value.translation.height))
-                }
-            }
-            .onEnded { value in
-                dragging = false
-                if cropping {
-                    // Two fingers end one after the other: the crop is made once, when the last lifts.
-                    if !pinching { finishCrop(record) }
-                    return
-                }
-                let t = value.translation
-                if abs(t.width) > 90, abs(t.width) > abs(t.height) {
-                    step(t.width < 0 ? 1 : -1, width: width)
-                } else if t.height > 110 {
-                    putBack()
-                } else {
-                    withAnimation(.spring(duration: 0.3, bounce: 0.4)) { drag = .zero }
-                }
-            })
-        .simultaneousGesture(MagnifyGesture()
-            .onChanged { value in
-                // A second finger merely brushing the screen is not a pinch.
-                guard editing, !record.isVideo, !flipped, pinching || abs(value.magnification - 1) > 0.03 else { return }
-                pinching = true
-                takeHold(record)
-                cropping = true
-                drag = .zero
-                let zoom = record.edits?.zoom ?? 1
-                pinch = min(4 / zoom, max(1 / zoom, value.magnification))
-            }
-            .onEnded { _ in
-                guard pinching else { return }
-                pinching = false
-                if !dragging { finishCrop(record) }
-            })
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(record.isVideo ? "Video" : "Photo") taken \(record.capturedAt.formatted(date: .abbreviated, time: .shortened))")
-    }
-
-    /// The white space under the picture, in hand: a corner to turn the print over by, the words, and a pen.
-    /// Tap the words to write there, as you would on the real thing.
-    private func strip(for record: PhotoRecord) -> some View {
-        let paper = Paper.stock(for: record)
-        return HStack(spacing: 0) {
-            Button { flip() } label: {
-                Image(systemName: "arrow.uturn.right").font(.system(size: 13, weight: .bold))
-                    .frame(width: 40, height: 44).contentShape(Rectangle())
-            }
-            .accessibilityLabel("Turn over")
-            if writing {
-                TextField("A few words", text: $draftCaption)
-                    .focused($penDown).submitLabel(.done)
-                    .multilineTextAlignment(.center)
-                    .tint(Color(red: 0.12, green: 0.16, blue: 0.45))
-                    .onSubmit { finishWriting(record) }
-                    .onChange(of: draftCaption) { _, words in
-                        if words.count > 60 { draftCaption = String(words.prefix(60)) }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .accessibilityLabel("Write on the print")
-            } else {
-                Button { startWriting(record) } label: {
-                    Text(PrintCard.caption(for: record)).lineLimit(1).minimumScaleFactor(0.5)
-                        .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
-                }
-                .accessibilityLabel("Caption").accessibilityValue(record.caption ?? "Nothing written yet")
-            }
-            Button { writing ? finishWriting(record) : startWriting(record) } label: {
-                Image(systemName: writing ? "checkmark" : "pencil").font(.system(size: 14, weight: .bold))
-                    .frame(width: 40, height: 44).contentShape(Rectangle())
-            }
-            .accessibilityLabel(writing ? "Finish writing" : "Write").accessibilityHidden(!writing)
-        }
-        .buttonStyle(.plain)
-        // Written in the same hand, on the same paper, as the print shows in the drawer.
-        .font(.custom(paper.font, size: 17 * (paper.font.hasPrefix("Courier") ? 0.82 : paper.font.hasPrefix("Snell") ? 1.15 : 1)))
-        .foregroundStyle(paper.ink)
-    }
-
-    private func startWriting(_ record: PhotoRecord) {
-        draftCaption = record.caption ?? ""
-        writing = true
-        penDown = true
-    }
-
-    private func finishWriting(_ record: PhotoRecord) {
-        writing = false
-        penDown = false
-        let words = draftCaption
-        guard words.trimmingCharacters(in: .whitespacesAndNewlines) != (record.caption ?? "") else { return }
-        if !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { Feedback.write() }
-        Task { await model.write(words, on: record.id) }
-    }
-
-    @ViewBuilder private func tools(for record: PhotoRecord, tight: Bool = false) -> some View {
-        VStack(spacing: 8) {
-            if let saveMessage {
-                Text(saveMessage).font(.custom("AvenirNext-DemiBold", size: 14)).foregroundStyle(.white)
-            }
-            if tight {
-                // At the bench on an upright phone: only what editing needs, in one row.
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) { drawerLabel; editLabel; holdLabel(record) }
-                    HStack(spacing: 12) { editLabel; holdLabel(record) }
-                }
-            } else {
-            // One row of labels where there is room, two where there is not.
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 14) { firstLabels(record); secondLabels(record) }
-                VStack(spacing: 12) {
-                    HStack(spacing: 14) { firstLabels(record) }
-                    HStack(spacing: 14) { secondLabels(record) }
-                }
-                // An upright phone: the way back and the two things most wanted, then the rest.
-                VStack(spacing: 12) {
-                    HStack(spacing: 12) { firstLabels(record, part: .main) }
-                    HStack(spacing: 12) { firstLabels(record, part: .rest); secondLabels(record) }
-                }
-                VStack(spacing: 10) {
-                    HStack(spacing: 12) { firstLabels(record, part: .main) }
-                    HStack(spacing: 12) { restLabels(record) }
-                    HStack(spacing: 12) { secondLabels(record) }
-                }
-                // The narrowest phones.
-                VStack(spacing: 10) {
-                    HStack(spacing: 12) { firstLabels(record, part: .main) }
-                    HStack(spacing: 12) { starLabel(record); shareLabel(record) }
-                    HStack(spacing: 12) { originalLabel(record) }
-                    HStack(spacing: 12) { secondLabels(record) }
-                }
-            }
-            }
-            if !tight, let index = records.firstIndex(where: { $0.id == current }) {
-                Text("\(index + 1) of \(records.count)")
-                    .font(.custom("AvenirNext-Medium", size: 13)).foregroundStyle(.white.opacity(0.75))
-                    .accessibilityHidden(true)
-            }
-        }
-        .opacity(lifted ? 1 : 0)
-        .allowsHitTesting(lifted)
-    }
-
-    /// The one thing most people want, loud; the rest quiet; the bin out on its own at the end.
-    private enum LabelPart { case all, main, rest }
-
-    @ViewBuilder private func firstLabels(_ record: PhotoRecord, part: LabelPart = .all) -> some View {
-        if part != .rest { mainLabels(record) }
-        if part != .main { restLabels(record) }
-    }
-
-    private var drawerLabel: some View {
-        Button("‹ DRAWER") { putBack() }.buttonStyle(LabelTape(size: 13, lean: -0.8)).accessibilityLabel("Done")
-    }
-
-    private var editLabel: some View {
-        Button(editing ? "DONE" : "EDIT") {
-            Feedback.button()
-            withAnimation(.spring(duration: 0.4, bounce: 0.2)) { editing.toggle() }
-        }
-        .buttonStyle(LabelTape(tape: editing ? .green : .blue, size: 13, lean: 0.7))
-        .accessibilityLabel(editing ? "Put the editing bench away" : "Edit this picture")
-    }
-
-    @ViewBuilder private func mainLabels(_ record: PhotoRecord) -> some View {
-        drawerLabel
-        if !record.isVideo { editLabel }
-        Button(saved.contains(record.id) ? "SAVED  ✓" : "SAVE TO PHOTOS") {
-            let id = record.id
-            Task {
-                if await model.saveToPhotos(record) {
-                    saved.insert(id)
-                    UINotificationFeedbackGenerator().notificationOccurred(.success)
-                    UIAccessibility.post(notification: .announcement, argument: "Saved to Photos")
-                    // The print gives a little hop, as if it had been stamped. Only the one still in hand.
-                    guard current == id else { return }
-                    saveMessage = nil
-                    withAnimation(.spring(duration: 0.18, bounce: 0.2)) { hop = true } completion: {
-                        withAnimation(.spring(duration: 0.45, bounce: 0.55)) { hop = false }
-                    }
-                } else if current == id {
-                    saveMessage = "Could not save. Check Photos access in Settings."
-                }
-            }
-        }
-        .buttonStyle(LabelTape(tape: .green, size: 15, lean: 0.6)).accessibilityLabel("Save to Photos")
-    }
-
-    @ViewBuilder private func restLabels(_ record: PhotoRecord) -> some View {
-        starLabel(record); shareLabel(record); originalLabel(record)
-    }
-
-    @ViewBuilder private func starLabel(_ record: PhotoRecord) -> some View {
-        Button(record.starred == true ? "UNSTAR" : "STAR") {
-            let next = starredOnly && record.starred == true ? ScrapbookModel.nextAfterUnstarring(record.id, in: records) : nil
-            Task {
-                await model.setStar(record.id, to: record.starred != true)
-                if starredOnly && record.starred == true {
-                    if let next { current = next } else { close() }
-                }
-            }
-        }.buttonStyle(LabelTape(tape: .green, size: 13))
-    }
-
-    @ViewBuilder private func originalLabel(_ record: PhotoRecord) -> some View {
-        // The picture as the phone saw it, with no look at all: so nothing is ever lost to a silly camera.
-        if !record.isVideo {
-            Button(savedPlain.contains(record.id) ? "SAVED  ✓" : "SAVE ORIGINAL") {
-                let id = record.id
-                Task {
-                    if await model.saveToPhotos(record, plain: true) {
-                        savedPlain.insert(id)
-                        UINotificationFeedbackGenerator().notificationOccurred(.success)
-                        UIAccessibility.post(notification: .announcement, argument: "Original saved to Photos")
-                    } else if current == id {
-                        saveMessage = "Could not save. Check Photos access in Settings."
-                    }
-                }
-            }
-            .buttonStyle(LabelTape(size: 13, lean: 0.5)).accessibilityLabel("Save the original to Photos")
-        }
-    }
-
-    @ViewBuilder private func shareLabel(_ record: PhotoRecord) -> some View {
-        // Only once the full print is drawn: never the small stand-in.
-        if !record.isVideo, let image = model.large[record.id] {
-            let picture = Image(decorative: image, scale: 1)
-            // What is shared is the print itself, on its paper, as it lies in the drawer.
-            ShareLink(item: PrintOnPaper(record: record, image: image), preview: SharePreview("A print from the drawer", image: picture)) { Text("SHARE") }
-                .buttonStyle(LabelTape(size: 13, lean: -0.5)).accessibilityLabel("Share")
-        }
-    }
-
-    @ViewBuilder private func secondLabels(_ record: PhotoRecord) -> some View {
-        // A photo is written on and turned over by its own paper. Film has no white space, so a video keeps a label.
-        if record.isVideo {
-            Button("CAPTION") {
-                draftCaption = record.caption ?? ""
-                writing = true
-            }
-            .buttonStyle(LabelTape(tape: .blue, size: 13, lean: -0.6)).accessibilityLabel("Caption")
-        }
-        if !record.isVideo { holdLabel(record) }
-        Button("DELETE") { confirmingDelete = true }.buttonStyle(LabelTape(tape: .red, size: 13, lean: 1)).accessibilityLabel("Delete")
-            .padding(.leading, 30)
-    }
-
-    // Always there: hold it down to see the picture as the phone saw it, before any camera got at it.
-    // (It used to come and go with whether anything had been changed, which only looked like a fault.)
-    private func holdLabel(_ record: PhotoRecord) -> some View {
-        Text("HOLD: ORIGINAL").modifier(Taped(size: 13, lean: 0.5))
-            .opacity(comparing ? 0.7 : 1)
-            .onLongPressGesture(minimumDuration: 600, pressing: { down in
-                comparing = down
-                if down { Task { await model.loadAsShot(for: record) } }
-            }, perform: { })
-            .accessibilityLabel("Show the original")
-            .accessibilityValue(comparing ? "On" : "Off")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction {
-                comparing.toggle()
-                if comparing { Task { await model.loadAsShot(for: record) } }
-            }
-    }
-
-    private func pictureSize(_ record: PhotoRecord) -> CGSize? {
-        guard let size = model.pictureSizes[record.id] else { return nil }
-        let turned = (record.edits?.quarterTurns ?? 0) % 2 == 1
-        return turned ? CGSize(width: size.height, height: size.width) : size
-    }
-
-    private func canMove(_ record: PhotoRecord) -> Bool {
-        // Only at the bench. A print merely being looked at is flicked on to the next, cropped or not.
-        guard editing, !record.isVideo, !flipped, let picture = pictureSize(record) else { return false }
-        return (record.edits ?? Edits()).hasRoomToMove(in: picture)
-    }
-
-    /// Notes what the print shows as the fingers take hold, and has the whole picture drawn if it is not yet.
-    private func takeHold(_ record: PhotoRecord) {
-        guard !cropping, let picture = pictureSize(record) else { return }
-        // A second push begun before the first has been redrawn starts from where the first left the
-        // picture, which the record already knows. Starting from the old print made it jump back.
-        pan = .zero
-        pinch = 1
-        let rect = (record.edits ?? Edits()).cropRect(in: picture)
-        panWindow = CGRect(x: rect.minX / picture.width, y: rect.minY / picture.height, width: rect.width / picture.width, height: rect.height / picture.height)
-        if model.whole?.id != record.id { Task { await model.loadWhole(for: record) } }
-    }
-
-    private func finishCrop(_ record: PhotoRecord) {
-        cropping = false
-        crop(record, pinch: Double(pinch), drag: pan)
-    }
-
-    /// Makes the crop the fingers have just shown. The picture stays where it was pushed until the redrawn print arrives.
-    private func crop(_ record: PhotoRecord, pinch amount: Double, drag: CGSize) {
-        let before = record.edits ?? Edits()
-        // The picture area is the print less its paper border and writing space.
-        let paper = Paper.stock(for: record)
-        let shown = CGSize(width: max(1, printSize.width - paper.side * 2), height: max(1, printSize.height - paper.top - 44))
-        guard let picture = pictureSize(record) else {
-            withAnimation(.spring(duration: 0.3)) { pan = .zero; pinch = 1 } completion: { if !cropping { panWindow = nil } }
-            return
-        }
-        let after = before.gestured(pinch: amount, drag: drag, shown: shown, picture: picture)
-        if after == before {
-            // Nothing changed, so no redrawn print is coming to let go of the moving picture: let go here.
-            withAnimation(.spring(duration: 0.3, bounce: 0.3)) { pan = .zero; pinch = 1 } completion: { if !cropping { panWindow = nil } }
-        } else {
-            Task { await model.change(record.id) { $0.edits = after } }
-        }
-    }
-
-    private func flip() {
-        withAnimation(.spring(duration: 0.55, bounce: 0.25)) { flipped.toggle() }
-        Feedback.print()
-    }
-
-    /// Deals the next print: this one slides off the way it was pushed and the next comes in behind it.
-    private func step(_ offset: Int, width: CGFloat) {
-        guard let index = records.firstIndex(where: { $0.id == current }), records.indices.contains(index + offset) else {
-            // The end of the pile: it springs back.
-            withAnimation(.spring(duration: 0.35, bounce: 0.5)) { drag = .zero }
-            return
-        }
-        Feedback.print()
-        withAnimation(.easeIn(duration: 0.16)) {
-            drag = CGSize(width: CGFloat(-offset) * width, height: 0)
-        } completion: {
-            var instant = Transaction()
-            instant.disablesAnimations = true
-            withTransaction(instant) {
-                // Found afresh: the pile may have changed while the print was sliding.
-                guard let now = records.firstIndex(where: { $0.id == current }),
-                      records.indices.contains(now + offset) else { drag = .zero; return }
-                current = records[now + offset].id
-                flipped = false
-                drag = CGSize(width: CGFloat(offset) * width, height: 0)
-            }
-            withAnimation(.spring(duration: 0.4, bounce: 0.22)) { drag = .zero }
-        }
-    }
-
-    private func putBack() {
-        Feedback.print()
-        withAnimation(.easeIn(duration: 0.22)) {
-            leaving = true
-            lifted = false
-            drag = .zero
-        } completion: {
-            close()
-        }
-    }
-}
-
-/// The neighbouring pictures in a row under the print, for jumping straight to one.
-private struct Filmstrip: View {
-    let model: ScrapbookModel
-    let records: [PhotoRecord]
-    @Binding var current: UUID
-
-    var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 8) {
-                    ForEach(records) { record in
-                        let chosen = record.id == current
-                        Button { current = record.id } label: {
-                            Color(white: 0.3).aspectRatio(4 / 3, contentMode: .fit)
-                                .overlay {
-                                    if let image = model.thumbnails[record.id] {
-                                        Image(decorative: image, scale: 1).resizable().scaledToFill()
-                                    }
-                                }
-                                .clipped()
-                                .padding(2).background(Color(red: 0.957, green: 0.941, blue: 0.902))
-                                .frame(height: 42)
-                                .overlay(alignment: .topLeading) {
-                                    if record.starred == true { PencilStar().frame(width: 15, height: 15).allowsHitTesting(false) }
-                                }
-                                .opacity(chosen ? 1 : 0.55)
-                                .offset(y: chosen ? -5 : 0)
-                                .shadow(color: .black.opacity(0.5), radius: chosen ? 4 : 1, y: chosen ? 3 : 1)
-                                .animation(.spring(duration: 0.25, bounce: 0.3), value: chosen)
-                        }
-                        .buttonStyle(.plain)
-                        .id(record.id)
-                        .task { await model.loadThumbnail(for: record) }
-                        .accessibilityLabel("Go to the \(record.isVideo ? "video" : "photo") taken \(record.capturedAt.formatted(date: .abbreviated, time: .shortened))")
-                        .accessibilityAddTraits(chosen ? .isSelected : [])
-                    }
-                }
-                .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 4)
-            }
-            .frame(height: 58)
-            .mask(EdgeFade())
-            .onChange(of: current, initial: true) { _, id in
-                withAnimation(.snappy) { proxy.scrollTo(id, anchor: .center) }
-            }
-        }
-    }
-}
-
-/// A print that can be turned over. While it is being redrawn after a change it goes on showing the last
-/// picture, so the paper never goes blank in your hand.
-private struct HeldPrint: View {
-    let record: PhotoRecord
-    var image: CGImage?
-    var flipped: Bool
-    var tweak = Tweak()
-    var pan = CGSize.zero
-    var pinch: CGFloat = 1
-    var whole: CGImage?
-    var window: CGRect?
-    var strip: AnyView?
-    @State private var held: CGImage?
-
-    var body: some View {
-        let shown = image ?? held
-        ZStack {
-            PrintCard(record: record, image: shown, large: true, tweak: tweak, pan: pan, pinch: pinch, whole: whole, window: window, strip: strip, showsStar: true)
-                .opacity(flipped ? 0 : 1)
-            PrintBack(record: record, shape: shown.map { CGFloat($0.width) / CGFloat($0.height) } ?? 4 / 3)
-                .rotation3DEffect(.degrees(180), axis: (x: 0, y: 1, z: 0))
-                .opacity(flipped ? 1 : 0)
-        }
-        .rotation3DEffect(.degrees(flipped ? 180 : 0), axis: (x: 0, y: 1, z: 0), perspective: 0.5)
-        .onChange(of: image.map { ObjectIdentifier($0) }, initial: true) { _, _ in
-            if let image { held = image }
-        }
-    }
-}
-
-/// The back of a print: off-white paper with the lab's mark repeated across it, and notes in pen.
-private struct PrintBack: View {
-    let record: PhotoRecord
-    var shape: CGFloat
-
-    var body: some View {
-        ZStack {
-            Color(red: 0.97, green: 0.96, blue: 0.92)
-            // The paper maker's mark, printed faintly on the diagonal across the whole back.
-            GeometryReader { geometry in
-                VStack(alignment: .leading, spacing: 22) {
-                    ForEach(0..<14, id: \.self) { row in
-                        Text(String(repeating: "HANDMEDOWN PAPER      ", count: 6))
-                            .font(.system(size: 11, weight: .semibold)).tracking(2)
-                            .foregroundStyle(Color(red: 0.55, green: 0.62, blue: 0.75).opacity(0.28))
-                            .fixedSize()
-                            .offset(x: row.isMultiple(of: 2) ? -40 : -110)
-                    }
-                }
-                .rotationEffect(.degrees(-24))
-                .frame(width: geometry.size.width, height: geometry.size.height)
-            }
-            .clipped()
-            .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 14) {
-                if let title = record.caption ?? record.memoryTitle {
-                    Text(title)
-                        .font(.custom("Noteworthy-Bold", size: 24))
-                        .foregroundStyle(Color(red: 0.12, green: 0.16, blue: 0.45).opacity(0.9))
-                }
-                Spacer()
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(CameraCatalog.camera(id: record.cameraID).name.uppercased())
-                    if let number = record.printNumber { Text(number == 1 ? "FIRST PRINT" : "NO. \(number)") }
-                    Text(record.flashFired ? "FLASH FIRED" : "FLASH OFF")
-                    Text(record.capturedAt.formatted(date: .abbreviated, time: .shortened).uppercased())
-                    if let place = record.placeName { Text(place.uppercased()) }
-                    if let count = record.peopleCount { Text(count == 1 ? "1 PERSON" : "\(count) PEOPLE") }
-                }
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .foregroundStyle(Color(white: 0.38))
-            }
-            .padding(24)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        }
-        .aspectRatio(shape, contentMode: .fit)
-        .shadow(color: .black.opacity(0.35), radius: 14, y: 8)
-    }
-}
-
 /// A handwritten note about the app. Who recorded each sound is on record in docs/CREDITS.md: all are
 /// public domain and none asks for a credit.
 private struct CreditsNote: View {
@@ -2032,413 +1322,6 @@ private struct CreditsNote: View {
         .presentationDetents([.medium, .large])
     }
 }
-
-/// The work bench for fixing a print, laid out on a cutting mat: every look at once as a sheet of test
-/// prints, then rulers to slide for the light and the crop. Nothing here touches the original.
-private struct EditBench: View {
-    let record: PhotoRecord
-    let model: ScrapbookModel
-    @Binding var tweak: Tweak
-    @State private var draft = Edits()
-
-    private static let shapes: [(String, Double?)] = [("As shot", nil), ("Square", 1), ("4:3", 4.0 / 3), ("3:2", 1.5), ("16:9", 16.0 / 9)]
-
-    var body: some View {
-        ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .firstTextBaseline) {
-                    heading("Print it as")
-                    Spacer()
-                    Button("Reset") {
-                        draft = Edits()
-                        tweak = Tweak()
-                        model.stopTrying()
-                        Task { await model.change(record.id) { $0.edits = nil; $0.lookID = $0.cameraID; $0.finish = nil; $0.finishSeed = nil } }
-                    }
-                    .font(.custom("AvenirNext-Medium", size: 12)).foregroundStyle(.white.opacity(0.75)).underline()
-                    .buttonStyle(.plain).accessibilityLabel("Undo all edits")
-                    // Nothing to undo until something has been changed.
-                    .opacity(record.edits != nil || record.lookID != record.cameraID || record.finish != nil ? 1 : 0)
-                }
-                // The same photo as each camera would have taken it, all on the mat at once. Pick one by eye.
-                // Ten across on an upright iPad, where five would each be as big as a postcard.
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: Device.isPad && Device.padUpright ? 10 : 5), spacing: 8) {
-                    ForEach(ScrapbookModel.looks(for: record)) { camera in
-                        let chosen = camera.id == record.lookID
-                        Button {
-                            Task { await model.change(record.id) { $0.lookID = camera.id } }
-                        } label: {
-                            VStack(spacing: 3) {
-                                Color(white: 0.8).aspectRatio(4 / 3, contentMode: .fit)
-                                    .overlay {
-                                        if let preview = model.lookPreviews[record.id]?[camera.id] {
-                                            Image(decorative: preview, scale: 1).resizable().scaledToFill()
-                                                .id(preview).transition(.opacity)
-                                        }
-                                    }
-                                    .clipped()
-                                .padding(chosen ? 4 : 2.5).background(Color(red: 0.957, green: 0.941, blue: 0.902))
-                                // The chosen one is picked up off the mat: more paper round it, nearer the eye, the rest dimmed.
-                                .shadow(color: .black.opacity(chosen ? 0.55 : 0.4), radius: chosen ? 5 : 1.5, y: chosen ? 4 : 1)
-                                .scaleEffect(chosen ? 1.06 : 1).rotationEffect(.degrees(chosen ? -2 : 0))
-                                .opacity(chosen ? 1 : 0.8)
-                                .animation(.spring(duration: 0.3, bounce: 0.35), value: chosen)
-                                Text(camera.name.split(separator: " ").first.map(String.init) ?? camera.name)
-                                    .font(.custom(chosen ? "AvenirNextCondensed-Bold" : "AvenirNextCondensed-DemiBold", size: 12)).tracking(0.5)
-                                    .foregroundStyle(chosen ? Color(red: 0.91, green: 0.78, blue: 0.29) : .white.opacity(0.75)).lineLimit(1)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Look: \(camera.name)")
-                        .accessibilityAddTraits(chosen ? .isSelected : [])
-                    }
-                    // Each camera still to be found has a place waiting for its look: an empty corner mount.
-                    ForEach(0..<(CameraCatalog.all.count - ScrapbookModel.looks(for: record).count), id: \.self) { _ in
-                        VStack(spacing: 3) {
-                            RoundedRectangle(cornerRadius: 2)
-                                .strokeBorder(.white.opacity(0.28), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                                .aspectRatio(4 / 3, contentMode: .fit)
-                                .overlay { Text("?").font(.custom("AvenirNextCondensed-Bold", size: 15)).foregroundStyle(.white.opacity(0.35)) }
-                                .padding(2.5)
-                            Text("to find").font(.custom("AvenirNextCondensed-DemiBold", size: 12)).tracking(0.5)
-                                .foregroundStyle(.white.opacity(0.35)).lineLimit(1)
-                        }
-                        .accessibilityElement().accessibilityLabel("A look still to find")
-                    }
-                }
-                .task(id: "\(record.id) \(String(describing: record.edits))") { await model.loadLookPreviews(for: record) }
-                // What the chosen camera does to a picture, in a line, since ten small pictures cannot all say it.
-                if let camera = CameraCatalog.all.first(where: { $0.id == record.lookID }) {
-                    Text("\(camera.name), \(camera.era): \(camera.trait)")
-                        .font(.custom("AvenirNext-Medium", size: 12)).foregroundStyle(.white.opacity(0.8))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, -4)
-                        .id(camera.id).transition(.opacity)
-                }
-
-                HStack(alignment: .firstTextBaseline) {
-                    heading("Light")
-                    Spacer()
-                    Text("‹  slide  ›").font(.custom("AvenirNext-Medium", size: 11)).foregroundStyle(.white.opacity(0.65)).accessibilityHidden(true)
-                }
-                // Two by two, so that the whole bench is in view at once and nothing has to be scrolled to:
-                // scrolling past four full-width rulers kept catching one of them instead.
-                Grid(horizontalSpacing: 14, verticalSpacing: 8) {
-                    GridRow {
-                        ruler("Brightness", \.brightness, ends: ("darker", "brighter"))
-                        ruler("Punch", \.contrast, ends: ("softer", "punchier"))
-                    }
-                    GridRow {
-                        ruler("Warmth", \.warmth, ends: ("cooler", "warmer"))
-                        ruler("Look", \.effect, ends: ("less", "more"))
-                    }
-                }
-
-                heading("Paper")
-                // The same camera's print, cut, kept or stuck another way.
-                HStack(spacing: 8) {
-                    ForEach(Paper.Finish.allCases) { finish in
-                        let chosen = (record.finish ?? "fresh") == finish.rawValue
-                        let paper = Paper.stock(for: record.lookID, finish: finish)
-                        Button {
-                            // Pressed again, the same paper is handled differently: another fold, another ring.
-                            let seed = UInt8.random(in: 0...255)
-                            Task { await model.change(record.id) { $0.finish = finish == .fresh ? nil : finish.rawValue; $0.finishSeed = finish == .fresh ? nil : seed } }
-                        } label: {
-                            VStack(spacing: 5) {
-                                // A scrap of the stock itself, with a grey patch where the picture goes.
-                                Color(white: finish == .black ? 0.55 : 0.62)
-                                    .padding(.horizontal, min(paper.side, 9) * 0.6).padding(.top, min(paper.top, 9) * 0.6).padding(.bottom, 7)
-                                    .background(PaperSheet(paper: paper, seed: 3))
-                                    .overlay { if paper.worn > 0.5 { PaperWear(paper: paper, seed: 9).clipShape(PaperEdge(paper: paper, seed: 3)) } }
-                                    .overlay(alignment: .top) { if paper.taped { MaskingTape(seed: 2, large: false).scaleEffect(0.7).offset(y: -5) } }
-                                    .frame(height: 32)
-                                    .shadow(color: .black.opacity(chosen ? 0.55 : 0.35), radius: chosen ? 4 : 1.5, y: chosen ? 3 : 1)
-                                    .scaleEffect(chosen ? 1.06 : 1).rotationEffect(.degrees(chosen ? -2 : 0))
-                                    .opacity(chosen ? 1 : 0.8)
-                                    .animation(.spring(duration: 0.3, bounce: 0.35), value: chosen)
-                                Text(finish.name)
-                                    .font(.custom(chosen ? "AvenirNextCondensed-Bold" : "AvenirNextCondensed-DemiBold", size: 12)).tracking(0.5)
-                                    .foregroundStyle(chosen ? Color(red: 0.91, green: 0.78, blue: 0.29) : .white.opacity(0.75))
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Paper: \(finish.name)")
-                        .accessibilityAddTraits(chosen ? .isSelected : [])
-                    }
-                }
-
-                HStack(alignment: .firstTextBaseline) {
-                    heading("Shape")
-                    Spacer()
-                    Text("or pinch and drag the picture").font(.custom("AvenirNext-Medium", size: 11)).foregroundStyle(.white.opacity(0.65))
-                }
-                HStack(spacing: 8) {
-                    Button {
-                        draft.quarterTurns = (draft.quarterTurns + 1) % 4
-                        commit()
-                    } label: {
-                        Image(systemName: "rotate.right").font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
-                            .frame(width: 34, height: 34).background(.white.opacity(0.12), in: Circle())
-                    }
-                    .buttonStyle(.plain).accessibilityLabel("Turn")
-                    ForEach(Self.shapes, id: \.0) { name, shape in
-                        let chosen = draft.aspect == shape
-                        Button { draft.aspect = shape; commit() } label: {
-                            VStack(spacing: 3) {
-                                // A little outline of the paper in that shape.
-                                RoundedRectangle(cornerRadius: 1.5)
-                                    .stroke(.white.opacity(chosen ? 1 : 0.55), lineWidth: chosen ? 2 : 1.2)
-                                    .aspectRatio(shape ?? 1.25, contentMode: .fit)
-                                    .frame(width: 30, height: 20)
-                                Text(name).font(.custom("AvenirNextCondensed-DemiBold", size: 11)).foregroundStyle(.white.opacity(chosen ? 1 : 0.7))
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Shape: \(name)").accessibilityAddTraits(chosen ? .isSelected : [])
-                    }
-                }
-            }
-            .padding(.horizontal, 16).padding(.vertical, 14)
-        }
-        // Where everything fits, the bench stays put under the finger.
-        .scrollBounceBehavior(.basedOnSize)
-        .background {
-            // A cutting mat: deep green, ruled in a fine grid.
-            ZStack {
-                Color(red: 0.07, green: 0.27, blue: 0.22)
-                Canvas { context, size in
-                    var x: CGFloat = 0, column = 0
-                    while x < size.width {
-                        context.fill(Path(CGRect(x: x, y: 0, width: 0.7, height: size.height)), with: .color(.white.opacity(column % 5 == 0 ? 0.09 : 0.04)))
-                        x += 14; column += 1
-                    }
-                    var y: CGFloat = 0, row = 0
-                    while y < size.height {
-                        context.fill(Path(CGRect(x: 0, y: y, width: size.width, height: 0.7)), with: .color(.white.opacity(row % 5 == 0 ? 0.09 : 0.04)))
-                        y += 14; row += 1
-                    }
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-            .shadow(color: .black.opacity(0.5), radius: 10, y: 6)
-        }
-        .onAppear { draft = record.edits ?? Edits() }
-        .onChange(of: record.id) { _, _ in draft = record.edits ?? Edits() }
-        // The crop can also be changed with the fingers on the print itself.
-        .onChange(of: record.edits) { _, edits in draft = edits ?? Edits() }
-    }
-
-    private func heading(_ text: String) -> some View {
-        Text(text).textCase(.uppercase)
-            .font(.custom("AvenirNextCondensed-Heavy", size: 13)).tracking(3)
-            .foregroundStyle(Color(red: 1.0, green: 0.86, blue: 0.45))
-            .accessibilityAddTraits(.isHeader)
-    }
-
-    private func ruler(_ name: String, _ value: WritableKeyPath<Edits, Double>, range: ClosedRange<Double> = -1...1, resting: Double = 0,
-                       ends: (String, String), hint: Bool = false) -> some View {
-        RulerDial(name: name, value: Binding(get: { draft[keyPath: value] }, set: { draft[keyPath: value] = $0 }), range: range, resting: resting, ends: ends, hint: hint,
-                  changed: {
-                      // The real print, redrawn under the finger.
-                      model.tryOut(record.id, edits: draft)
-                  }, commit: commit)
-    }
-
-    private func commit() {
-        let edits = draft
-        Task { await model.change(record.id) { $0.edits = edits } }
-    }
-}
-
-/// A ruler you slide under a fixed needle, like the scale on an enlarger. Tap twice to put it back to rest.
-struct RulerDial: View {
-    let name: String
-    @Binding var value: Double
-    var range: ClosedRange<Double> = -1...1
-    var resting = 0.0
-    /// What sliding each way gives, in a word: shown beside the amount once the ruler has been moved.
-    var ends = ("less", "more")
-    /// Only the first ruler says how it works; the rest look the same and need not repeat it.
-    var hint = false
-    var changed: () -> Void = {}
-    var commit: () -> Void
-    @State private var start: Double?
-    /// Whether the push under way set off sideways. Nil between pushes.
-    @State private var sideways: Bool?
-    /// The long mark last passed under the needle, so each one is felt once as it goes by.
-    @State private var lastMark = 0
-
-    private var span: Double { range.upperBound - range.lowerBound }
-    /// Which of the eight long marks a value lies nearest.
-    private func mark(_ value: Double) -> Int { Int(((value - range.lowerBound) / span * 8).rounded()) }
-    private var readout: String {
-        let amount = Int(((value - resting) / span * 200).rounded())
-        return amount == 0 ? "0" : amount > 0 ? "+\(amount)" : "\(amount)"
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 8) {
-                Text(name).font(.custom("AvenirNext-Medium", size: 13)).foregroundStyle(.white.opacity(0.9)).lineLimit(1).fixedSize()
-                Text(value == resting ? "as taken" : "\(readout) \(value > resting ? ends.1 : ends.0)").font(.custom("AvenirNext-Bold", size: 12))
-                    .foregroundStyle(value == resting ? .white.opacity(0.7) : Color(red: 0.91, green: 0.78, blue: 0.29))
-                    .lineLimit(1).minimumScaleFactor(0.7)
-                Spacer(minLength: 0)
-                if hint { Text("‹  slide  ›").font(.custom("AvenirNext-Medium", size: 11)).foregroundStyle(.white.opacity(0.65)) }
-            }
-            GeometryReader { geometry in
-                let perPoint = span / (geometry.size.width * 1.3)
-                Canvas { context, size in
-                    let marks = 40
-                    for mark in 0...marks {
-                        let at = range.lowerBound + Double(mark) / Double(marks) * span
-                        let x = size.width / 2 + (at - value) / perPoint
-                        guard x >= 0, x <= size.width else { continue }
-                        let major = mark % 5 == 0
-                        let near = 1 - abs(x - size.width / 2) / (size.width / 2)
-                        context.fill(Path(CGRect(x: x - 0.75, y: major ? 5 : 11, width: 1.5, height: major ? 17 : 11)),
-                                     with: .color(.white.opacity((0.2 + 0.65 * near) * (major ? 1 : 0.55))))
-                    }
-                    let needle = Color(red: 0.91, green: 0.78, blue: 0.29)
-                    context.fill(Path(roundedRect: CGRect(x: size.width / 2 - 1.5, y: 4, width: 3, height: size.height - 4), cornerRadius: 1.5), with: .color(needle))
-                    context.fill(Path(ellipseIn: CGRect(x: size.width / 2 - 5, y: 0, width: 10, height: 10)), with: .color(needle))
-                }
-                .contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 8)
-                    .onChanged { drag in
-                        // Only a sideways push moves the ruler. One that sets off up or down is somebody
-                        // scrolling past, and is left alone for the whole of that push.
-                        if sideways == nil { sideways = abs(drag.translation.width) > abs(drag.translation.height) }
-                        guard sideways == true else { return }
-                        if start == nil { start = value; lastMark = mark(value) }
-                        var next = min(range.upperBound, max(range.lowerBound, (start ?? value) - drag.translation.width * perPoint))
-                        // The ruler catches at rest, as a detent would, so zero is easy to find again.
-                        if abs(next - resting) < span * 0.012 { next = resting }
-                        let passed = mark(next)
-                        if passed != lastMark {
-                            lastMark = passed
-                            // Each long mark is a faint tick under the finger; rest is a firmer one.
-                            if next == resting { UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.9) }
-                            else { UISelectionFeedbackGenerator().selectionChanged() }
-                        } else if next == resting, value != resting {
-                            UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.9)
-                        }
-                        value = next
-                        changed()
-                    }
-                    .onEnded { _ in
-                        let moved = sideways == true
-                        sideways = nil
-                        start = nil
-                        if moved { commit() }
-                    })
-                .onTapGesture(count: 2) {
-                    value = resting
-                    changed()
-                    commit()
-                }
-            }
-            .frame(height: 28)
-        }
-        .accessibilityElement()
-        .accessibilityLabel(name)
-        .accessibilityValue(readout)
-        .accessibilityAdjustableAction { direction in
-            let step = span / 20
-            value = min(range.upperBound, max(range.lowerBound, value + (direction == .increment ? step : -step)))
-            changed()
-            commit()
-        }
-    }
-}
-
-/// A video in the viewer: the frame of film itself comes to life. It plays through once when it comes to the
-/// front and stops at its end, ready to be played again. Tap it to stop and start. No player controls of the
-/// phone's own, only a thin line showing how far through it is.
-private struct MoviePage: View {
-    let record: PhotoRecord
-    let model: ScrapbookModel
-    let isCurrent: Bool
-    @State private var player: AVPlayer?
-    @State private var paused = false
-
-    var body: some View {
-        PrintCard(record: record, image: model.thumbnails[record.id], large: true)
-            .overlay {
-                // Exactly over the picture on the film: inside the sprocket edges, above the writing space.
-                ZStack(alignment: .bottom) {
-                    if let player {
-                        FilmPlayer(player: player)
-                        if paused {
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 34, weight: .bold)).foregroundStyle(.white)
-                                .padding(20).background(.black.opacity(0.45), in: Circle())
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        }
-                        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: paused)) { _ in
-                            let length = player.currentItem?.duration.seconds ?? 0
-                            let done = length.isFinite && length > 0 ? min(1, max(0, player.currentTime().seconds / length)) : 0
-                            GeometryReader { bar in
-                                Rectangle().fill(.white.opacity(0.85)).frame(width: bar.size.width * done)
-                            }
-                            .frame(height: 3).background(.black.opacity(0.35))
-                        }
-                        .accessibilityHidden(true)
-                    }
-                }
-                .contentShape(Rectangle())
-                .onTapGesture { toggle() }
-                .padding(.horizontal, 14).padding(.top, 7).padding(.bottom, 44)
-            }
-            .accessibilityAction(named: paused ? "Play" : "Pause") { toggle() }
-            .task(id: isCurrent) {
-                guard isCurrent else { player?.pause(); return }
-                if player == nil {
-                    let made = AVPlayer(url: await model.url(for: record))
-                    // Its end is its end: it stops there, wound back to the start, and waits to be played again.
-                    made.actionAtItemEnd = .pause
-                    player = made
-                }
-                guard let player else { return }
-                if !paused { player.play() }
-                for await _ in NotificationCenter.default.notifications(named: AVPlayerItem.didPlayToEndTimeNotification, object: player.currentItem).map({ _ in () }) {
-                    paused = true
-                    await player.seek(to: .zero)
-                }
-            }
-            .onDisappear { player?.pause() }
-    }
-
-    private func toggle() {
-        guard let player else { return }
-        paused.toggle()
-        if paused { player.pause() } else { player.play() }
-    }
-}
-
-/// The moving picture alone, filling its frame.
-private struct FilmPlayer: UIViewRepresentable {
-    let player: AVPlayer
-
-    final class Surface: UIView {
-        override class var layerClass: AnyClass { AVPlayerLayer.self }
-    }
-
-    func makeUIView(context: Context) -> Surface {
-        let view = Surface()
-        view.isUserInteractionEnabled = false
-        (view.layer as? AVPlayerLayer)?.videoGravity = .resizeAspectFill
-        return view
-    }
-
-    func updateUIView(_ view: Surface, context: Context) {
-        (view.layer as? AVPlayerLayer)?.player = player
-    }
-}
-
 
 /// A camera as an object lying about: its real body, built small and not for pressing.
 struct FoundCamera: View {

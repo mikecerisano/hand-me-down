@@ -26,7 +26,16 @@ private actor LiveRenderer {
 
 /// One shooting session with the camera closed: live view, controls, and taking pictures and video.
 @MainActor @Observable final class CameraModel {
-    enum Status: Equatable { case starting, ready, saving, reviewing, recording, permissionNeeded, failed(String) }
+    enum Status: Equatable {
+        case starting, ready, saving, reviewing, recording, permissionNeeded, failed(String)
+
+        var showsCameraError: Bool {
+            switch self {
+            case .permissionNeeded, .failed: true
+            default: false
+            }
+        }
+    }
 
     private static let cameraKey = "camera"
     private let finds: Finds
@@ -50,33 +59,32 @@ private actor LiveRenderer {
     private var reviews = 0
     /// Shots taken this session.
     private(set) var frameCount = 0
+    private var exposures: [String: Int] = [:]
+    func exposures(on cameraID: String) -> Int { exposures[cameraID, default: 0] }
     private(set) var supportsRAW = false
     /// Whether the camera facing the person holding the phone is in use.
     private(set) var isFront = false
     /// Seconds left on the self-timer, or nil when it is not running.
     private(set) var timerRemaining: Int?
+    private var timerGeneration = 0
     /// When the current recording began, for the on-screen counter.
     private(set) var recordingSince: Date?
-    /// Goes up each time the shutter is pressed while it is locked, so the camera can answer with a dull knock.
-    private(set) var lockedPresses = 0
-    /// How far each hand-wound camera's film has been wound since its last picture (0 to 1). Absent means wound and ready.
-    private var winding: [String: Double] = [:]
+    /// Nil when ready. After an exposure the wheel can advance one frame by hand.
+    private var woundFraction: Double?
+    var needsWinding: Bool { woundFraction != nil }
+    /// Total frames advanced by the shutter so the body can animate just the remaining travel.
+    private(set) var automaticWinding = 0.0
 
-    /// True when the camera in hand must be wound on before it will take another picture.
-    var needsWinding: Bool { camera.windsOn && winding[camera.id] != nil }
-
-    /// Turns the film wheel by a fraction of a full wind. Returns whether the wheel moved:
-    /// once the film is wound, it stops.
     @discardableResult func wind(by amount: Double) -> Bool {
-        guard needsWinding, let soFar = winding[camera.id] else { return false }
-        let now = soFar + abs(amount)
-        winding[camera.id] = now >= 1 ? nil : now
+        guard let woundFraction, amount != 0 else { return false }
+        let next = woundFraction + abs(amount)
+        self.woundFraction = next >= 1 ? nil : next
         return true
     }
     var flashOn = false {
         didSet { if flashOn != oldValue { chargeFlash() } }
     }
-    /// True while an old camera's flash is still charging. The shutter will not fire until it is done.
+    /// True while an old camera's flash is still charging. The lamp shows its progress.
     private(set) var flashIsCharging = false
     var dateStampOn = true
     /// Framing lines over the screen, as a compact's menu offers.
@@ -152,8 +160,6 @@ private actor LiveRenderer {
         self.hardware = camera
         #if DEBUG
         if defaults.bool(forKey: "flashOn") { flashOn = true }   // `-flashOn YES`, for screenshots
-        #if DEBUG
-        #endif
         #endif
         self.library = library
         self.recorder = recorder
@@ -180,10 +186,10 @@ private actor LiveRenderer {
 
     /// Picks up a different camera. Ignored while a picture or a video is being taken.
     func select(_ id: String) {
-        guard status != .saving, status != .recording else { return }
+        guard status != .saving, status != .recording, !startingRecording else { return }
         camera = CameraCatalog.camera(id: id)
         // A camera picked up is ready to shoot: its film is found already wound on. Winding is for between pictures.
-        winding[camera.id] = nil
+        woundFraction = nil
         defaults.set(camera.id, forKey: Self.cameraKey)
         // A camera in hand is a camera found, however it got there, and one being carried.
         finds.keep(camera.id)
@@ -207,6 +213,7 @@ private actor LiveRenderer {
         do {
             try await hardware.setFront(wantFront)
             isFront = await hardware.isFront
+            await hardware.setZoom(zoom)
             supportsRAW = await hardware.supportsRAW
         } catch {
             fail("Camera error")
@@ -218,12 +225,11 @@ private actor LiveRenderer {
     /// The camera screen is showing: ask for the camera if needed and start the live view.
     /// Safe to call repeatedly; a camera that is already running is left alone.
     func appear() async {
+        if !wanted { woundFraction = nil }
         wanted = true
         #if !LOCKSCREEN
         PrintLocation.shared.start()
         #endif
-        // Coming back to the camera, the first picture never waits on the wheel.
-        winding[camera.id] = nil
         await reconcile()
     }
 
@@ -294,7 +300,7 @@ private actor LiveRenderer {
                 guard let self else { return }
                 guard let job = await self.liveJob() else { continue }
                 guard let picture = await live.render(frame, job) else { continue }
-                if await self.show(picture, forVideo: job.forVideo) { await recorder.append(picture, at: frame.time) }
+                if await self.show(picture, for: job) { await recorder.append(picture, at: frame.time) }
             }
         }
         soundFeed = Task.detached { [soundWindow] in
@@ -320,10 +326,11 @@ private actor LiveRenderer {
     /// Puts a finished live picture on the screen. Returns whether it should also go into the recording.
     /// A picture drawn at the screen's size just before recording began must not start the video: the first
     /// frame decides the video's size.
-    private func show(_ picture: CGImage, forVideo: Bool) -> Bool {
+    private func show(_ picture: CGImage, for job: LiveRenderer.Job) -> Bool {
         guard running, status == .ready || status == .saving || status == .recording else { return false }
+        guard job.look.id == camera.id else { return false }
         lcdImage = CIImage(cgImage: picture)
-        return forVideo && status == .recording
+        return job.forVideo && status == .recording
     }
 
     // MARK: The shutter
@@ -336,7 +343,6 @@ private actor LiveRenderer {
         // side of the phone, while a tap on the screen got through.)
         if case .failed = status { status = .ready }
         guard status == .ready || status == .reviewing else { return }
-        if needsWinding { lockedPresses += 1; return }
         buttonIsDown = true
         hold = Task { [weak self, holdDelay] in
             try? await Task.sleep(for: holdDelay)
@@ -378,19 +384,13 @@ private actor LiveRenderer {
         case .ready, .failed, .reviewing: break
         default: return
         }
-        // Film has to be wound on between pictures. A flash still charging never refuses the picture.
-        if needsWinding { lockedPresses += 1; return }
+        if let woundFraction {
+            automaticWinding += 1 - woundFraction
+            self.woundFraction = nil
+        }
         reviews += 1
         status = .saving
         let flash = flashOn && camera.hasFlash, stamp = dateStampOn && camera.hasDateStamp, cameraID = camera.id
-        // Facing you there is no flash lamp, so the whole screen is the flash: it goes white, the camera is
-        // given a moment to see by it, and then the picture is taken.
-        if flash, isFront {
-            screenFlash = true
-            try? await Task.sleep(for: screenFlashLead)
-        }
-        // In the dark the picture is gathered over a moment. The screen says so until it is safely taken.
-        if !flash, await hardware.needsHoldingStill { holdStill = true }
         var saved: PhotoRecord?
         var failure: String?
         // An iPad held upright sees a tall picture, but the camera's finder showed the landscape middle of
@@ -400,6 +400,14 @@ private actor LiveRenderer {
         // The camera's own settings go on the print as edits, so they can still be changed at the bench.
         finderCrop = settings.starting(cameraID, with: finderCrop)
         let work = Task { [hardware, library, finderCrop] in
+            // Facing you there is no flash lamp, so the whole screen is the flash: it goes white, the camera is
+            // given a moment to see by it, and then the picture is taken.
+            if flash, isFront {
+                screenFlash = true
+                try? await Task.sleep(for: screenFlashLead)
+            }
+            // In the dark the picture is gathered over a moment. The screen says so until it is safely taken.
+            if !flash, await hardware.needsHoldingStill { holdStill = true }
             do {
                 let original = try await hardware.capture(flash: flash)
                 do {
@@ -438,17 +446,19 @@ private actor LiveRenderer {
             }
         }
         frameCount += 1
+        exposures[cameraID, default: 0] += 1
         if defaults === UserDefaults.shelf { Wear.tookPicture(with: cameraID) }
-        if CameraCatalog.camera(id: cameraID).windsOn { winding[cameraID] = 0 }
+        if camera.windsOn { woundFraction = 0 }
         // A flash that fired has to charge again.
         if flash { chargeFlash() }
-        await review(record)
+        if wanted, running { await review(record) }
     }
 
     // MARK: Video
 
     private func beginRecording() async {
-        guard running, status == .ready, !startingRecording else { return }
+        guard running, status == .ready || status == .reviewing, !startingRecording else { return }
+        if status == .reviewing { status = .ready }
         startingRecording = true
         defer { startingRecording = false }
         let url = FileManager.default.temporaryDirectory.appending(path: "recording-\(UUID().uuidString).mov")
@@ -535,10 +545,13 @@ private actor LiveRenderer {
     func selfTimer(seconds: Int) async {
         if timerRemaining != nil { timerRemaining = nil; return }
         guard status == .ready else { return }
+        timerGeneration += 1
+        let generation = timerGeneration
         timerRemaining = seconds
         while let remaining = timerRemaining, remaining > 0 {
             try? await Task.sleep(for: timerTick)
-            guard timerRemaining != nil else { return }
+            guard generation == timerGeneration, timerRemaining != nil else { return }
+            if Task.isCancelled { timerRemaining = nil; return }
             timerRemaining = remaining - 1
         }
         guard timerRemaining != nil, running else { timerRemaining = nil; return }

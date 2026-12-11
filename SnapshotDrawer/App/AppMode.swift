@@ -39,7 +39,7 @@ extension EnvironmentValues {
 @available(iOS 27.1, *)
 extension HingeReading {
     /// A nil hinge means the device has no hinge. Apple recommends treating an unknown status as fully open.
-    init(_ hinge: UIHinge?) {
+    @MainActor init(_ hinge: UIHinge?) {
         guard let hinge else { self = .absent; return }
         switch hinge.status {
         case .closed: self = .closed

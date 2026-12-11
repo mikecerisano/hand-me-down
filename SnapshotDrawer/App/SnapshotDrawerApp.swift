@@ -36,7 +36,9 @@ struct SnapshotDrawerApp: App {
             }
             .task { CaptureContext.handOver(still: BodyStills.small(UserDefaults.standard.string(forKey: "camera"))) }
             // The drawer's prints are read back in while the camera is in hand, so they are there when it opens.
-            .task { await PrintCache.warm(await services.library.all()) }
+            .task {
+                if let records = try? await services.library.checkedRecords() { await PrintCache.warm(records) }
+            }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in CaptureContext.handOver(still: BodyStills.small(UserDefaults.standard.string(forKey: "camera"))) }
         }
     }
@@ -95,16 +97,16 @@ private struct TurnReader: UIViewControllerRepresentable {
     let camera: any CameraCapturing
 
     init() {
-        let temporary = FileManager.default.temporaryDirectory
         #if DEBUG
+        let temporary = FileManager.default.temporaryDirectory
         // `-library <name>` gives a run its own empty library, so automated runs do not see each other's photos.
         if let name = UserDefaults.standard.string(forKey: "library") {
             library = PhotoLibrary(directory: temporary.appending(path: "Library-\(name)"))
         } else {
-            library = (try? PhotoLibrary.shared()) ?? PhotoLibrary(directory: temporary.appending(path: "Library"))
+            library = PhotoLibrary.shared()
         }
         #else
-        library = (try? PhotoLibrary.shared()) ?? PhotoLibrary(directory: temporary.appending(path: "Library"))
+        library = PhotoLibrary.shared()
         #endif
         camera = Self.makeCamera()
         model = CameraModel(camera: camera, library: library)
@@ -112,7 +114,8 @@ private struct TurnReader: UIViewControllerRepresentable {
         let library = library
         Task {
             // Cameras are given credit for the pictures they took before wear was counted.
-            let taken = Dictionary(grouping: await library.all().filter { !$0.isVideo }, by: \.cameraID).mapValues(\.count)
+            guard let records = try? await library.checkedRecords() else { return }
+            let taken = Dictionary(grouping: records.filter { !$0.isVideo }, by: \.cameraID).mapValues(\.count)
             Wear.catchUp(taken: taken)
         }
         Task.detached { await LockScreenShots.collect(into: library) }

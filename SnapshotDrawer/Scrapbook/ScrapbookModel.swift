@@ -5,11 +5,12 @@ import SwiftUI
 
 /// What the photo drawer knows: the pictures and videos, their rendered images, and which have just arrived.
 @MainActor @Observable final class ScrapbookModel {
+    var storageError: String?
     private(set) var records: [PhotoRecord] = []
-    private(set) var thumbnails: [UUID: CGImage] = [:]
     /// Bigger renders for viewing one picture at a time.
     private(set) var large: [UUID: CGImage] = [:]
-    private(set) var loaded = false
+    enum LoadState { case loading, ready, unavailable }
+    private(set) var loadState = LoadState.loading
     /// Small renders of one photo as each camera would have taken it, for choosing a look by eye.
     private(set) var lookPreviews: [UUID: [String: CGImage]] = [:]
     /// The edits each preview was drawn with, so a stale one is redrawn and swapped, never blanked first.
@@ -61,11 +62,10 @@ import SwiftUI
         Task {
             while let next = tuningWanted {
                 tuningWanted = nil
-                guard let record = testPicture.map({ Self.taken(by: next.camera, from: $0, edits: next.edits) }) else { continue }
-                let url = await library.originalURL(for: record)
-                if let image = await bench.render(record: record, originalAt: url, longEdge: 1000, from: 1000, keepDeveloped: true) {
+                guard let picture = testPicture else { continue }
+                if let image = await testPrint(from: picture, camera: next.camera, edits: next.edits) {
                     tuning = (next.camera, next.edits, image)
-                    if tunedOn == record.id { tuned[next.camera] = (next.edits, image) }
+                    if tunedOn == picture.id { tuned[next.camera] = (next.edits, image) }
                 }
             }
             tuningBusy = false
@@ -80,12 +80,10 @@ import SwiftUI
     func warmTuning(_ cameras: [CameraSpec]) async {
         guard let picture = testPicture else { return }
         if tunedOn != picture.id { tuned = [:]; tunedOn = picture.id }
-        let url = await library.originalURL(for: picture)
         for camera in cameras {
             let edits = (CameraDefaults.shared.edits(for: camera.id) ?? Edits()).light
             if tuned[camera.id]?.edits == edits { continue }
-            let record = Self.taken(by: camera.id, from: picture, edits: edits)
-            guard let image = await bench.render(record: record, originalAt: url, longEdge: 1000, from: 1000, keepDeveloped: true),
+            guard let image = await testPrint(from: picture, camera: camera.id, edits: edits),
                   !Task.isCancelled, tunedOn == picture.id else { return }
             tuned[camera.id] = (edits, image)
         }
@@ -97,13 +95,15 @@ import SwiftUI
     func forgetTuning() { tuning = nil; tuned = [:]; tunedOn = nil; tuningWanted = nil }
 
     /// A print as a camera would have taken it, with only that camera's light settings: no crop, no date.
-    private static func taken(by camera: String, from record: PhotoRecord, edits: Edits) -> PhotoRecord {
-        var out = record
-        out.lookID = camera
-        out.edits = edits.light.isUntouched ? nil : edits.light
-        out.dateStampOn = false
-        out.finish = nil
-        return out
+    func testPrint(from picture: PhotoRecord, camera: String, edits: Edits) async -> CGImage? {
+        guard !picture.isVideo, !Task.isCancelled else { return nil }
+        var sample = picture
+        sample.lookID = camera
+        sample.edits = edits.light.isUntouched ? nil : edits.light
+        sample.dateStampOn = false
+        sample.finish = nil
+        let url = await library.originalURL(for: picture)
+        return await bench.render(record: sample, originalAt: url, longEdge: 1000, from: 1000, keepDeveloped: true)
     }
 
     func loadWhole(for record: PhotoRecord) async {
@@ -145,6 +145,7 @@ import SwiftUI
         tidyRejects = result.rejects.filter { !protected.contains($0) && !inMoments.contains($0) }
     }
 
+    let sharePrinter: PhotoStripPrinter
     private let library: PhotoLibrary
     private let defaults: UserDefaults
     private let renderer = LookRenderer()
@@ -155,12 +156,16 @@ import SwiftUI
     private static let seenKey = "drawerLastSeen"
 
     init(library: PhotoLibrary, defaults: UserDefaults = .shelf) {
+        sharePrinter = PhotoStripPrinter(library: library)
         self.library = library
         self.defaults = defaults
     }
 
     func reload() async {
-        let all = await library.all()
+        guard let all = try? await library.checkedRecords() else {
+            loadState = .unavailable
+            return
+        }
         let lastSeen = defaults.object(forKey: Self.seenKey) as? Date
         // Anything newer than the last look is fresh. The very first time, nothing is: a full drawer should not all rain down.
         if lastSeen == nil, !all.isEmpty, all.count <= 12 {
@@ -176,13 +181,9 @@ import SwiftUI
             lone = fresh.isEmpty && arrived.count == 1 ? arrived[0] : (arrived.isEmpty ? lone : nil)
             fresh.formUnion(arrived)
         }
-        // Prints already drawn are on the desk the moment the drawer opens, not a moment after.
-        for record in all where thumbnails[record.id] == nil {
-            if let kept = PrintCache.image(for: record) { thumbnails[record.id] = kept }
-        }
         records = all
         if !all.isEmpty { defaults.set(true, forKey: "printsSeen") }
-        loaded = true
+        loadState = .ready
         defaults.set(Date.now, forKey: Self.seenKey)
     }
 
@@ -204,14 +205,20 @@ import SwiftUI
 
     func url(for record: PhotoRecord) async -> URL { await library.originalURL(for: record) }
 
-    func loadThumbnail(for record: PhotoRecord) async {
-        guard thumbnails[record.id] == nil else { return }
-        // Kept from the last time the drawer was open, or the last time the app ran.
-        if let kept = await PrintCache.find(record) { thumbnails[record.id] = kept; return }
+    /// Facts and captions can change while a render runs without changing its pixels.
+    private func stillShows(_ record: PhotoRecord) -> Bool {
+        guard let current = records.first(where: { $0.id == record.id }) else { return false }
+        return current.edits == record.edits && current.lookID == record.lookID && current.dateStampOn == record.dateStampOn
+    }
+
+    func thumbnail(for record: PhotoRecord) async -> CGImage? {
+        if let kept = await PrintCache.find(record) { return kept }
         let url = await library.originalURL(for: record)
-        guard let drawn = await thumbnailer.render(record: record, originalAt: url, longEdge: 720) else { return }
-        thumbnails[record.id] = drawn
+        guard !Task.isCancelled,
+              let drawn = await thumbnailer.render(record: record, originalAt: url, longEdge: 720),
+              !Task.isCancelled, stillShows(record) else { return nil }
         PrintCache.keep(drawn, for: record)
+        return drawn
     }
 
     /// The whole picture's size in pixels as it sits upright, before any turning or cropping.
@@ -236,7 +243,7 @@ import SwiftUI
         let url = await library.originalURL(for: record)
         let renderer = renderer
         let drawn = await Task.detached(priority: .userInitiated) { () -> CGImage? in
-            guard let original = try? renderer.develop(originalAt: url) else { return nil }
+            guard let original = try? renderer.develop(originalAt: url, longEdge: 1800) else { return nil }
             let scale = min(1, 1800 / max(original.extent.width, original.extent.height))
             let small = original.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
             return LookRenderer.context.createCGImage(small, from: small.extent)
@@ -249,6 +256,7 @@ import SwiftUI
         let url = await library.originalURL(for: record)
         let drawn = await thumbnailer.render(record: record, originalAt: url, longEdge: 1800)
         // Only the print in hand and its neighbours are kept at this size; a long look through the drawer must not fill the phone.
+        guard stillShows(record) else { return }
         if large.count > 4 { large = large.filter { $0.key == record.id } }
         large[record.id] = drawn
     }
@@ -262,9 +270,15 @@ import SwiftUI
         if record.edits?.isUntouched == true { record.edits = nil }
         // Kept here at once, so a second change made while this one is being saved starts from it and not from the old print.
         records[index] = record
-        try? await library.update(record)
+        do {
+            try await library.update(record)
+        } catch {
+            storageError = "Couldn’t save the change to this print."
+            await reload()
+            return
+        }
         // A change of paper alone leaves the picture as it is: nothing to redraw.
-        if record.edits == before.edits, record.lookID == before.lookID {
+        if record.edits == before.edits, record.lookID == before.lookID, record.dateStampOn == before.dateStampOn {
             await reload()
             return
         }
@@ -274,20 +288,13 @@ import SwiftUI
             let url = await library.originalURL(for: record)
             let fresh = await thumbnailer.render(record: record, originalAt: url, longEdge: 1800)
             // Only if nothing has changed it again in the meantime: a later change draws its own.
-            if let now = records.first(where: { $0.id == id }), now.edits == record.edits, now.lookID == record.lookID { large[id] = fresh }
+            if stillShows(record) { large[id] = fresh }
         }
         // The real print is here: the quick one steps aside, unless the sliders have moved on since.
         if trying?.id == id, wanted == nil { trying = nil }
         // A crop or a change of light changes every look's preview; a change of look alone does not.
         // They stay on the mat until their replacements are drawn: blanking them made every one flicker grey.
         await reload()
-        // The small picture is redrawn here and swapped in when ready. Clearing it and waiting for the view
-        // to ask again left a grey blank, because a view already on screen never asks twice.
-        let url = await library.originalURL(for: record)
-        if let fresh = await thumbnailer.render(record: record, originalAt: url, longEdge: 720) {
-            thumbnails[id] = fresh
-            PrintCache.keep(fresh, for: record)
-        }
     }
 
     /// Writes on a print. Works for videos too, and redraws nothing.
@@ -296,7 +303,13 @@ import SwiftUI
         let trimmed = caption.trimmingCharacters(in: .whitespacesAndNewlines)
         record.caption = trimmed.isEmpty ? nil : String(trimmed.prefix(60))
         if record.caption == nil && record.memoryTitle == nil { record.memoryComplete = nil }
-        try? await library.update(record)
+        do {
+            try await library.update(record)
+        } catch {
+            storageError = "Couldn’t save the change to this print."
+            await reload()
+            return
+        }
         if record.caption == nil && record.memoryTitle == nil {
             try? await library.addFacts(id) { $0.memoryComplete = nil }
         }
@@ -414,9 +427,8 @@ import SwiftUI
     }
 
     /// Changes the star without changing the original or any edits made in the meantime.
-    func setStar(_ id: UUID, to starred: Bool) async {
-        try? await library.addFacts(id) { $0.starred = starred }
-        await reload()
+    @discardableResult func setStar(_ id: UUID, to starred: Bool) async -> Bool {
+        await saveStars([id], to: starred)
     }
 
     /// Stars every picked print, unless they are all already starred.
@@ -428,16 +440,23 @@ import SwiftUI
         let chosen = records.filter { ids.contains($0.id) }
         guard !chosen.isEmpty else { return }
         let star = Self.starChoice(chosen)
-        for record in chosen { try? await library.addFacts(record.id) { $0.starred = star } }
-        await reload()
+        _ = await saveStars(ids, to: star)
+    }
+
+    private func saveStars(_ ids: Set<UUID>, to star: Bool) async -> Bool {
+        do {
+            try await library.setStars(ids, to: star)
+            await reload()
+            return true
+        } catch {
+            storageError = "Couldn’t save the star selection."
+            return false
+        }
     }
 
     /// Tidy never removes a starred print, even if its suggestions have become stale.
     func deleteFromTidy(_ ids: [UUID]) async {
-        for id in ids {
-            guard let record = records.first(where: { $0.id == id }), record.starred != true else { continue }
-            await delete(record)
-        }
+        _ = await delete(Set(ids), protectingStars: true)
     }
 
     /// The next starred print when one is unstarred while looking through the starred pile.
@@ -452,12 +471,23 @@ import SwiftUI
         return index > 0 ? records[index - 1].id : nil
     }
 
-    func delete(_ record: PhotoRecord) async {
-        try? await library.delete(record.id)
-        thumbnails[record.id] = nil
-        large[record.id] = nil
-        fresh.remove(record.id)
-        await reload()
+    @discardableResult func delete(_ record: PhotoRecord) async -> Bool {
+        await delete([record.id])
+    }
+
+    @discardableResult func delete(_ ids: Set<UUID>, protectingStars: Bool = false) async -> Bool {
+        do {
+            let removed = try await library.delete(ids, protectingStars: protectingStars)
+            for id in removed {
+                large[id] = nil
+                fresh.remove(id)
+            }
+            await reload()
+            return true
+        } catch {
+            storageError = "Couldn’t remove the selected prints. They’re still in the drawer."
+            return false
+        }
     }
 
     /// Exports the finished picture or video. Returns false if Photos access is refused or the save fails.
@@ -474,11 +504,7 @@ import SwiftUI
                 guard let original = try? renderer.develop(originalAt: url) else { return nil }
                 return LookRenderer.context.jpegRepresentation(of: original, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!, options: [:])
             }
-            guard let image = try? renderer.finished(originalAt: url, look: LookRegistry.look(id: record.lookID),
-                                                     request: record.renderRequest, edits: record.edits) else { return nil }
-            return LookRenderer.context.jpegRepresentation(of: CIImage(cgImage: image),
-                                                           colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                                           options: [:])
+            return try? renderer.jpeg(of: record, originalAt: url)
         }.value
         guard let data else { return false }
         return await Self.addToPhotos(taken: record.capturedAt) { $0.addResource(with: .photo, data: data, options: nil) }
@@ -497,52 +523,6 @@ import SwiftUI
         } catch {
             return false
         }
-    }
-}
-
-/// Renders thumbnails one at a time, off the main thread, so opening a full drawer stays responsive.
-private actor Thumbnailer {
-    private let renderer = LookRenderer()
-
-    /// `from` is the size the look is laid on at before the picture is brought down to `longEdge`. A look's
-    /// grain and blur are a certain size on the picture: laid straight onto a small one they came out coarse
-    /// and harsh, and the same print looked like a different photograph small and large.
-    /// The original last developed for the sliders, kept so each step of a drag only has to relight it.
-    private var developedKept: (url: URL, edge: CGFloat, image: CGImage)?
-
-    func render(record: PhotoRecord, originalAt url: URL, longEdge: CGFloat, from: CGFloat = 1800, keepDeveloped: Bool = false) async -> CGImage? {
-        if !record.isVideo, longEdge < from {
-            guard let big = await render(record: record, originalAt: url, longEdge: from) else { return nil }
-            let small = LookRenderer.resize(CIImage(cgImage: big), longEdge: longEdge)
-            return LookRenderer.context.createCGImage(small, from: small.extent.integral)
-        }
-        if record.isVideo {
-            // A video already wears its look: show its first frame.
-            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-            generator.appliesPreferredTrackTransform = true
-            generator.maximumSize = CGSize(width: longEdge, height: longEdge)
-            return try? await generator.image(at: .zero).image
-        }
-        // A cropped photo is developed larger, so the part that is kept still has detail.
-        let needed = longEdge * CGFloat(record.edits?.zoom ?? 1) * (record.edits?.aspect == nil ? 1 : 1.4)
-        let developed: CIImage
-        if keepDeveloped, let kept = developedKept, kept.url == url, kept.edge == needed {
-            developed = CIImage(cgImage: kept.image)
-        } else {
-            guard let fresh = try? renderer.develop(originalAt: url, longEdge: needed) else { return nil }
-            developed = fresh
-            if keepDeveloped, let image = LookRenderer.context.createCGImage(fresh, from: fresh.extent.integral) {
-                developedKept = (url, needed, image)
-            }
-        }
-        let original = LookRenderer.apply(record.edits, to: developed)
-        let look = LookRegistry.look(id: record.lookID)
-        let longest = max(original.extent.width, original.extent.height)
-        let fit = longEdge / longest
-        let picture = renderer.preview(frame: original, look: look,
-                                       lcdSize: CGSize(width: original.extent.width * fit, height: original.extent.height * fit),
-                                       request: record.renderRequest, live: false)
-        return LookRenderer.context.createCGImage(picture, from: picture.extent.integral)
     }
 }
 

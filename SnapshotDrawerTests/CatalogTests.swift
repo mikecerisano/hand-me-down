@@ -17,6 +17,14 @@ import Testing
         #expect(CameraCatalog.camera(id: "bw-rangefinder").era < CameraCatalog.camera(id: "pink-compact").era)
     }
 
+    @Test func savedCameraAndLookIDsRemainInDrawerOrder() {
+        let ids = ["pink-compact", "silver-brick", "disposable", "instant", "flip-phone",
+                   "camcorder", "toy", "bw-rangefinder", "tough", "superzoom"]
+        #expect(CameraCatalog.all.map(\.id) == ids)
+        #expect(LookRegistry.all.map(\.id) == ids)
+        #expect(LookRegistry.look(id: "unknown").id == "pink-compact")
+    }
+
     @Test func everyCameraHasItsOwnLook() {
         for camera in CameraCatalog.all {
             #expect(LookRegistry.look(id: camera.id).id == camera.id, "\(camera.id)")

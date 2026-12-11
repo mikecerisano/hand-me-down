@@ -26,7 +26,7 @@ struct SilverBrick3DBody: View {
             let knobOff = pt(track.minX + 3.4, track.midY), knobOn = pt(track.maxX - 3.4, track.midY)
 
             Body3D(ctx: ctx, id: "silver-brick", title: "ARGENTA 2.0", font: "DINCondensed-Bold", handle: handle, turnAround: { Task { await model.flipCamera() } }, build: { W, hole in
-                let alu = Studio.brushed(), polished = Studio.chrome(spun: false), chrome = Studio.chrome()
+                let alu = Studio.brushed(), polished = Studio.chrome(spun: false)
                 var parts = Part.finder(Finder(hole: hole, window: true), housing: Studio.rubber())
                 parts += [
                     // The battery grip swells out of the body.
@@ -73,22 +73,22 @@ struct SilverBrick3DBody: View {
                 Mark.text("DIGITAL STILL CAMERA", at: pt(finder.housing.maxX + 19, 13.7), size: 2, u: u, color: navy)
                 Mark.symbol("bolt.slash.fill", at: pt(track.minX - 3.5, track.midY), size: 2.6, u: u)
                 Mark.symbol("bolt.fill", at: pt(track.maxX + 3.5, track.midY), size: 2.6, u: u)
-                ForEach(Array(zip(["SELF", "PLAY", "DATE", "TIMER"], keys)), id: \.0) { caption, key in
-                    Mark.text(caption, at: pt(key.maxX + 7, key.midY), size: 2.6, u: u, weight: .heavy, color: BodyPalette.ink)
+                ForEach(Array(zip(["FLIP", "PLAY", "DATE", "TIMER"], keys)), id: \.0) { caption, key in
+                    Mark.text(caption, at: pt(key.maxX + 7, key.midY), size: 3.1, u: u, weight: .heavy, color: navy)
                 }
-                Mark.symbol("arrow.triangle.2.circlepath.camera.fill", at: pt(keys[0].midX, keys[0].midY), size: 2.4, u: u)
-                Mark.symbol("play.fill", at: pt(keys[1].midX, keys[1].midY), size: 2.4, u: u)
-                Mark.symbol("calendar", at: pt(keys[2].midX, keys[2].midY), size: 2.4, u: u)
-                Mark.symbol("timer", at: pt(keys[3].midX, keys[3].midY), size: 2.4, u: u)
-                Mark.symbol("minus.magnifyingglass", at: pt(wide.midX, wide.midY), size: 2.8, u: u)
-                Mark.symbol("plus.magnifyingglass", at: pt(tele.midX, tele.midY), size: 2.8, u: u)
+                Mark.symbol("arrow.triangle.2.circlepath.camera.fill", at: pt(keys[0].midX, keys[0].midY), size: 3.5, u: u, color: navy)
+                Mark.symbol("play.fill", at: pt(keys[1].midX, keys[1].midY), size: 3.5, u: u, color: navy)
+                Mark.symbol("calendar", at: pt(keys[2].midX, keys[2].midY), size: 3.5, u: u, color: navy)
+                Mark.symbol("timer", at: pt(keys[3].midX, keys[3].midY), size: 3.5, u: u, color: navy)
+                Mark.symbol("minus.magnifyingglass", at: pt(wide.midX, wide.midY), size: 3.5, u: u, color: navy)
+                Mark.symbol("plus.magnifyingglass", at: pt(tele.midX, tele.midY), size: 3.5, u: u, color: navy)
                 Mark.text("W", at: pt(wide.midX, wide.maxY + 2.8), size: 2.6, u: u, weight: .heavy, color: BodyPalette.ink)
                 Mark.text("T", at: pt(tele.midX, tele.maxY + 2.8), size: 2.6, u: u, weight: .heavy, color: BodyPalette.ink)
                 Mark.text("4 × AA", at: pt(grip + 15.5, 83), size: 2.6, u: u, color: BodyPalette.ink.opacity(0.75))
             } live: {
                 ScreenAt(model: model, frame: lcd, u: u, style: Self.style)
                 if let window = finder.window { FinderPeek(model: model, frame: window, u: u) }
-                // The flash-ready lamp: it blinks while the flash charges and the shutter is dead.
+                // The flash-ready lamp blinks while the flash charges.
                 ChargeLamp(on: model.flashOn, charging: model.flashIsCharging, size: u * 2.2)
                     .position(x: (track.maxX + 9) * u, y: track.midY * u)
             }
@@ -103,13 +103,25 @@ struct ChargeLamp: View {
     var size: CGFloat
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.22)) { tick in
-            let lit = on && (!charging || Int(tick.date.timeIntervalSinceReferenceDate / 0.22) % 2 == 0)
-            Circle().fill(lit ? Color.orange : Color(white: 0.15))
-                .shadow(color: lit ? .orange : .clear, radius: size * 0.7)
-                .frame(width: size, height: size)
+        Group {
+            if on && charging {
+                TimelineView(.periodic(from: .now, by: 0.22)) { tick in
+                    lamp(lit: Int(tick.date.timeIntervalSinceReferenceDate / 0.22).isMultiple(of: 2))
+                }
+            } else {
+                lamp(lit: on)
+            }
         }
         .accessibilityLabel(!on ? "Flash off" : charging ? "Flash charging" : "Flash ready")
+    }
+
+    private func lamp(lit: Bool) -> some View {
+        let face = lit ? [Color.yellow, .orange, .brown] : [Color(white: 0.28), Color(white: 0.12), .black]
+        return Circle()
+            .fill(RadialGradient(colors: face, center: .topLeading, startRadius: 0, endRadius: size))
+            .overlay(Circle().strokeBorder(.black.opacity(0.45), lineWidth: size * 0.07))
+            .shadow(color: lit ? .orange : .clear, radius: size * 0.55)
+            .frame(width: size, height: size)
     }
 }
 
@@ -119,18 +131,19 @@ struct Disposable3DBody: View {
     let model: CameraModel
     @State private var handle = BodyHandle()
     private static let finder = ScreenStyle(logo: "", tagline: "", badge: "", corner: 0.5)
+    private static let windTravel: CGFloat = 1.9
     private static let red = Color(red: 0.82, green: 0.10, blue: 0.08), green = Color(red: 0.05, green: 0.50, blue: 0.30)
 
     var body: some View {
         BodyStage { ctx in
             let u = ctx.unit, W = ctx.size.width / u
-            let hole = ctx.hole.applying(CGAffineTransform(scaleX: 1 / u, y: 1 / u))
             // The body is black plastic. A printed card sleeve is wrapped over it, cut away along the top.
             let strip: CGFloat = 31, top: CGFloat = 0, card: CGFloat = 0.75
-            let frame = box(57, 3.2, 33, 25.2), view = box(58.5, 4.6, 30, 22.5)
             let wheel = pt(W - 35, 12.5), shutter = pt(W - 11.5, 12.5)
             // Clear of the wheel's slot, which is about 23 units wide.
             let counter = box(wheel.x - 22.5, 9, 9.5, 6.8)
+            let finderX = min(57, counter.minX - 37)
+            let frame = box(finderX, 3.2, 33, 25.2), view = box(finderX + 1.5, 4.6, 30, 22.5)
             let flash = pt(100, 76), timer = box(W - 22, 71.5, 9, 9), flip = box(W - 34, 71.5, 9, 9)
             let label = box(61, 86.5, 21, 9.5)
 
@@ -180,7 +193,7 @@ struct Disposable3DBody: View {
                 Control("Front camera", part: "flip", frame: flip) { Task { await model.flipCamera() } },
                 // Winding the film on: about a thumb-stroke and a half, clicking as it goes, until it stops.
                 .wheel("Film wheel", part: "wheel", frame: box(wheel.x - 12, wheel.y - 5.5, 24, 11),
-                       turned: { model.wind(by: Double(abs($0)) / 1.9) }, clicked: { Feedback.windClick() }),
+                       turned: { model.wind(by: Double(abs($0) / Self.windTravel)) }, clicked: { Feedback.windClick() }),
             ]) {
                 Mark.text("EXP.", at: pt(counter.midX, wheel.y + 7.6), size: 1.8, u: u, color: Color(white: 0.5))
 
@@ -193,9 +206,9 @@ struct Disposable3DBody: View {
                 Mark.text("WITH FLASH · ISO 400", at: pt(44.3, 81.5), size: 2.3, u: u, color: .white)
                 VStack(alignment: .leading, spacing: u * 1.3) {
                     Text("HOW TO USE").font(.system(size: u * 2.4, weight: .heavy))
-                    Text("1  Wind the wheel until it stops.")
+                    Text("1  Frame your picture.")
                     Text("2  Indoors? Press the flash button.")
-                    Text("3  Look through the finder. Shoot.")
+                    Text("3  Wind by hand or just press to shoot.")
                 }
                 .font(.system(size: u * 2.2, weight: .semibold)).foregroundStyle(Color(white: 0.1)).fixedSize()
                 .position(x: (W - 40) * u, y: 49 * u)
@@ -205,10 +218,18 @@ struct Disposable3DBody: View {
                 Mark.symbol("arrow.triangle.2.circlepath.camera.fill", at: pt(flip.midX, flip.midY), size: 2.6, u: u, color: .white)
             } live: {
                 ScreenAt(model: model, frame: view, u: u, style: Self.finder, bare: true)
-                // The counter drum rolls down a frame with each picture.
-                Mark.text("\(27 - model.frameCount % 28)", at: pt(counter.midX, counter.midY), size: 4, u: u, weight: .heavy, color: Color(white: 0.92))
+                let remaining = 27 - model.exposures(on: "disposable") % 28
+                Text("\(remaining)")
+                    .font(.system(size: u * 4, weight: .heavy, design: .rounded)).monospacedDigit()
+                    .foregroundStyle(Color(white: 0.12))
                     .contentTransition(.numericText(countsDown: true))
-                    .animation(.snappy(duration: 0.35), value: model.frameCount)
+                    .animation(.snappy(duration: 0.3), value: remaining)
+                    .frame(width: (counter.width - 1) * u, height: (counter.height - 1) * u)
+                    .background(LinearGradient(colors: [Color(white: 0.45), Color(white: 0.93), Color(white: 0.74)],
+                                               startPoint: .top, endPoint: .bottom))
+                    .clipShape(RoundedRectangle(cornerRadius: u * 0.6))
+                    .position(x: counter.midX * u, y: counter.midY * u)
+                    .accessibilityLabel("\(remaining) exposures remaining")
                 ChargeLamp(on: model.flashOn, charging: model.flashIsCharging, size: u * 2.6)
                     .position(x: flash.x * u, y: (flash.y - 10) * u)
                 Mark.text(!model.flashOn ? "PUSH FOR FLASH" : model.flashIsCharging ? "CHARGING" : "FLASH READY",
@@ -216,6 +237,10 @@ struct Disposable3DBody: View {
                 // The wheel's label lights up when the film needs winding on.
                 Mark.text("‹ WIND", at: pt(wheel.x, wheel.y + 7.8), size: 2.2, u: u, weight: .heavy,
                           color: model.needsWinding ? Color(red: 1.0, green: 0.35, blue: 0.2) : Color(white: 0.5))
+            }
+            .onChange(of: model.automaticWinding) { old, new in
+                handle.turn("wheel", by: -Self.windTravel * CGFloat(new - old), roller: true)
+                Feedback.windClick()
             }
         }
     }
@@ -249,7 +274,6 @@ struct Instant3DBody: View {
     var body: some View {
         BodyStage { ctx in
             let u = ctx.unit, W = ctx.size.width / u
-            let hole = ctx.hole.applying(CGAffineTransform(scaleX: 1 / u, y: 1 / u))
             let door = box(29, 8, 64, 86), frame = box(39.2, 20, 43.6, 43.6), view = box(41, 21.8, 40, 40)
             let counter = box(77, 78, 9.5, 6.8)
             let rx = W - 27, shutter = pt(rx, 31), timer = pt(rx - 7.5, 78), flip = pt(rx + 7.5, 78)
@@ -315,7 +339,7 @@ struct Instant3DBody: View {
                 Mark.symbol("arrow.triangle.2.circlepath.camera.fill", at: flip, size: 2.7, u: u, color: Self.mintDark)
             } live: {
                 ScreenAt(model: model, frame: view, u: u, style: Self.finder, bare: true)
-                Mark.text("\(10 - model.frameCount % 11)", at: pt(counter.midX, counter.midY), size: 4, u: u, weight: .heavy, color: Color(white: 0.92))
+                Mark.text("\(10 - model.exposures(on: "instant") % 11)", at: pt(counter.midX, counter.midY), size: 4, u: u, weight: .heavy, color: Color(white: 0.92))
                     .contentTransition(.numericText(countsDown: true))
                     .animation(.snappy(duration: 0.35), value: model.frameCount)
             }
@@ -421,14 +445,13 @@ struct Camcorder3DBody: View {
     @State private var handle = BodyHandle()
 
     private var style: ScreenStyle {
-        ScreenStyle(logo: "TAPEMATE", tagline: "DIGITAL TAPE · PHOTO MODE", badge: "PHOTO", counterPrefix: "DV-", corner: 0.5,
+        ScreenStyle(logo: "TAPEMATE", tagline: "DIGITAL TAPE · PHOTO MODE", badge: model.status == .recording ? "DV" : "PHOTO", counterPrefix: "DV-", corner: 0.5,
                     extra: String(format: "0:%02d:%02d", (model.frameCount * 7) / 60, (model.frameCount * 7) % 60), font: "Courier-Bold", symbols: .tape)
     }
 
     var body: some View {
         BodyStage { ctx in
             let u = ctx.unit, W = ctx.size.width / u
-            let hole = ctx.hole.applying(CGAffineTransform(scaleX: 1 / u, y: 1 / u))
             let panel = box(27, 7, 74, 64), lcd = box(31.5, 11.5, 65, 48.75)
             let keys = (0..<5).map { box(panel.minX + CGFloat($0) * (panel.width - 12.4) / 4, 77, 12.4, 6.4) }
             let rx = (panel.maxX + W - 4) / 2
@@ -484,13 +507,19 @@ struct Camcorder3DBody: View {
                 Mark.text("PHOTO", at: pt(photo.x, photo.y + 12), size: 2.3, u: u, weight: .heavy, color: pale)
                 Mark.text("REC", at: pt(rx - 1, 61), size: 2.2, u: u, weight: .heavy, color: pale)
                 ForEach(Array(zip(["LIGHT", "DATE", "PLAY", "TIMER", "SELF"], zip(["bolt.fill", "calendar", "play.fill", "timer", "arrow.triangle.2.circlepath.camera.fill"], keys))), id: \.0) { caption, pair in
-                    Mark.symbol(pair.0, at: pt(pair.1.midX, pair.1.midY), size: 2.6, u: u, color: Color(white: 0.85))
-                    Mark.text(caption, at: pt(pair.1.midX, pair.1.maxY + 2.6), size: 2.2, u: u, weight: .heavy, color: Color(white: 0.88))
+                    Mark.symbol(pair.0, at: pt(pair.1.midX, pair.1.midY), size: 3.5, u: u, color: Color(white: 0.94))
+                    Mark.text(caption, at: pt(pair.1.midX, pair.1.maxY + 3.2), size: 2.8, u: u, weight: .heavy, color: Color(white: 0.88))
                 }
             } live: {
                 ScreenAt(model: model, frame: lcd, u: u, style: style)
-                Circle().fill(model.status == .saving ? Color.red : Color(white: 0.2))
-                    .frame(width: 2.2 * u, height: 2.2 * u).position(x: (rx - 6) * u, y: 61 * u)
+                let recording = model.status == .recording
+                Circle()
+                    .fill(recording ? Color(red: 1, green: 0.15, blue: 0.06) : Color(white: 0.19))
+                    .overlay { Circle().strokeBorder(.black.opacity(0.5), lineWidth: u * 0.18) }
+                    .frame(width: 2.5 * u, height: 2.5 * u)
+                    .shadow(color: recording ? .red.opacity(0.85) : .clear, radius: u * 0.95)
+                    .position(x: (rx - 6) * u, y: 61 * u)
+                    .accessibilityHidden(true)
             }
         }
     }

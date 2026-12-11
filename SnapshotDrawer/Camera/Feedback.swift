@@ -9,27 +9,23 @@ import UIKit
 /// reshaped from the real ones. Nothing is synthesised from nothing: two attempts at that were harsh in the ear.
 @MainActor enum Feedback {
     /// The camera in hand, which decides the shutter sound.
-    static var camera = "pink-compact"
+    private static var currentBody = CameraCatalog.camera(id: "pink-compact")
+    static var camera: String { currentBody.id }
 
     // The system's own sounds, as used by the built-in Camera app.
-    private static let systemShutter: SystemSoundID = 1108
     private static let systemBeginRecording: SystemSoundID = 1117
     private static let systemEndRecording: SystemSoundID = 1118
 
-    static func shutter() {
-        switch camera {
-        case "disposable", "toy", "bw-rangefinder": Clips.shared.play(.plasticShutter, volume: 0.6)
-        // A pocket film camera fires and then winds itself on with a whirr.
-        case "superzoom": Clips.shared.play(.motorShutter, volume: 0.7)
-        case "instant": Clips.shared.play(.instantEject, volume: 0.55)
-        // A small leaf shutter: light and short.
-        case "pink-compact", "silver-brick", "tough": Clips.shared.play(.digitalShutter, volume: 0.6)
-        // A phone played a little recording of a shutter through a tiny speaker.
-        case "flip-phone": Clips.shared.play(.phoneShutter, volume: 0.6)
-        // A camcorder in photo mode: a low beep, then a soft click.
-        case "camcorder": Clips.shared.play(.camcorderShutter, volume: 0.6)
-        default: AudioServicesPlaySystemSound(systemShutter)
-        }
+    static func pickUp(_ body: CameraSpec) {
+        currentBody = body
+        Clips.shared.prepare(for: body)
+    }
+
+    static func shutter() { shutter(for: currentBody) }
+
+    static func shutter(for body: CameraSpec) {
+        let sound = body.shutterSound
+        Clips.shared.play(sound.clip, volume: sound.volume)
         tap(.medium)
     }
     static func recordStart() { AudioServicesPlaySystemSound(systemBeginRecording); tap(.heavy) }
@@ -38,28 +34,17 @@ import UIKit
     static func windClick() { Clips.shared.play(.windClick, volume: 0.5); tap(.rigid) }
     /// A slow picture has finished gathering: felt only.
     static func released() { tap(.rigid) }
-    /// The shutter pressed while it is locked: a dull knock, felt only.
-    static func locked() { tap(.heavy) }
 
     /// A button on the body: the small click of a real compact's button, quietly, and a tap.
     static func button() { Clips.shared.play(.buttonClick, volume: 0.3); tap(.light) }
-    /// Gets the clips ready before they are first wanted, so the first shutter press does not wait for them.
-    static func startup() { _ = Clips.shared }
     /// The lens motor of a camera that has one, when it zooms.
     static func zoom() {
         // One recording of a real lens motor, run at each camera's own speed: the old silver one slower and
         // lower, the tough one quick and tight, the camcorder's long servo lowest and quietest.
-        let motor: (Clips.Clip, Float)
-        switch camera {
-        case "pink-compact": motor = (.zoomMotor, 0.28)
-        case "silver-brick": motor = (.zoomMotorLow, 0.28)
-        case "tough": motor = (.zoomMotorHigh, 0.26)
-        case "camcorder": motor = (.zoomMotorTape, 0.18)
-        default: return
-        }
+        guard let motor = currentBody.zoomSound else { return }
         // The motor runs while the lens moves and winds down when it stops. Another press while it is
         // still running keeps it running: it never starts again from the top.
-        Clips.shared.run(motor.0, volume: motor.1, for: 0.34)
+        Clips.shared.run(motor.clip, volume: motor.volume, for: 0.34)
     }
     /// The self-timer counting down.
     static func beep() { Clips.shared.play(.timerBeep, volume: 0.45); tap(.rigid) }
@@ -88,8 +73,15 @@ import UIKit
     }
 }
 
-/// Short recorded clips, loaded once.
-@MainActor final class Clips {
+/// Swift initializes this once. A microphone configuration takes precedence over feedback playback.
+enum FeedbackAudioSession {
+    static let configureAmbient: Void = {
+        try? AVAudioSession.sharedInstance().setCategory(.ambient)
+    }()
+}
+
+/// The serial queue owns all players and preserves the order of wind clicks and shutter sounds.
+final class Clips: @unchecked Sendable {
     enum Clip: String, CaseIterable {
         case plasticShutter = "shutter-plastic", windClick = "wind-click", instantEject = "instant-eject"
         case digitalShutter = "shutter-digital", phoneShutter = "shutter-phone"
@@ -100,54 +92,79 @@ import UIKit
     }
 
     static let shared = Clips()
-    private var players: [Clip: [AVAudioPlayer]] = [:]
+    private let queue = DispatchQueue(label: "app.snapshotdrawer.feedback", qos: .userInitiated)
+    private let bank = ClipPlayers()
+    private var motorRequests: [Clip: Int] = [:]
 
     private init() {
-        // Ambient: obeys the silent switch and plays alongside other audio.
-        try? AVAudioSession.sharedInstance().setCategory(.ambient)
-        for clip in Clip.allCases {
-            guard let url = Bundle.main.url(forResource: clip.rawValue, withExtension: "wav") else { continue }
-            // Two players each, so a fast run of wheel clicks can overlap instead of cutting each other off.
-            players[clip] = (0..<2).compactMap { _ in
-                let player = try? AVAudioPlayer(contentsOf: url)
-                player?.prepareToPlay()
-                return player
-            }
-        }
+        queue.async { _ = FeedbackAudioSession.configureAmbient }
     }
 
-    /// Whether every clip was found in the app. Used by a test, so a missing file cannot go unnoticed.
-    var allLoaded: Bool { Clip.allCases.allSatisfy { players[$0]?.count == 2 } }
+    func prepare(for body: CameraSpec) {
+        queue.async { self.bank.prepare(for: body) }
+    }
 
-    private var winding: Task<Void, Never>?
-
-    /// Runs a motor's recording for a moment and fades it away. Asked again while it is still going, it
-    /// carries on from where it is, and only goes back to the middle of the recording if it is about to run out.
-    func run(_ clip: Clip, volume: Float, for seconds: TimeInterval) {
-        guard let player = players[clip]?.first else { return }
-        winding?.cancel()
-        if player.isPlaying {
-            player.setVolume(volume, fadeDuration: 0.03)
-            if player.duration - player.currentTime < seconds + 0.2 { player.currentTime = player.duration * 0.3 }
-        } else {
+    func play(_ clip: Clip, volume: Float) {
+        queue.async {
+            guard let player = self.bank.playerToPlay(clip) else { return }
             player.volume = volume
             player.currentTime = 0
             player.play()
         }
-        winding = Task {
-            try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled else { return }
-            player.setVolume(0, fadeDuration: 0.12)
-            try? await Task.sleep(for: .milliseconds(150))
-            guard !Task.isCancelled else { return }
-            player.stop()
-        }
     }
 
-    func play(_ clip: Clip, volume: Float) {
-        guard let pair = players[clip], let player = pair.first(where: { !$0.isPlaying }) ?? pair.first else { return }
-        player.volume = volume
-        player.currentTime = 0
-        player.play()
+    /// Each press extends this motor's run, including a press during its fade.
+    func run(_ clip: Clip, volume: Float, for seconds: TimeInterval) {
+        queue.async {
+            guard let player = self.bank.prepare(clip).first else { return }
+            if player.isPlaying {
+                player.setVolume(volume, fadeDuration: 0.03)
+                if player.duration - player.currentTime < seconds + 0.2 { player.currentTime = player.duration * 0.3 }
+            } else {
+                player.volume = volume
+                player.currentTime = 0
+                player.play()
+            }
+            self.motorRequests[clip, default: 0] += 1
+            let request = self.motorRequests[clip]
+            self.queue.asyncAfter(deadline: .now() + seconds) {
+                guard self.motorRequests[clip] == request else { return }
+                self.bank.players[clip]?.first?.setVolume(0, fadeDuration: 0.12)
+                self.queue.asyncAfter(deadline: .now() + 0.15) {
+                    guard self.motorRequests[clip] == request else { return }
+                    self.bank.players[clip]?.first?.stop()
+                }
+            }
+        }
+    }
+}
+
+/// Recorded sounds have one player until two copies need to overlap.
+final class ClipPlayers {
+    private(set) var players: [Clips.Clip: [AVAudioPlayer]] = [:]
+
+    func prepare(for body: CameraSpec) {
+        prepare(body.shutterSound.clip)
+        if body.windsOn { prepare(.windClick, count: 2) }
+    }
+
+    @discardableResult func prepare(_ clip: Clips.Clip, count: Int = 1) -> [AVAudioPlayer] {
+        var available = players[clip] ?? []
+        guard available.count < count,
+              let url = Bundle.main.url(forResource: clip.rawValue, withExtension: "wav") else { return available }
+        while available.count < count {
+            guard let player = try? AVAudioPlayer(contentsOf: url) else { break }
+            player.prepareToPlay()
+            available.append(player)
+        }
+        players[clip] = available
+        return available
+    }
+
+    func playerToPlay(_ clip: Clips.Clip) -> AVAudioPlayer? {
+        let available = prepare(clip)
+        if let idle = available.first(where: { !$0.isPlaying }) { return idle }
+        if available.count == 1 { return prepare(clip, count: 2).last }
+        return available.first
     }
 }

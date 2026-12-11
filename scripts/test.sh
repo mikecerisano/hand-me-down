@@ -1,12 +1,22 @@
 #!/bin/sh
-# Runs the test suite on the Duo simulator and prints only what matters.
+# Build and run against the named Duo. Install first so the Photos grant applies on a fresh simulator.
+set -eu
 cd "$(dirname "$0")/.."
-xcodegen generate >/dev/null 2>&1
-# Saving to Photos is tested for real, so the simulator must allow it.
-xcrun simctl privacy Duo grant photos-add app.snapshotdrawer >/dev/null 2>&1
+xcodegen generate >/dev/null
 LOG="${TMPDIR:-/tmp}/snapshotdrawer-test.log"
-xcodebuild test -project SnapshotDrawer.xcodeproj -scheme SnapshotDrawer \
-  -destination 'platform=iOS Simulator,name=Duo' > "$LOG" 2>&1
-CODE=$?
-grep -E "error:|✘|recorded an issue|Test run with|Executed [0-9]+ test|\*\* TEST" "$LOG" | sed 's/^.*New App Idea\///' | head -40
-exit $CODE
+PRODUCTS=DerivedData/Build/Products/Debug-iphonesimulator
+xcrun simctl bootstatus Duo -b >/dev/null
+if ! xcodebuild build-for-testing -project SnapshotDrawer.xcodeproj -scheme SnapshotDrawer \
+    -derivedDataPath DerivedData -destination 'platform=iOS Simulator,name=Duo' > "$LOG" 2>&1; then
+    tail -60 "$LOG"
+    exit 1
+fi
+xcrun simctl install Duo "$PRODUCTS/SnapshotDrawer.app"
+xcrun simctl privacy Duo grant photos-add app.snapshotdrawer
+CODE=0
+TEST_RUNNER_BRING="${TEST_RUNNER_BRING:-$PWD/docs/examples}" \
+    xcodebuild test-without-building -project SnapshotDrawer.xcodeproj -scheme SnapshotDrawer \
+    -derivedDataPath DerivedData -destination 'platform=iOS Simulator,name=Duo' \
+    -parallel-testing-enabled NO >> "$LOG" 2>&1 || CODE=$?
+grep -E 'error:|✘|recorded an issue|Test run with|Executed [0-9]+ test|\*\* TEST' "$LOG" | tail -40
+exit "$CODE"

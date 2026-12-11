@@ -38,7 +38,8 @@ struct PhotoRecord: Codable, Identifiable, Equatable, Sendable {
     var peopleCount: Int? = nil
     var memoryComplete: Bool? = nil
 
-    var isVideo: Bool { duration != nil }
+    // The original survives an index rebuild even when its recorded length is lost.
+    var isVideo: Bool { duration != nil || originalFilename.lowercased().hasSuffix(".mov") }
 }
 
 extension PhotoRecord {

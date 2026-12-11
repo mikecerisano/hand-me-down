@@ -54,6 +54,7 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
         await camera.set(access: .denied)
         await model.appear()
         #expect(model.status == .permissionNeeded)
+        #expect(model.status.showsCameraError)
         #expect(await camera.events.contains("start") == false)
     }
 
@@ -77,6 +78,22 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
 
         #expect(await savedWhenStopped.value == 1)
         #expect(await library.all().count == 1)
+    }
+
+    @Test func leavingDuringScreenFlashKeepsThePictureBeforeStoppingHardware() async throws {
+        await model.appear()
+        await model.flipCamera()
+        model.flashOn = true
+        let countAtStop = Counter()
+        let library = library
+        await camera.set(onStop: { await countAtStop.set(await library.all().count) })
+        let press = Task { await model.shutter() }
+        for _ in 0..<100 where !model.screenFlash { try await Task.sleep(for: .milliseconds(2)) }
+        #expect(model.screenFlash)
+        await model.disappear()
+        await press.value
+        #expect(await countAtStop.value == 1)
+        #expect(!model.screenFlash)
     }
 
     @Test func noRAWStillSaves() async throws {
@@ -165,6 +182,18 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
         #expect(await library.all().isEmpty)
     }
 
+    @Test func aCancelledCountdownCannotTakeOverItsReplacement() async throws {
+        await model.appear()
+        let old = Task { await model.selfTimer(seconds: 500) }
+        while model.timerRemaining == nil { await Task.yield() }
+        await model.selfTimer(seconds: 1)
+        let replacement = Task { await model.selfTimer(seconds: 2) }
+        await replacement.value
+        #expect(await library.all().count == 1)
+        #expect(model.timerRemaining == nil)
+        await old.value
+    }
+
     // MARK: Lifecycle (found in the final review)
 
     private func sendFrame() async throws {
@@ -236,6 +265,7 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
         await camera.set(startError: FakeCaptureError())
         await model.appear()
         #expect(model.status == .failed("Camera error"))
+        #expect(model.status.showsCameraError)
         await model.shutter()
         #expect(await camera.events.contains("capture") == false)
         try await Task.sleep(for: .milliseconds(80))
@@ -266,7 +296,7 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
         #expect(await camera.isFront)
         await model.flipCamera()
         #expect(!model.isFront)
-        #expect(await camera.events.suffix(2) == ["front", "back"])
+        #expect(await camera.events.suffix(4) == ["front", "zoom 1.0", "back", "zoom 1.0"])
     }
 
     @Test func aQuickPressAndReleaseTakesAPhotoNotAVideo() async throws {

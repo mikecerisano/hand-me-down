@@ -45,6 +45,16 @@ struct LookRenderer: Sendable {
         return image
     }
 
+    func jpeg(of record: PhotoRecord, originalAt url: URL) throws -> Data {
+        let image = try finished(originalAt: url, look: LookRegistry.look(id: record.lookID),
+                                 request: record.renderRequest, edits: record.edits)
+        guard let data = Self.context.jpegRepresentation(of: CIImage(cgImage: image),
+                                                         colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!, options: [:]) else {
+            throw RenderError.renderFailed
+        }
+        return data
+    }
+
     func finished(originalAt url: URL, look: any Look, request: RenderRequest, edits: Edits? = nil) throws -> CGImage {
         let original = Self.apply(edits, to: try develop(originalAt: url, longEdge: edits == nil ? look.workingLongEdge : nil))
         var request = request

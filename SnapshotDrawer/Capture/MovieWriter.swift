@@ -61,7 +61,8 @@ actor MovieWriter: MovieRecording {
             try? await Task.sleep(for: .milliseconds(2))
             waited += 1
         }
-        guard video.isReadyForMoreMediaData, let pool = adaptor.pixelBufferPool else { return }
+        guard self.writer === writer, writer.status == .writing, video.isReadyForMoreMediaData,
+              let pool = adaptor.pixelBufferPool else { return }
         if let last, time <= last { return }
         var made: CVPixelBuffer?
         CVPixelBufferPoolCreatePixelBuffer(nil, pool, &made)
@@ -87,8 +88,15 @@ actor MovieWriter: MovieRecording {
     }
 
     func finish() async -> TimeInterval? {
-        defer { writer = nil; video = nil; sound = nil; adaptor = nil; url = nil }
         guard let writer, let url else { return nil }
+        let video = self.video, sound = self.sound
+        // Stop accepting frames before finishWriting suspends. An encoder waiting for space
+        // may resume during finalization, or after a new recording has already begun.
+        self.writer = nil
+        self.video = nil
+        self.sound = nil
+        self.adaptor = nil
+        self.url = nil
         guard let first, let last, writer.status == .writing else {
             writer.cancelWriting()
             try? FileManager.default.removeItem(at: url)

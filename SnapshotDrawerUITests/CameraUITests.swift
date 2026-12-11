@@ -1,7 +1,7 @@
 import XCTest
 
 /// Drives the real app in the simulator, with the stand-in camera.
-final class CameraUITests: XCTestCase {
+@MainActor final class CameraUITests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
     private func launch(hinge: String, library: String, camera: String = "pink-compact") -> XCUIApplication {
@@ -12,9 +12,9 @@ final class CameraUITests: XCTestCase {
     }
 
     /// Saves a screenshot for looking at by eye when TEST_RUNNER_SCREENSHOT_DIR is set; otherwise does nothing.
-    private func saveScreenshot(named name: String) {
+    private func saveScreenshot(named name: String, settleSeconds: UInt32 = 2) {
         guard let directory = ProcessInfo.processInfo.environment["SCREENSHOT_DIR"] else { return }
-        sleep(2) // let thumbnails finish rendering
+        sleep(settleSeconds) // let thumbnails finish rendering
         try? XCUIScreen.main.screenshot().pngRepresentation
             .write(to: URL(fileURLWithPath: directory).appending(path: "\(name).png"))
     }
@@ -46,6 +46,50 @@ final class CameraUITests: XCTestCase {
         for name in ["Framing lines", "Reset settings", "Date stamp", "Review last picture", "Screen readouts"] {
             XCTAssertTrue(app.buttons[name].firstMatch.exists, "\(name) button is present")
         }
+    }
+
+    func testVesperDateBackFollowsTheDateButton() {
+        let app = launch(hinge: "closed", library: UUID().uuidString, camera: "superzoom")
+        let display = app.descendants(matching: .any)["Film date display"].firstMatch
+        XCTAssertTrue(display.waitForExistence(timeout: 15))
+        let date = display.value as? String
+        XCTAssertNotNil(date)
+        XCTAssertNotEqual(date, "Off")
+        app.buttons["Date stamp"].tap()
+        XCTAssertEqual(display.value as? String, "Off")
+        app.buttons["Date stamp"].tap()
+        XCTAssertEqual(display.value as? String, date)
+    }
+
+    func testBloopCountsDownAndSavesOnePhoto() {
+        let app = launch(hinge: "closed", library: UUID().uuidString, camera: "toy")
+        let timer = app.buttons["Self-timer"]
+        XCTAssertTrue(timer.waitForExistence(timeout: 15))
+        timer.tap()
+        XCTAssertTrue(app.staticTexts["3"].waitForExistence(timeout: 12))
+        saveScreenshot(named: "bloop-countdown", settleSeconds: 0)
+        let shutter = app.buttons["Shutter"]
+        let saved = expectation(for: NSPredicate(format: "value == %@", "1 photo taken"), evaluatedWith: shutter)
+        wait(for: [saved], timeout: 10)
+    }
+
+    func testFunSnapAdvancesByHandOrOnTheShutterPress() {
+        let library = UUID().uuidString
+        let app = launch(hinge: "closed", library: library, camera: "disposable")
+        let shutter = app.buttons["Shutter"]
+        XCTAssertTrue(shutter.waitForExistence(timeout: 15))
+        shutter.tap()
+        XCTAssertTrue(app.staticTexts["26 exposures remaining"].waitForExistence(timeout: 8))
+        shutter.tap()
+        XCTAssertTrue(app.staticTexts["25 exposures remaining"].waitForExistence(timeout: 8))
+        let wheel = app.buttons["Film wheel"]
+        wheel.swipeLeft()
+        shutter.tap()
+        XCTAssertTrue(app.staticTexts["24 exposures remaining"].waitForExistence(timeout: 8))
+        saveScreenshot(named: "funsnap-after-winding")
+        app.terminate()
+        let drawer = launch(hinge: "open", library: library)
+        XCTAssertTrue(drawer.staticTexts["3 pictures"].waitForExistence(timeout: 10))
     }
 
     func testShotsAppearInTheScrapbookAndCanBeDeleted() {
@@ -119,9 +163,9 @@ final class CameraUITests: XCTestCase {
             XCTAssertTrue(app.buttons["Self-timer"].firstMatch.exists, "\(camera) has a self-timer")
             XCTAssertTrue(app.buttons["Front camera"].firstMatch.exists, "\(camera) has a selfie button")
             XCTAssertTrue(app.buttons["Turn camera around"].firstMatch.exists, "\(camera) turns round when its lens is tapped")
-            sleep(1)
             shutter.tap()
-            sleep(3) // capture, save and review
+            let saved = expectation(for: NSPredicate(format: "value == %@", "1 photo taken"), evaluatedWith: shutter)
+            XCTAssertEqual(XCTWaiter().wait(for: [saved], timeout: 15), .completed, "\(camera) saved its exposure")
             app.terminate()
         }
         let app = launch(hinge: "open", library: library)
@@ -141,7 +185,8 @@ final class CameraUITests: XCTestCase {
         app.launch()
         let photos = app.buttons.matching(identifier: "photo")
         XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: 30))
-        sleep(25)
+        let count = try FileManager.default.contentsOfDirectory(atPath: folder).filter { $0.hasSuffix(".jpg") }.count
+        XCTAssertTrue(app.staticTexts["\(count) pictures"].waitForExistence(timeout: 180))
         app.terminate()
         app = launch(hinge: "open", library: library)
         XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: 15))
@@ -168,6 +213,79 @@ final class CameraUITests: XCTestCase {
         saveScreenshot(named: "scrolled")
         XCTAssertTrue(!first.exists || first.frame.minY < before - 40, "the drawer scrolled")
         XCTAssertTrue(app.staticTexts["Tap or sweep to pick"].exists, "nothing was picked by scrolling")
+
+        app.buttons["Stop selecting"].tap()
+        let extraSwipes = min(8, count / 20)
+        for _ in 0..<extraSwipes { app.swipeUp() }
+        for _ in 0..<(extraSwipes + 3) { app.swipeDown() }
+        photos.element(boundBy: 1).press(forDuration: 1)
+        XCTAssertTrue(app.buttons["UNSTAR"].waitForExistence(timeout: 5), "the starred print returned")
+        let share = app.buttons["Share print"]
+        XCTAssertTrue(share.wait(for: \.isEnabled, toEqual: true, timeout: 10), "the returned print has its image")
+    }
+
+    func testOnlyMultiplePhotosOfferTheBoothAndTheStripCanBeShared() throws {
+        guard let folder = ProcessInfo.processInfo.environment["BRING"] else { throw XCTSkip("no test photos") }
+        let library = "strip-\(UUID())"
+        let app = XCUIApplication()
+        app.launchArguments = ["-hinge", "open", "-library", library, "-bringIn", folder]
+        app.launch()
+        let count = try FileManager.default.contentsOfDirectory(atPath: folder).filter { $0.hasSuffix(".jpg") }.count
+        XCTAssertTrue(app.staticTexts["\(count) pictures"].waitForExistence(timeout: 180))
+        app.terminate()
+        app.launchArguments = ["-hinge", "open", "-library", library, "-selectFirst", "YES"]
+        app.launch()
+
+        let share = app.buttons["Share selection"]
+        XCTAssertTrue(share.waitForExistence(timeout: 15))
+        share.tap()
+        let systemShare = app.otherElements["ActivityListView"].firstMatch
+        XCTAssertTrue(systemShare.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertFalse(app.buttons["Make photo strip"].exists)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.04)).tap()
+        XCTAssertTrue(systemShare.waitForNonExistence(timeout: 5))
+        let photos = app.buttons.matching(identifier: "photo")
+        photos.element(boundBy: 1).tap()
+        XCTAssertTrue(app.staticTexts["2 picked"].waitForExistence(timeout: 5))
+        share.tap()
+        XCTAssertTrue(app.buttons["Share photos separately"].waitForExistence(timeout: 5))
+        app.buttons["Make photo strip"].tap()
+        let output = app.buttons["Share photo strip"]
+        XCTAssertTrue(output.waitForExistence(timeout: 30))
+        saveScreenshot(named: "photo-strip")
+        let strip = app.buttons["Photo strip, 2 pictures"]
+        strip.tap()
+        XCTAssertEqual(strip.value as? String, "Enlarged")
+        output.tap()
+        XCTAssertTrue(systemShare.waitForExistence(timeout: 15), app.debugDescription)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.04)).tap()
+        XCTAssertTrue(systemShare.waitForNonExistence(timeout: 5))
+        app.buttons["DONE"].tap()
+        XCTAssertTrue(app.staticTexts["2 picked"].waitForExistence(timeout: 5))
+        share.tap()
+        app.buttons["Share photos separately"].tap()
+        XCTAssertTrue(systemShare.waitForExistence(timeout: 20), app.debugDescription)
+    }
+
+    func testFiveSelectedPhotosMakeTwoPrintableStrips() throws {
+        guard let folder = ProcessInfo.processInfo.environment["BRING"] else { throw XCTSkip("no test photos") }
+        let app = XCUIApplication()
+        let library = "strip-\(UUID())"
+        app.launchArguments = ["-hinge", "open", "-library", library, "-bringIn", folder, "-selectFirst", "YES"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["1 picked"].waitForExistence(timeout: 60))
+        app.terminate()
+        app.launchArguments = ["-hinge", "open", "-library", library, "-selectFirst", "5"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["5 picked"].waitForExistence(timeout: 15))
+        app.buttons["Share selection"].tap()
+        app.buttons["Make photo strip"].tap()
+        XCTAssertTrue(app.buttons["Photo strip, 3 pictures"].waitForExistence(timeout: 30))
+        app.buttons["Next strip"].tap()
+        XCTAssertTrue(app.staticTexts["Strip 2 of 2"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Photo strip, 2 pictures"].waitForExistence(timeout: 30))
+        app.buttons["Share photo strip"].tap()
+        XCTAssertTrue(app.otherElements["ActivityListView"].firstMatch.waitForExistence(timeout: 20))
     }
 
     /// A camera held and dragged below the shelf's label is left at home; dragged back above it, it is carried again.
@@ -198,10 +316,92 @@ final class CameraUITests: XCTestCase {
         XCTAssertTrue(app.buttons["SAVE FOR THIS CAMERA"].waitForExistence(timeout: 5))
     }
 
+    func testPrintBadgeFollowsTheAppliedLookAfterReopening() {
+        let library = UUID().uuidString
+        let app = XCUIApplication()
+        app.launchArguments = ["-hinge", "closed", "-library", library, "-camera", "pink-compact"]
+        if let picture = ProcessInfo.processInfo.environment["DEMO_PICTURE"] {
+            app.launchArguments += ["-demoPicture", picture]
+        }
+        app.launch()
+        let shutter = app.buttons["Shutter"]
+        XCTAssertTrue(shutter.waitForExistence(timeout: 15))
+        for counter in ["101-0002", "101-0003"] {
+            shutter.tap()
+            XCTAssertTrue(app.staticTexts[counter].waitForExistence(timeout: 15))
+        }
+
+        app.terminate()
+        app.launchArguments = ["-hinge", "open", "-library", library, "-camera", "pink-compact"]
+        app.launch()
+        let firstPrint = app.buttons.matching(identifier: "photo").firstMatch
+        XCTAssertTrue(firstPrint.waitForExistence(timeout: 15))
+        firstPrint.tap()
+        let pixie = app.images["Camera look: Pixie P80"]
+        let pocketron = app.images["Camera look: Pocketron"]
+        XCTAssertTrue(pixie.waitForExistence(timeout: 15))
+        app.buttons["Edit this picture"].tap()
+        let look = app.buttons["Look: Pocketron"]
+        XCTAssertTrue(look.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        look.tap()
+        XCTAssertTrue(pocketron.waitForExistence(timeout: 10))
+        XCTAssertFalse(pixie.exists)
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(firstPrint.waitForExistence(timeout: 15))
+        firstPrint.tap()
+        XCTAssertTrue(pocketron.waitForExistence(timeout: 15))
+        saveScreenshot(named: "applied-camera-badge")
+    }
+
+    func testFoundCameraMakesATestPrintWithoutAddingAPhoto() {
+        let library = UUID().uuidString
+        let app = XCUIApplication()
+        app.launchArguments = ["-hinge", "closed", "-library", library, "-camera", "pink-compact"]
+        if let picture = ProcessInfo.processInfo.environment["DEMO_PICTURE"] {
+            app.launchArguments += ["-demoPicture", picture]
+        }
+        app.launch()
+        let shutter = app.buttons["Shutter"]
+        XCTAssertTrue(shutter.waitForExistence(timeout: 15))
+        for counter in ["101-0002", "101-0003", "101-0004"] {
+            shutter.tap()
+            XCTAssertTrue(app.staticTexts[counter].waitForExistence(timeout: 15))
+        }
+        app.terminate()
+
+        // Show the first find against a real three-picture drawer, regardless of previous test runs.
+        app.launchArguments = ["-hinge", "open", "-library", library, "-turnedUp", "flip-phone"]
+        app.launch()
+        let tryShutter = app.buttons["TRY SHUTTER"]
+        XCTAssertTrue(tryShutter.waitForExistence(timeout: 15))
+        tryShutter.tap()
+        let testPrint = app.descendants(matching: .any)["Your latest photo as a Pocketron test print"].firstMatch
+        XCTAssertTrue(testPrint.waitForExistence(timeout: 5))
+        saveScreenshot(named: "HandMeDown-Pocketron-test-print")
+        app.buttons["SEE CAMERA"].tap()
+        XCTAssertTrue(testPrint.waitForNonExistence(timeout: 5))
+        app.buttons["GOT IT"].tap()
+        XCTAssertTrue(tryShutter.waitForNonExistence(timeout: 5))
+
+        app.terminate()
+        app.launchArguments = ["-hinge", "open", "-library", library]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["3 pictures"].waitForExistence(timeout: 15))
+    }
+
     /// Every camera opened from the bag, one after another, shows the sample picture as it takes it.
     func testEachCameraOpenedFromTheBagShowsItsSamplePicture() throws {
+        let library = UUID().uuidString
+        let cameraApp = launch(hinge: "closed", library: library)
+        let shutter = cameraApp.buttons["Shutter"]
+        XCTAssertTrue(shutter.waitForExistence(timeout: 15))
+        shutter.tap()
+        XCTAssertTrue(cameraApp.staticTexts["101-0002"].waitForExistence(timeout: 15))
+        cameraApp.terminate()
         let app = XCUIApplication()
-        app.launchArguments = ["-hinge", "open", "-bagFirst", "YES"]
+        app.launchArguments = ["-hinge", "open", "-library", library, "-bagFirst", "YES"]
         app.launch()
         let cameras = ["pink-compact", "disposable", "instant"].map { app.descendants(matching: .any)["bag-\($0)"] }
         XCTAssertTrue(cameras[0].waitForExistence(timeout: 15))
@@ -209,7 +409,7 @@ final class CameraUITests: XCTestCase {
         for round in 0..<4 {
             for camera in cameras {
                 camera.tap()
-                guard picture.waitForExistence(timeout: 5) else { throw XCTSkip("no picture in this simulator's drawer to try settings on") }
+                XCTAssertTrue(picture.waitForExistence(timeout: 5), "the captured print is available for tuning")
                 let shown = NSPredicate(format: "value == %@", "Shown")
                 let arrived = XCTWaiter().wait(for: [expectation(for: shown, evaluatedWith: picture)], timeout: 6) == .completed
                 if !arrived { saveScreenshot(named: "missing-\(round)-\(camera.identifier)") }

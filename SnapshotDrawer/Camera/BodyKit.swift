@@ -301,7 +301,7 @@ struct LiveScreen: View {
                     }
                 } else {
                     LCDView(image: isLive ? model.lcdImage : nil).opacity(shown ? 1 : 0)
-                    if isLive { overlay.opacity(shown || model.status == .permissionNeeded ? 1 : 0) }
+                    if isLive { overlay.opacity(shown || model.status.showsCameraError ? 1 : 0) }
                 }
                 LCDGlass(cornerRadius: unit * style.corner)
                 // The screen sits a little below its bezel, which shades its upper and left edges: without
@@ -315,6 +315,7 @@ struct LiveScreen: View {
                     Spacer(minLength: 0)
                 }
             }
+            .frame(width: lcd.size.width, height: lcd.size.height)
             .clipShape(RoundedRectangle(cornerRadius: unit * style.corner))
             .onChange(of: "\(lcd.size) \(isActive)", initial: true) { _, _ in
                 // Render the live view at the screen's real pixel size, but no finer than an old LCD needs.
@@ -335,10 +336,15 @@ struct LiveScreen: View {
         case .permissionNeeded:
             message {
                 Text("Camera access is off").font(font(4.2))
+                #if LOCKSCREEN
+                Text("Unlock your phone and allow Camera for HandMeDown in Settings.")
+                    .font(font(3.6)).multilineTextAlignment(.center)
+                #else
                 Button("Open Settings") {
                     OrientationLock.openSettings()
                 }
                 .font(font(3.6)).buttonStyle(.borderedProminent).tint(.orange)
+                #endif
             }
         case .failed(let text):
             message {
@@ -422,7 +428,7 @@ struct LiveScreen: View {
         VStack {
             HStack(spacing: unit * 2.5) {
                 symbol(.battery).accessibilityHidden(true)
-                Text(model.supportsRAW ? "RAW" : style.badge).lineLimit(1).minimumScaleFactor(0.5)
+                Text(model.supportsRAW && model.status != .recording ? "RAW" : style.badge).lineLimit(1).minimumScaleFactor(0.5)
                 if model.zoom > 1 { Text(String(format: "x%.1f", model.zoom)).lineLimit(1).fixedSize() }
                 Spacer(minLength: 0)
                 // Makes room for the clock while a video records, so nothing on a small screen wraps.
@@ -450,14 +456,15 @@ struct LiveScreen: View {
             }
             // One fixed line: the clock arriving must not make the row taller and push it down.
             .frame(height: unit * 4.4)
-            Spacer()
-            if let remaining = model.timerRemaining {
-                Text("\(remaining)").font(font(22))
-                Spacer()
-            }
+            Spacer(minLength: 0)
             HStack {
                 Text(style.counterPrefix + String(format: "%04d", model.frameCount + (model.status == .reviewing ? 0 : 1)))
                 Spacer()
+            }
+        }
+        .overlay {
+            if let remaining = model.timerRemaining {
+                Text("\(remaining)").font(font(17)).monospacedDigit()
             }
         }
         .font(font(3.6))
@@ -517,7 +524,7 @@ extension View {
         task(id: "\(isLive) \(model.camera.id)") {
             shown.wrappedValue = false
             guard isLive else { return }
-            while model.lcdImage == nil, model.status != .permissionNeeded {
+            while model.lcdImage == nil, !model.status.showsCameraError {
                 try? await Task.sleep(for: .milliseconds(30))
                 if Task.isCancelled { return }
             }

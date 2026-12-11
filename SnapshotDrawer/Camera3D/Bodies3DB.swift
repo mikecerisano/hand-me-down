@@ -81,29 +81,47 @@ struct Toy3DBody: View {
                 ScreenAt(model: model, frame: lcd, u: u, style: Self.style)
                 // The face is alive: it grins wider for a moment every time you take a picture.
                 Circle().fill(.white.opacity(0.9)).frame(width: 2 * u, height: 2 * u).position(x: (second.x - 1.6) * u, y: (second.y - 3.4) * u)
-                ToySmile(left: (hole.midX + 1) * u, right: (second.x - 1) * u, y: (ring.maxY + 3.5) * u, u: u, shots: model.frameCount)
+                ToySmile(left: (hole.midX + 1) * u, right: (second.x - 1) * u, y: (ring.maxY + 3.5) * u,
+                         u: u, shots: model.exposures(on: "toy"),
+                         countingDown: model.camera.id == "toy" && (model.timerRemaining.map { $0 <= 3 } ?? false))
             }
         }
     }
 }
 
-/// The toy camera's smile, which stretches into a grin when a picture is taken.
+/// The toy holds its breath for the last three beats of the timer and grins when the photo lands.
 private struct ToySmile: View {
     var left: CGFloat, right: CGFloat, y: CGFloat, u: CGFloat
     var shots: Int
-    @State private var grin: CGFloat = 0
+    var countingDown: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Path { path in
-            path.move(to: CGPoint(x: left - grin * u, y: y))
-            path.addQuadCurve(to: CGPoint(x: right + grin * u, y: y), control: CGPoint(x: (left + right) / 2, y: y + (9 + grin * 5) * u))
+        let width = right - left, height = u * 5
+        Group {
+            if countingDown {
+                Ellipse()
+                    .strokeBorder(.white, lineWidth: u * 1.4)
+                    .frame(width: u * 3.8, height: u * 4.8)
+            } else {
+                Path { path in
+                    path.move(to: .zero)
+                    path.addQuadCurve(to: CGPoint(x: width, y: 0),
+                                      control: CGPoint(x: width / 2, y: height * 2))
+                }
+                .stroke(.white, style: StrokeStyle(lineWidth: u * 1.6, lineCap: .round))
+                .frame(width: width, height: height)
+            }
         }
-        .stroke(Color.white, style: StrokeStyle(lineWidth: 1.6 * u, lineCap: .round))
-        .animation(.spring(duration: 0.35, bounce: 0.6), value: grin)
-        .onChange(of: shots) { _, _ in
-            grin = 1.6
-            Task { try? await Task.sleep(for: .milliseconds(650)); grin = 0 }
+        .keyframeAnimator(initialValue: CGFloat.zero, trigger: shots) { [reduceMotion] mouth, grin in
+            mouth.scaleEffect(x: reduceMotion ? 1 : 1 + grin * 0.22,
+                              y: reduceMotion ? 1 : 1 + grin * 0.42, anchor: .top)
+        } keyframes: { _ in
+            CubicKeyframe(1, duration: 0.16)
+            LinearKeyframe(1, duration: 0.35)
+            CubicKeyframe(0, duration: 0.22)
         }
+        .position(x: (left + right) / 2, y: y + height / 2)
         .accessibilityHidden(true)
     }
 }
@@ -186,7 +204,7 @@ struct Rangefinder3DBody: View {
                     }
                 }
                 .stroke(Color.white.opacity(0.9), lineWidth: 0.45 * u)
-                Mark.text("\(model.frameCount % 37)", at: pt(counter.midX, counter.midY), size: 4, u: u, weight: .heavy, color: Color(white: 0.92))
+                Mark.text("\(model.exposures(on: "bw-rangefinder") % 37)", at: pt(counter.midX, counter.midY), size: 4, u: u, weight: .heavy, color: Color(white: 0.92))
             }
         }
     }
@@ -286,13 +304,12 @@ struct PointAndShoot3DBody: View {
     var body: some View {
         BodyStage { ctx in
             let u = ctx.unit, W = ctx.size.width / u
-            let hole = ctx.hole.applying(CGAffineTransform(scaleX: 1 / u, y: 1 / u))
             let frame = box(57, 3.2, 33, 25.2), view = box(58.5, 4.6, 30, 22.5)
             let shutter = pt(W - 13, 12.5), flash = pt(W - 33, 12.5)
             // The back door, with a slot of clear plastic over the film and a small clock for the date.
             let door = box(6, 34, 88, 60), film = box(15, 46, 9, 30)
-            let clock = box(48, 60, 26, 11)
-            let date = pt(54, 80), timer = pt(63.5, 80), flip = pt(73, 80)
+            let clock = box(42, 58, 36, 12)
+            let date = pt(48, 79), timer = pt(60, 79), flip = pt(72, 79)
             let grip = box(W - 27, 30, 21, 58)
             let counter = box(W - 46, 30, 12, 8)
 
@@ -309,7 +326,7 @@ struct PointAndShoot3DBody: View {
                     .rect("", film.insetBy(dx: -1.2, dy: -1.2), corner: 2, depth: 0.5, chamfer: 0.25, dark, well: nil, lift: 0.5),
                     .rect("", film, corner: 1.2, depth: 0.25, chamfer: 0.1, Studio.gloss(rgb(0.16, 0.11, 0.03)), well: nil, lift: 1.0),
                     .rect("", clock.insetBy(dx: -1.5, dy: -1.5), corner: 1.6, depth: 0.5, chamfer: 0.25, dark, well: nil, lift: 0.5),
-                    .rect("", clock, corner: 0.8, depth: 0.25, chamfer: 0.1, Studio.gloss(rgb(0.36, 0.40, 0.33), roughness: 0.2), well: nil, lift: 1.0),
+                    .rect("", clock, corner: 0.8, depth: 0.25, chamfer: 0.1, Studio.gloss(rgb(0.54, 0.58, 0.45), roughness: 0.2), well: nil, lift: 1.0),
                     // The finder: a bright bezel round the camera hole and the window beside it.
                     .pill("", hole.insetBy(dx: -2, dy: -2), depth: 0.9, chamfer: 0.45, dark, well: nil),
                     .pill("", hole.insetBy(dx: -0.7, dy: -0.7), depth: 0.35, chamfer: 0.15, satin, well: nil, lift: 0.9),
@@ -336,25 +353,25 @@ struct PointAndShoot3DBody: View {
                 Control("Self-timer", part: "timer", at: timer, radius: 4.2) { Task { await model.selfTimer(seconds: 10) } },
                 Control("Front camera", part: "flip", at: flip, radius: 4.2) { Task { await model.flipCamera() } },
             ]) {
-                Mark.text("Vesper 35", at: pt(30, 16), size: 4.2, u: u, weight: .heavy, color: Self.ink)
-                Mark.text("35mm  ·  f/2.8", at: pt(30, 22), size: 2.0, u: u, color: Self.ink.opacity(0.75))
+                Mark.text("Vesper 35", at: pt(32, 16), size: 5.1, u: u, weight: .heavy, color: Self.ink)
+                Mark.text("35mm  ·  f/2.8", at: pt(32, 22), size: 2.7, u: u, color: Self.ink.opacity(0.75))
                 // The roll inside, read through the window.
                 Text("SUNNY 200").font(.system(size: u * 2.3, weight: .heavy)).foregroundStyle(Color(red: 0.98, green: 0.76, blue: 0.16))
                     .fixedSize().rotationEffect(.degrees(-90)).position(x: film.midX * u, y: film.midY * u)
-                Mark.text("DATE", at: pt(date.x, date.y + 5.2), size: 1.7, u: u, weight: .heavy, color: Self.ink)
-                Mark.symbol("timer", at: pt(timer.x, timer.y + 5.4), size: 1.8, u: u, color: Self.ink)
-                Mark.symbol("arrow.triangle.2.circlepath.camera.fill", at: pt(flip.x, flip.y + 5.4), size: 1.8, u: u, color: Self.ink)
-                Mark.symbol("bolt.fill", at: pt(flash.x, flash.y + 7.2), size: 2.0, u: u, color: Self.ink)
-                Mark.text("EXP.", at: pt(counter.midX, counter.maxY + 2.6), size: 1.6, u: u, color: Self.ink.opacity(0.8))
+                Mark.text("DATE", at: pt(date.x, date.y + 6.0), size: 3.0, u: u, weight: .heavy, color: Self.ink)
+                Mark.symbol("timer", at: pt(timer.x, timer.y + 6.0), size: 3.3, u: u, color: Self.ink)
+                Mark.symbol("arrow.triangle.2.circlepath.camera.fill", at: pt(flip.x, flip.y + 6.0), size: 3.3, u: u, color: Self.ink)
+                Mark.symbol("bolt.fill", at: pt(flash.x, flash.y + 7.2), size: 3.3, u: u, color: Self.ink)
+                Mark.text("EXP.", at: pt(counter.midX, counter.maxY + 3.2), size: 2.4, u: u, color: Self.ink.opacity(0.8))
             } live: {
                 ScreenAt(model: model, frame: view, u: u, style: Self.finder, bare: true)
                 // Thirty-six on a roll; the counter climbs.
-                Mark.text("\(model.frameCount % 37)", at: pt(counter.midX, counter.midY), size: 3.6, u: u, weight: .heavy, color: Color(white: 0.92))
+                Mark.text("\(model.exposures(on: "superzoom") % 37)", at: pt(counter.midX, counter.midY), size: 3.6, u: u, weight: .heavy, color: Color(white: 0.92))
                     .contentTransition(.numericText())
                     .animation(.snappy(duration: 0.35), value: model.frameCount)
                 // The date clock: what will be burnt into the corner, or dashes when it is off.
-                Text(model.dateStampOn ? Date.now.formatted(.dateTime.year(.twoDigits).month(.twoDigits).day(.twoDigits)) : "-- -- --")
-                    .font(.custom("Menlo-Bold", fixedSize: u * 3.0)).foregroundStyle(Color(white: 0.08).opacity(0.85))
+                QuartzDateBack(enabled: model.dateStampOn)
+                    .frame(width: (clock.width - 5) * u, height: (clock.height - 5.2) * u)
                     .position(x: clock.midX * u, y: clock.midY * u)
                 ChargeLamp(on: model.flashOn, charging: model.flashIsCharging, size: u * 1.8)
                     .position(x: (flash.x - 8) * u, y: flash.y * u)

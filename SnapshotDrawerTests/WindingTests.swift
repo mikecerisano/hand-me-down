@@ -2,14 +2,14 @@ import Foundation
 import Testing
 @testable import SnapshotDrawer
 
-/// The disposable camera has to be wound on between pictures, as the real ones did.
+/// The disposable can advance by hand or finish winding on the next shutter press.
 @MainActor @Suite struct WindingTests {
     let camera = FakeCamera()
     let library = PhotoLibrary(directory: tempDirectory())
     let model: CameraModel
 
     init() {
-        model = CameraModel(camera: camera, library: library, reviewDuration: .milliseconds(10), flashCharge: .milliseconds(80),
+        model = CameraModel(camera: camera, library: library, reviewDuration: .milliseconds(10), flashCharge: .milliseconds(400),
                             defaults: UserDefaults(suiteName: "winding-\(UUID().uuidString)")!)
     }
 
@@ -21,18 +21,30 @@ import Testing
         #expect(await library.all().count == 1)
     }
 
-    @Test func afterAShotItWillNotShootAgainUntilWound() async {
+    @Test func theNextShutterPressAdvancesAnUntouchedWheelAndTakesThePicture() async {
         await model.appear()
         model.select("disposable")
         await model.shutter()
         #expect(model.needsWinding)
-        try? await Task.sleep(for: .milliseconds(30))
-        await model.shutter()
-        #expect(await library.all().count == 1, "the shutter is locked")
-        #expect(model.status == .ready)
+        model.shutterDown()
+        await model.shutterUp()
+        #expect(await library.all().count == 2)
+        #expect(model.automaticWinding == 1)
+        #expect(model.needsWinding)
     }
 
-    @Test func windingPartWayIsNotEnoughAndWindingAllTheWayUnlocksIt() async {
+    @Test func shutterFinishesAPartialWind() async {
+        await model.appear()
+        model.select("disposable")
+        await model.shutter()
+        #expect(model.wind(by: 0.75))
+        await model.appear()
+        await model.shutter()
+        #expect(model.automaticWinding == 0.25)
+        #expect(await library.all().count == 2)
+    }
+
+    @Test func aFullManualWindNeedsNoAutomaticAdvance() async {
         await model.appear()
         model.select("disposable")
         await model.shutter()
@@ -44,7 +56,31 @@ import Testing
         // Once it stops, the wheel will not turn further.
         #expect(!model.wind(by: 0.3))
         await model.shutter()
+        #expect(model.automaticWinding == 0)
         #expect(await library.all().count == 2)
+    }
+
+    @Test func holdingAnUnwoundCameraDuringReviewRecordsOneMovie() async throws {
+        let recorder = FakeRecorder()
+        let film = CameraModel(camera: camera, library: library, reviewDuration: .seconds(3),
+                               holdDelay: .milliseconds(30), recorder: recorder,
+                               defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        await film.appear()
+        film.select("disposable")
+        let first = Task { await film.shutter() }
+        for _ in 0..<200 where film.status != .reviewing { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(film.needsWinding && film.status == .reviewing)
+        film.shutterDown()
+        for _ in 0..<200 where film.status != .recording { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(film.status == .recording)
+        await camera.send(frame: try LookRenderer().develop(originalAt: fixture("scene.heic")))
+        for _ in 0..<200 where await recorder.frames == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        await film.shutterUp()
+        first.cancel()
+        await first.value
+        let records = await library.all()
+        #expect(records.map(\.isVideo) == [true, false])
+        #expect(film.exposures(on: "disposable") == 1)
     }
 
     @Test func otherCamerasNeverNeedWinding() async {
@@ -76,22 +112,20 @@ import Testing
         #expect(model.lcdImage == nil, "no picture wearing the old camera's look is left on the new camera's screen")
     }
 
-    @Test func everyRecordedSoundClipIsInTheApp() {
-        #expect(Clips.shared.allLoaded)
-    }
-
     /// Old flashes took a moment to charge. The lamp shows it, but the camera never refuses a picture for it.
     @Test func theSilverBricksFlashShowsItsChargeButNeverHoldsUpAPicture() async throws {
         await model.appear()
         model.select("silver-brick")
         model.flashOn = true
         #expect(model.flashIsCharging)
-        await model.shutter()
-        #expect(await library.all().count == 1, "the picture is taken even while the flash charges")
-        #expect(model.lockedPresses == 0)
-        // It charges again after firing.
+        let shot = Task { await model.shutter() }
+        // The review render can outlast the charge on a busy simulator. Inspect the lamp
+        // when the film is saved, while the render is still in flight.
+        for _ in 0..<400 where model.frameCount == 0 { try await Task.sleep(for: .milliseconds(5)) }
         #expect(model.flashIsCharging)
-        try await Task.sleep(for: .milliseconds(140))
+        await shot.value
+        #expect(await library.all().count == 1, "the picture is taken even while the flash charges")
+        for _ in 0..<200 where model.flashIsCharging { try await Task.sleep(for: .milliseconds(5)) }
         #expect(!model.flashIsCharging)
     }
 
@@ -179,5 +213,30 @@ import Testing
         await facing.value
         #expect(!model.screenFlash)
         #expect(await library.all().count == 2)
+    }
+}
+
+@Suite struct RecordedSoundTests {
+    @Test func everyRecordedSoundClipIsInTheApp() {
+        let bank = ClipPlayers()
+        for clip in Clips.Clip.allCases {
+            #expect(bank.prepare(clip).first?.duration ?? 0 > 0)
+        }
+    }
+
+    @Test func preparingTheFunSnapLoadsOnlyItsShutterAndWheel() throws {
+        let bank = ClipPlayers()
+        #expect(bank.players.isEmpty)
+        bank.prepare(for: CameraCatalog.camera(id: "disposable"))
+        let shutter = try #require(bank.players[.plasticShutter]?.first)
+        let wheel = try #require(bank.players[.windClick])
+        #expect(wheel.count == 2)
+        #expect(wheel.first !== wheel.last)
+        #expect(bank.playerToPlay(.plasticShutter) === shutter)
+        #expect(bank.players[.plasticShutter]?.count == 1)
+        #expect(bank.players.count == 2)
+        bank.prepare(for: CameraCatalog.camera(id: "pink-compact"))
+        #expect(bank.players[.digitalShutter]?.count == 1)
+        #expect(bank.players.count == 3)
     }
 }

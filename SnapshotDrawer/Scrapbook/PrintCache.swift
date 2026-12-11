@@ -2,14 +2,13 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
+import SwiftUI
 
 /// The drawer's small prints, kept between openings: in memory while the app runs, and on disk between
 /// runs. Without it every opening of the drawer developed every picture again, and they popped in one by one.
 @MainActor enum PrintCache {
-    private static var held: [String: CGImage] = [:]
-    private static var order: [String] = []
-    /// Each is about a megabyte and a half once drawn.
-    private static let most = 110
+    private static var memory = ThumbnailMemory(byteLimit: 32 * 1024 * 1024)
+    private static let warmCount = 12
 
     private static let folder: URL = {
         let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appending(path: "Prints")
@@ -29,30 +28,34 @@ import UniformTypeIdentifiers
 
     private nonisolated static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
 
-    static func image(for record: PhotoRecord) -> CGImage? { held[key(record)] }
-
     /// From memory, or failing that from disk.
     static func find(_ record: PhotoRecord) async -> CGImage? {
         let key = key(record)
-        if let image = held[key] { return image }
+        guard !Task.isCancelled else { return nil }
+        if let image = memory.image(for: key) { return image }
         let file = folder.appending(path: key + ".jpg")
         let read = await Task.detached(priority: .userInitiated) { () -> Kept? in
-            guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+            guard FileManager.default.fileExists(atPath: file.path),
+                  let source = CGImageSourceCreateWithURL(file as CFURL, nil),
                   let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else { return nil }
             return Kept(image: image)
         }.value
-        if let read { hold(read.image, key) }
+        guard !Task.isCancelled else { return nil }
+        if let read { memory.keep(read.image, for: key) }
         return read?.image
     }
 
     static func keep(_ image: CGImage, for record: PhotoRecord) {
         let key = key(record)
-        hold(image, key)
+        memory.keep(image, for: key)
         let file = folder.appending(path: key + ".jpg"), kept = Kept(image: image)
         Task.detached(priority: .utility) {
-            guard let destination = CGImageDestinationCreateWithURL(file as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else { return }
+            let jpeg = NSMutableData()
+            guard let destination = CGImageDestinationCreateWithData(jpeg, UTType.jpeg.identifier as CFString, 1, nil) else { return }
             CGImageDestinationAddImage(destination, kept.image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
-            CGImageDestinationFinalize(destination)
+            if CGImageDestinationFinalize(destination) {
+                try? (jpeg as Data).write(to: file, options: .atomic)
+            }
         }
     }
 
@@ -65,14 +68,64 @@ import UniformTypeIdentifiers
                 try? FileManager.default.removeItem(at: folder.appending(path: name))
             }
         }
-        for record in records.prefix(most) { _ = await find(record) }
-    }
-
-    private static func hold(_ image: CGImage, _ key: String) {
-        if held[key] == nil { order.append(key) }
-        held[key] = image
-        while order.count > most { held[order.removeFirst()] = nil }
+        for record in records.prefix(warmCount).reversed() {
+            guard !Task.isCancelled else { return }
+            _ = await find(record)
+        }
     }
 
     private struct Kept: @unchecked Sendable { let image: CGImage }
+}
+
+/// Keeps recently viewed prints within a decoded pixel budget.
+struct ThumbnailMemory {
+    let byteLimit: Int
+    private var images: [String: CGImage] = [:]
+    private var order: [String] = []
+    private var bytes = 0
+
+    init(byteLimit: Int) { self.byteLimit = byteLimit }
+
+    mutating func image(for key: String) -> CGImage? {
+        guard let image = images[key] else { return nil }
+        order.removeAll { $0 == key }
+        order.append(key)
+        return image
+    }
+
+    mutating func keep(_ image: CGImage, for key: String) {
+        if let previous = images.removeValue(forKey: key) {
+            bytes -= previous.bytesPerRow * previous.height
+            order.removeAll { $0 == key }
+        }
+        let cost = image.bytesPerRow * image.height
+        guard cost <= byteLimit else { return }
+        while bytes + cost > byteLimit {
+            let oldestKey = order.removeFirst()
+            if let oldest = images.removeValue(forKey: oldestKey) {
+                bytes -= oldest.bytesPerRow * oldest.height
+            }
+        }
+        images[key] = image
+        order.append(key)
+        bytes += cost
+    }
+}
+
+/// A print keeps its thumbnail while on screen. The shared cache handles return visits.
+struct PrintThumbnail<Content: View>: View {
+    let record: PhotoRecord
+    let model: ScrapbookModel
+    @ViewBuilder let content: (CGImage?) -> Content
+    @State private var image: CGImage?
+
+    var body: some View {
+        content(image)
+            .task(id: PrintCache.key(record)) {
+                let loaded = await model.thumbnail(for: record)
+                guard !Task.isCancelled else { return }
+                image = loaded
+            }
+            .onDisappear { image = nil }
+    }
 }

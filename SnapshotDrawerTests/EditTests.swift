@@ -154,14 +154,12 @@ import Testing
                                            cameraID: "pink-compact", flashFired: false, dateStampOn: false)
         let model = ScrapbookModel(library: library, defaults: UserDefaults(suiteName: "drawer-\(UUID().uuidString)")!)
         await model.reload()
-        await model.loadThumbnail(for: record)
-        let before = Pixels(try #require(model.thumbnails[record.id]))
+        let before = Pixels(try #require(await model.thumbnail(for: record)))
 
         await model.change(record.id) { $0.lookID = "bw-rangefinder" }
         let changed = try #require(model.records.first)
         #expect(changed.lookID == "bw-rangefinder")
-        await model.loadThumbnail(for: changed)
-        let after = Pixels(try #require(model.thumbnails[record.id]))
+        let after = Pixels(try #require(await model.thumbnail(for: changed)))
         let colour = after.rgb(after.width / 2, after.height - 20)
         #expect(abs(colour.r - colour.g) <= 3 && abs(colour.g - colour.b) <= 3, "now black and white")
         #expect(before.rgb(before.width / 2, before.height - 20).g > before.rgb(before.width / 2, before.height - 20).r + 20, "was green grass")

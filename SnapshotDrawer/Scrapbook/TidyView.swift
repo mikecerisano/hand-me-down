@@ -16,7 +16,7 @@ struct TidyView: View {
         ZStack {
             Color(red: 0.78, green: 0.64, blue: 0.46).ignoresSafeArea()
             ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
+                LazyVStack(alignment: .leading, spacing: 28) {
                     HStack {
                         Text("TIDY").modifier(Taped(tape: .red, size: 17, lean: -1))
                         Spacer()
@@ -27,7 +27,7 @@ struct TidyView: View {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Pick one to keep").font(.custom("AvenirNext-DemiBold", size: 15))
                             ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: -12) {
+                                LazyHStack(spacing: -12) {
                                     ForEach(moment.prints, id: \.id) { value in
                                         if let record = model.records.first(where: { $0.id == value.id }) {
                                             Button {
@@ -53,7 +53,7 @@ struct TidyView: View {
                             Text("Rejects").font(.custom("AvenirNextCondensed-Heavy", size: 22))
                             Text("Tap a print to keep it").font(.custom("AvenirNext-DemiBold", size: 15))
                             ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: -12) {
+                                LazyHStack(spacing: -12) {
                                     ForEach(rejects, id: \.self) { id in
                                         if let record = model.records.first(where: { $0.id == id }) {
                                             Button {
@@ -74,6 +74,9 @@ struct TidyView: View {
                 }.padding(24)
             }
         }
+        .alert("Drawer", isPresented: Binding(get: { model.storageError != nil }, set: { if !$0 { model.storageError = nil } })) {
+            Button("OK") { model.storageError = nil; refresh() }
+        } message: { Text(model.storageError ?? "") }
         .onAppear { refresh() }
         .onDisappear {
             let chosen = Array(keepers.values)
@@ -103,14 +106,15 @@ struct TidyView: View {
     }
 
     private func printCard(_ record: PhotoRecord, kept: Bool) -> some View {
-        PrintCard(record: record, image: model.thumbnails[record.id])
+        PrintThumbnail(record: record, model: model) { thumbnail in
+            PrintCard(record: record, image: thumbnail)
+        }
             .frame(width: 110, height: 130)
             .rotationEffect(.degrees(Double(Int(record.id.uuid.0) % 9) - 4))
             .shadow(color: .black.opacity(0.35), radius: 4, y: 3)
             .overlay(alignment: .bottom) {
                 if kept { Text("KEEP").modifier(Taped(tape: .green, size: 11, lean: -1)).offset(y: 8) }
             }
-            .task { await model.loadThumbnail(for: record) }
             .accessibilityLabel(kept ? "Keep this print" : "Choose this print")
     }
 }

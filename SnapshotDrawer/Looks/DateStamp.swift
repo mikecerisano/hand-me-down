@@ -36,6 +36,10 @@ enum DateStamp {
     }
 
     // Segments: 0 top, 1 top-right, 2 bottom-right, 3 bottom, 4 bottom-left, 5 top-left, 6 middle.
+    static func litSegments(for character: Character) -> [Int] {
+        character == "-" ? [6] : segments[character] ?? []
+    }
+
     private static let segments: [Character: [Int]] = [
         "0": [0, 1, 2, 3, 4, 5], "1": [1, 2], "2": [0, 1, 6, 4, 3], "3": [0, 1, 6, 2, 3],
         "4": [5, 6, 1, 2], "5": [0, 5, 6, 2, 3], "6": [0, 5, 4, 3, 2, 6], "7": [0, 1, 2],

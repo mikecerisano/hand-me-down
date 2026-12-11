@@ -171,7 +171,6 @@ struct CameraScreen: View {
         .persistentSystemOverlays(.hidden)
         .task {
             if Device.hasHinge { OrientationLock.set(OrientationLock.camera) }
-            Feedback.startup()
             await model.appear()
             await hintIfNew()
             #if DEBUG
@@ -197,6 +196,7 @@ struct CameraScreen: View {
             #endif
         }
         .onDisappear {
+            restoreBrightness()
             tracking = false; sliding = false; drag = 0
             OrientationLock.set(OrientationLock.free)
             Task { await model.disappear() }
@@ -221,9 +221,8 @@ struct CameraScreen: View {
             if lit {
                 brightnessBefore = screen.brightness
                 screen.brightness = 1
-            } else if let before = brightnessBefore {
-                screen.brightness = before
-                brightnessBefore = nil
+            } else {
+                restoreBrightness()
             }
         }
         .onChange(of: model.status) { old, status in
@@ -242,11 +241,7 @@ struct CameraScreen: View {
             default: break
             }
         }
-        .onChange(of: model.camera.id, initial: true) { _, id in Feedback.camera = id }
-        .onChange(of: model.lockedPresses) { _, _ in
-            Feedback.locked()
-            UIAccessibility.post(notification: .announcement, argument: "Wind the film wheel first")
-        }
+        .onChange(of: model.camera.id, initial: true) { _, _ in Feedback.pickUp(model.camera) }
         // A second, firmer tap when a slow picture is safely taken: the hands can move again.
         .onChange(of: model.holdStill) { _, holding in
             if holding { UIAccessibility.post(notification: .announcement, argument: "Hold still") } else { Feedback.released() }
@@ -255,6 +250,12 @@ struct CameraScreen: View {
         .onChange(of: model.timerRemaining) { _, remaining in
             if remaining != nil { Feedback.beep() }
         }
+    }
+
+    private func restoreBrightness() {
+        guard let before = brightnessBefore else { return }
+        OrientationLock.scenes.first?.screen.brightness = before
+        brightnessBefore = nil
     }
 
     /// Takes a still of the camera in hand as it looks this instant, gathers its neighbours', and switches to sliding those.
@@ -294,7 +295,6 @@ struct CameraScreen: View {
             if model.camera.id != before {
                 knowsTheWay = true
                 withAnimation(.easeOut(duration: 0.25)) { hinting = false }
-                Feedback.camera = model.camera.id
                 Feedback.swap()
             }
         }
@@ -330,17 +330,17 @@ struct CameraScreen: View {
 /// Which body goes with which camera.
 @MainActor enum CameraBodies {
     @ViewBuilder static func body(for camera: CameraSpec, model: CameraModel) -> some View {
-        switch camera.id {
-        case "silver-brick": SilverBrick3DBody(model: model)
-        case "disposable": Disposable3DBody(model: model)
-        case "instant": Instant3DBody(model: model)
-        case "flip-phone": Handheld3DBody(model: model)
-        case "camcorder": Camcorder3DBody(model: model)
-        case "toy": Toy3DBody(model: model)
-        case "bw-rangefinder": Rangefinder3DBody(model: model)
-        case "tough": Tough3DBody(model: model)
-        case "superzoom": PointAndShoot3DBody(model: model)
-        default: PinkCompact3DBody(model: model)
+        switch camera.body {
+        case .silverBrick: SilverBrick3DBody(model: model)
+        case .disposable: Disposable3DBody(model: model)
+        case .instant: Instant3DBody(model: model)
+        case .handheld: Handheld3DBody(model: model)
+        case .camcorder: Camcorder3DBody(model: model)
+        case .toy: Toy3DBody(model: model)
+        case .rangefinder: Rangefinder3DBody(model: model)
+        case .tough: Tough3DBody(model: model)
+        case .pointAndShoot: PointAndShoot3DBody(model: model)
+        case .pinkCompact: PinkCompact3DBody(model: model)
         }
     }
 }

@@ -4,6 +4,29 @@ import Testing
 @testable import SnapshotDrawer
 
 @MainActor @Suite struct ScrapbookModelTests {
+    @Test func thumbnailMemoryKeepsRecentPrintsWithinItsByteBudget() throws {
+        func image(height: Int) throws -> CGImage {
+            let context = try #require(CGContext(data: nil, width: 16, height: height, bitsPerComponent: 8,
+                                                 bytesPerRow: 64, space: CGColorSpaceCreateDeviceRGB(),
+                                                 bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            return try #require(context.makeImage())
+        }
+        let small = try image(height: 1), double = try image(height: 2), oversized = try image(height: 4)
+        var memory = ThumbnailMemory(byteLimit: 192)
+        memory.keep(small, for: "a")
+        memory.keep(double, for: "b")
+        #expect(memory.image(for: "a") === small)
+        memory.keep(double, for: "c")
+        #expect(memory.image(for: "b") == nil)
+        #expect(memory.image(for: "a") === small)
+        memory.keep(small, for: "c")
+        memory.keep(small, for: "d")
+        #expect(memory.image(for: "a") === small)
+        memory.keep(oversized, for: "d")
+        #expect(memory.image(for: "d") == nil)
+        #expect(memory.image(for: "c") === small)
+    }
+
     /// A shot still being saved when the phone opens must show up once it lands.
     @Test func aPhotoSavedAfterTheGridLoadedAppears() async throws {
         let library = PhotoLibrary(directory: tempDirectory())
@@ -145,8 +168,7 @@ import Testing
         let record = try #require(await model.bringIn(Data(contentsOf: fixture("scene.heic")), fileExtension: "HEIC", camera: "toy"))
         #expect(record.cameraID == "toy")
         #expect(model.records.count == 1)
-        await model.loadThumbnail(for: record)
-        #expect(model.thumbnails[record.id] != nil)
+        #expect(await model.thumbnail(for: record) != nil)
 
         #expect(await model.bringIn(Data("not a picture".utf8), fileExtension: "jpg", camera: "toy") == nil)
         #expect(model.records.count == 1)

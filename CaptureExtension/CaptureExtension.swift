@@ -1,4 +1,5 @@
 import AVFoundation
+import ExtensionKit
 import LockedCameraCapture
 import SwiftUI
 
@@ -18,21 +19,14 @@ private struct LockScreenCamera: View {
     @State private var model: CameraModel?
     /// Whether this phone has a hinge, once known. The camera is laid out differently on one that has.
     @State private var hingeKnown = false
-    /// How far starting up has got, said faintly in a corner: on a locked phone nothing else can say why
-    /// the screen is black if it ever is.
-    @State private var stage = "starting"
     /// A picture of this camera's body kept from the last time it was up, shown at once so the wait for
     /// the real one is not spent looking at black. The real body takes its place when it is ready.
     @State private var still: UIImage?
-    /// What became of that picture this time, for the corner note.
-    @State private var stillNote = "app not heard from yet"
-
-    private func showHandedStill(late: Bool) {
-        guard still == nil, model?.status != .ready,
+    private func showHandedStill() {
+        guard still == nil, model == nil || model?.status == .starting,
               let id = UserDefaults.standard.string(forKey: "camera"), let data = UserDefaults.standard.data(forKey: "body-\(id)"),
               let handed = UIImage(data: data) else { return }
         still = handed
-        stillNote = late ? "picture shown late" : "picture shown"
     }
 
     var body: some View {
@@ -76,7 +70,13 @@ private struct LockScreenCamera: View {
             }
         }
         .onChange(of: model?.status) { _, status in
-            guard status == .ready else { return }
+            switch status {
+            case .permissionNeeded, .failed:
+                still = nil
+                return
+            case .ready: break
+            default: return
+            }
             Task {
                 // Once the real camera has drawn itself underneath, the picture of it lets go.
                 try? await Task.sleep(for: .milliseconds(350))
@@ -86,20 +86,19 @@ private struct LockScreenCamera: View {
         .task {
             // Before the camera is made: which one was in hand, and which have been found. Never waited on
             // for long: a camera that comes up as the wrong model is better than one that does not come up.
-            stage = "asking the app"
             let opened = ContinuousClock.now
             // After the first time it is not waited on at all: what was handed over last time is still
             // here, and the fresh answer is kept for next time.
             let (answered, answer) = AsyncStream<Void>.makeStream()
             Task {
-                stillNote = await CaptureContext.takeIn()
+                await CaptureContext.takeIn()
                 answer.yield()
                 // An answer that comes after the wait is still used, if the real camera is not up yet.
-                showHandedStill(late: true)
+                showHandedStill()
                 // And the camera already made is swapped for the one the app says is in hand, if no
                 // picture has been taken with it yet.
                 if let model, let wanted = UserDefaults.standard.string(forKey: "camera"),
-                   model.camera.id != wanted, model.status != .saving, model.status != .recording, opened.duration(to: .now) < .seconds(2) {
+                   model.camera.id != wanted, model.frameCount == 0, model.status != .saving, model.status != .recording, opened.duration(to: .now) < .seconds(2) {
                     model.select(wanted)
                 }
             }
@@ -108,8 +107,7 @@ private struct LockScreenCamera: View {
             let first = UserDefaults.standard.object(forKey: "camerasFound") == nil
             Task { try? await Task.sleep(for: .milliseconds(first ? 350 : 100)); answer.yield() }
             for await _ in answered { break }
-            showHandedStill(late: false)
-            stage = "making the camera"
+            showHandedStill()
             let library = PhotoLibrary(directory: session.sessionContentURL.appending(path: "Library"))
             model = CameraModel(camera: DeviceCamera(), library: library)
             // A phone with no hinge may never report one: give it a moment, then say so.
@@ -118,7 +116,6 @@ private struct LockScreenCamera: View {
                 Device.hasHinge = false
                 hingeKnown = true
             }
-            stage = Device.hasHinge ? "hinge" : "no hinge"
         }
     }
 }

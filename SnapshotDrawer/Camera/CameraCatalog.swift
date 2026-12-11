@@ -2,50 +2,63 @@ import Foundation
 
 /// One camera in the drawer. All names are invented.
 struct CameraSpec: Identifiable, Equatable, Sendable {
-    let id: String
+    enum Body: Sendable {
+        case pinkCompact, silverBrick, disposable, instant, handheld, camcorder, toy, rangefinder, tough, pointAndShoot
+    }
+
+    var id: String { look.id }
+    let body: Body
+    let look: any Look
     let name: String
+    let era: String
+    let trait: String
+    let shutterSound: (clip: Clips.Clip, volume: Float)
+    var zoomSound: (clip: Clips.Clip, volume: Float)? = nil
     /// Whether this kind of camera burned a date into the corner.
     let hasDateStamp: Bool
-    /// Whether the film has to be wound on by hand before the next picture.
+    /// Whether the film can be advanced with a thumb wheel.
     var windsOn = false
-    /// Whether the flash takes a moment to charge, during which the shutter will not fire.
+    /// Whether the flash lamp shows a charging cycle.
     var flashCharges = false
     /// Whether it has a flash at all. A games console's camera cartridge never did.
     var hasFlash = true
-    /// The year this kind of camera belongs to.
-    var era = "2008"
 
-    /// What this camera does to a picture, in a few words.
-    var trait: String {
-        switch id {
-        case "pink-compact": "bright, clean colour and a hard little flash"
-        case "silver-brick": "two megapixels, cool and a touch soft"
-        case "disposable": "warm film, grain and dark corners"
-        case "instant": "square, creamy and faded like a print left in the sun"
-        case "flip-phone": "four shades of green in big even dots"
-        case "camcorder": "video stills, soft with scan lines"
-        case "toy": "loud colours in chunky pixels"
-        case "bw-rangefinder": "black and white film with real grain"
-        case "tough": "punchy holiday colour, sharp to the corners"
-        case "superzoom": "golden film, sharp and kind to faces"
-        default: ""
-        }
-    }
+    static func == (lhs: CameraSpec, rhs: CameraSpec) -> Bool { lhs.id == rhs.id }
 }
 
 enum CameraCatalog {
     static let all: [CameraSpec] = [
-        CameraSpec(id: "pink-compact", name: "Pixie P80", hasDateStamp: true, era: "2008"),
-        CameraSpec(id: "silver-brick", name: "Argenta 2.0", hasDateStamp: true, flashCharges: true, era: "2002"),
-        CameraSpec(id: "disposable", name: "FunSnap 27", hasDateStamp: false, windsOn: true, flashCharges: true, era: "1996"),
-        CameraSpec(id: "instant", name: "Popprint", hasDateStamp: false, era: "1999"),
-        CameraSpec(id: "flip-phone", name: "Pocketron", hasDateStamp: false, hasFlash: false, era: "2001"),
-        CameraSpec(id: "camcorder", name: "TapeMate DV", hasDateStamp: true, era: "2001"),
-        CameraSpec(id: "toy", name: "Bloop Jr.", hasDateStamp: false, era: "2006"),
-        CameraSpec(id: "bw-rangefinder", name: "Kestrel II", hasDateStamp: false, era: "1957"),
-        CameraSpec(id: "tough", name: "Rhino WP", hasDateStamp: true, era: "2009"),
-        // Kept under the id of the camera it replaced, so pictures taken with that one still open.
-        CameraSpec(id: "superzoom", name: "Vesper 35", hasDateStamp: true, flashCharges: true, era: "1994"),
+        CameraSpec(body: .pinkCompact, look: PinkCompactLook(), name: "Pixie P80", era: "2008",
+                   trait: "bright, clean colour and a hard little flash", shutterSound: (.digitalShutter, 0.6),
+                   zoomSound: (.zoomMotor, 0.28), hasDateStamp: true),
+        CameraSpec(body: .silverBrick, look: SilverBrickLook(), name: "Argenta 2.0", era: "2002",
+                   trait: "two megapixels, cool and a touch soft", shutterSound: (.digitalShutter, 0.6),
+                   zoomSound: (.zoomMotorLow, 0.28), hasDateStamp: true, flashCharges: true),
+        CameraSpec(body: .disposable, look: DisposableLook(), name: "FunSnap 27", era: "1996",
+                   trait: "warm film, grain and dark corners", shutterSound: (.plasticShutter, 0.6),
+                   hasDateStamp: false, windsOn: true, flashCharges: true),
+        CameraSpec(body: .instant, look: InstantLook(), name: "Popprint", era: "1999",
+                   trait: "square, creamy and faded like a print left in the sun", shutterSound: (.instantEject, 0.55),
+                   hasDateStamp: false),
+        CameraSpec(body: .handheld, look: HandheldLook(), name: "Pocketron", era: "2001",
+                   trait: "four shades of green in big even dots", shutterSound: (.phoneShutter, 0.6),
+                   hasDateStamp: false, hasFlash: false),
+        CameraSpec(body: .camcorder, look: CamcorderLook(), name: "TapeMate DV", era: "2001",
+                   trait: "video stills, soft with scan lines", shutterSound: (.camcorderShutter, 0.6),
+                   zoomSound: (.zoomMotorTape, 0.18), hasDateStamp: true),
+        CameraSpec(body: .toy, look: ToyLook(), name: "Bloop Jr.", era: "2006",
+                   trait: "loud colours in chunky pixels", shutterSound: (.plasticShutter, 0.6),
+                   hasDateStamp: false),
+        CameraSpec(body: .rangefinder, look: RangefinderLook(), name: "Kestrel II", era: "1957",
+                   trait: "black and white film with real grain", shutterSound: (.plasticShutter, 0.6),
+                   hasDateStamp: false),
+        CameraSpec(body: .tough, look: ToughLook(), name: "Rhino WP", era: "2009",
+                   trait: "punchy holiday colour, sharp to the corners", shutterSound: (.digitalShutter, 0.6),
+                   zoomSound: (.zoomMotorHigh, 0.26), hasDateStamp: true),
+        // Retains the "superzoom" look ID so older pictures still open.
+        CameraSpec(body: .pointAndShoot, look: SuperzoomLook(), name: "Vesper 35", era: "1994",
+                   trait: "golden film, sharp and kind to faces", shutterSound: (.motorShutter, 0.7),
+                   hasDateStamp: true, flashCharges: true),
     ]
 
     static func camera(id: String) -> CameraSpec { all.first { $0.id == id } ?? all[0] }

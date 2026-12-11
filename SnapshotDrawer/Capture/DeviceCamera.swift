@@ -2,6 +2,7 @@
 import Photos
 import CoreImage
 import Foundation
+import os
 
 enum DeviceCameraError: Error { case noCamera, cannotConfigure, noData }
 
@@ -30,13 +31,13 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
     private let rotationAngle: CGFloat
     /// Set on an iPad, which is held every way up. Nil leaves the fixed turn above.
     private var turn: ScreenTurn?
-    /// True while pictures come off the sensor tall. Read from the frame queue; a stale read costs one frame.
-    private nonisolated(unsafe) var tall = false
+    /// The session queue sets orientation and the frame queue reads it.
+    private let tall = OSAllocatedUnfairLock(initialState: false)
 
     func turned(to orientation: ScreenTurn) async {
         _ = try? await onQueue {
             self.turn = orientation
-            self.tall = orientation == .portrait || orientation == .upsideDown
+            self.tall.withLock { $0 = orientation == .portrait || orientation == .upsideDown }
             if self.configured { self.orientConnections() }
         }
     }
@@ -98,16 +99,22 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return false }
         return (try? await onQueue {
             guard self.audioInput == nil, let microphone = AVCaptureDevice.default(for: .audio) else { return self.audioInput != nil }
+            // Finish the one-time playback category setup before capture configures the microphone.
+            _ = FeedbackAudioSession.configureAmbient
             let input = try AVCaptureDeviceInput(device: microphone)
             self.session.beginConfiguration()
             defer { self.session.commitConfiguration() }
             guard self.session.canAddInput(input) else { return false }
             self.session.addInput(input)
-            self.audioInput = input
-            if !self.session.outputs.contains(self.audioOutput), self.session.canAddOutput(self.audioOutput) {
+            if !self.session.outputs.contains(self.audioOutput) {
+                guard self.session.canAddOutput(self.audioOutput) else {
+                    self.session.removeInput(input)
+                    return false
+                }
                 self.audioOutput.setSampleBufferDelegate(self, queue: self.soundQueue)
                 self.session.addOutput(self.audioOutput)
             }
+            self.audioInput = input
             return true
         }) ?? false
     }
@@ -298,7 +305,7 @@ extension DeviceCamera: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureA
         if let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) {
             var image = CIImage(cvPixelBuffer: pixels)
             // Held upright, the camera sees a tall picture. The finder, and a video, get its landscape middle.
-            if tall, image.extent.height > image.extent.width {
+            if tall.withLock({ $0 }), image.extent.height > image.extent.width {
                 let height = (image.extent.width * 3 / 4).rounded()
                 let middle = CGRect(x: 0, y: ((image.extent.height - height) / 2).rounded(), width: image.extent.width, height: height)
                 image = image.cropped(to: middle).transformed(by: CGAffineTransform(translationX: 0, y: -middle.minY))

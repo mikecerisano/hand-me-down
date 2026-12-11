@@ -157,6 +157,7 @@ struct Control {
     /// The part that sinks when this is pressed, or turns when it is dragged.
     var part: String?
     var label: String
+    var accessibilityValue = ""
     var at: CGPoint
     var size: CGSize
     var click = true
@@ -184,6 +185,8 @@ struct Control {
         var control = Control("Shutter", part: part, at: at, radius: radius, click: false) {
             if !model.shutterPressIsBeingHandled { Task { await model.shutter() } }
         }
+        let count = model.exposures(on: model.camera.id)
+        control.accessibilityValue = count == 1 ? "1 photo taken" : "\(count) photos taken"
         control.held = { down in
             if down { model.shutterDown() } else { Task { await model.shutterUp() } }
         }
@@ -822,7 +825,7 @@ struct Body3D<Print: View, Live: View>: View {
             .animation(.easeOut(duration: 0.15), value: flashIsOn)
             .position(x: control.at.x * u, y: control.at.y * u)
             .accessibilityIdentifier(control.label)
-            .accessibilityValue(control.label == "Flash" ? (flashIsOn ? "On" : "Off") : "")
+            .accessibilityValue(control.label == "Flash" ? (flashIsOn ? "On" : "Off") : control.accessibilityValue)
             .accessibilityLabel(control.label == "W" ? "Zoom out" : control.label == "T" ? "Zoom in" : control.label)
             // Holding a button down is not something VoiceOver can do: the video is started and stopped by name.
             .accessibilityActions {
