@@ -636,25 +636,45 @@ enum PhotoSaveResult: Sendable {
 
 /// Remember only successful saves for this selection. A retry skips those items.
 struct PhotoSaveBatch {
+    enum Kind { case prints, originals }
     let selection: Set<UUID>
-    private(set) var saved: Set<UUID> = []
+    private(set) var kind: Kind = .prints
+    private var prints: Set<UUID> = []
+    private var originals: Set<UUID> = []
+    private var attempted: Set<Kind> = []
     private(set) var failure: PhotoSaveResult?
 
     init(selection: Set<UUID>) { self.selection = selection }
 
+    var saved: Set<UUID> { saved(for: kind) }
     var remaining: Set<UUID> { selection.subtracting(saved) }
 
-    mutating func record(_ result: PhotoSaveResult, for id: UUID) {
+    private func saved(for kind: Kind) -> Set<UUID> { kind == .prints ? prints : originals }
+
+    func retryCount(for kind: Kind) -> Int? {
+        attempted.contains(kind) ? selection.subtracting(saved(for: kind)).count : nil
+    }
+
+    mutating func begin(_ kind: Kind) {
+        self.kind = kind
+        attempted.insert(kind)
+        failure = nil
+    }
+
+    mutating func record(_ result: PhotoSaveResult, for id: UUID, isVideo: Bool = false) {
         guard selection.contains(id) else { return }
         if result == .saved {
-            saved.insert(id)
+            // A movie has just one file. Saving both versions of the photos mustn't double it.
+            if kind == .prints || isVideo { prints.insert(id) }
+            if kind == .originals || isVideo { originals.insert(id) }
         } else {
             failure = result
         }
     }
 
     var message: String {
-        if saved == selection { return "Saved \(saved.count) to Photos." }
+        let copies = kind == .originals ? (saved.count == 1 ? " original" : " originals") : ""
+        if saved == selection { return "Saved \(saved.count)\(copies) to Photos." }
         let reason = failure?.message ?? "Try again."
         return "Saved \(saved.count) of \(selection.count). \(reason)"
     }

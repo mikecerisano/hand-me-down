@@ -40,6 +40,7 @@ struct ScrapbookView: View {
     /// A sweep under way: the print it began on, what was picked before it, and whether it picks or unpicks.
     @State private var sweep: (from: UUID, before: Set<UUID>, picks: Bool)?
     @State private var confirmingBin = false
+    @State private var deletingSolo = false
     @State private var lastSave: PhotoSaveBatch?
     @State private var saveProgress: String?
     @State private var importNote: String?
@@ -64,10 +65,17 @@ struct ScrapbookView: View {
         desk
         .alert(binQuestion, isPresented: $confirmingBin) {
             Button(binAnswer, role: .destructive) {
-                let chosen = model.records.filter { binOne == $0.id || (binOne == nil && picked.contains($0.id)) }
+                let chosen = binning
+                let arriving = solo?.id == binOne && binOne != nil
+                if arriving { deletingSolo = true }
                 binOne = nil
                 Task {
+                    defer { if arriving { deletingSolo = false } }
                     guard await model.delete(Set(chosen.map(\.id))) else { return }
+                    if arriving, solo?.id == chosen.first?.id {
+                        soloFedOut = false
+                        withAnimation(.easeOut(duration: 0.2)) { solo = nil }
+                    }
                     picked = []
                     lastSave = nil
                 }
@@ -298,6 +306,9 @@ struct ScrapbookView: View {
                             selected = solo
                             self.solo = nil
                         }
+                    }, delete: {
+                        binOne = solo.id
+                        confirmingBin = true
                     }) {
                         presentedSolo.insert(solo.id)
                         soloFedOut = false
@@ -306,6 +317,8 @@ struct ScrapbookView: View {
                     }
                 }
                 .id(solo.id)
+                .disabled(deletingSolo)
+                .accessibilityAddTraits(.isModal)
                 .task { await model.loadLarge(for: solo) }
                 .transition(.opacity)
             }
@@ -405,13 +418,10 @@ struct ScrapbookView: View {
                 .font(.custom("AvenirNext-DemiBold", size: 15)).foregroundStyle(Self.ink)
             DrawerShareButton(records: chosen, printer: model.sharePrinter)
         }
-        let retry = lastSave?.remaining.count
-        let save = Button(retry.map { $0 == 0 ? "SAVED  ✓" : "RETRY \($0)" } ?? "SAVE TO PHOTOS") {
-            saveSelection(chosen)
+        let saveActions = HStack(spacing: 12) {
+            saveButton(.prints, chosen)
+            if chosen.contains(where: { !$0.isVideo }) { saveButton(.originals, chosen) }
         }
-            .buttonStyle(LabelTape(tape: .green, size: 14, lean: -0.6))
-            .accessibilityLabel(retry.map { $0 == 0 ? "Saved to Photos" : "Retry \($0) unsaved items" } ?? "Save the picked ones to Photos")
-            .disabled(retry == 0)
         let otherActions = HStack(spacing: 12) {
             Button(ScrapbookModel.starChoice(chosen) || picked.isEmpty ? "STAR" : "UNSTAR") {
                 let ids = picked
@@ -429,9 +439,9 @@ struct ScrapbookView: View {
                     .multilineTextAlignment(.center)
             }
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 16) { summary; save; otherActions }
-                VStack(spacing: 8) { summary; HStack(spacing: 12) { save; otherActions } }
-                VStack(spacing: 8) { summary; save; otherActions }
+                HStack(spacing: 16) { summary; saveActions; otherActions }
+                VStack(spacing: 10) { HStack(spacing: 16) { summary; otherActions }; saveActions }
+                VStack(spacing: 10) { summary; saveActions; otherActions }
             }
             .disabled(picked.isEmpty || saveProgress != nil)
             .opacity(picked.isEmpty || saveProgress != nil ? 0.6 : 1)
@@ -443,17 +453,33 @@ struct ScrapbookView: View {
         .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
-    private func saveSelection(_ chosen: [PhotoRecord]) {
+    private func saveButton(_ kind: PhotoSaveBatch.Kind, _ chosen: [PhotoRecord]) -> some View {
+        let plain = kind == .originals
+        let retry = lastSave?.retryCount(for: kind)
+        let title = plain ? (chosen.count == 1 ? "SAVE ORIGINAL" : "SAVE ORIGINALS") : "SAVE TO PHOTOS"
+        let label = retry.map { $0 == 0 ? (plain ? "ORIGINALS ✓" : "SAVED ✓") : (plain ? "RETRY ORIGINALS" : "RETRY \($0)") }
+        return Button(label ?? title) { saveSelection(chosen, kind: kind) }
+            .buttonStyle(LabelTape(tape: plain ? .black : .green, size: 13, lean: plain ? 0.4 : -0.6))
+            .accessibilityLabel(plain ? "Save originals to Photos" : "Save the picked ones to Photos")
+            .accessibilityValue(retry.map { $0 == 0 ? "Saved" : "Retry \($0) unsaved items" } ?? "")
+            .accessibilityHint(plain ? "Saves photos without the camera look, crop or adjustments." : "Saves photos with their current look and edits.")
+            .disabled(retry == 0)
+    }
+
+    private func saveSelection(_ chosen: [PhotoRecord], kind: PhotoSaveBatch.Kind) {
         guard saveProgress == nil, !chosen.isEmpty else { return }
         var batch = lastSave.flatMap { $0.selection == picked ? $0 : nil } ?? PhotoSaveBatch(selection: picked)
-        let pending = chosen.filter { !batch.saved.contains($0.id) }
+        batch.begin(kind)
+        let remaining = batch.remaining
+        let pending = chosen.filter { remaining.contains($0.id) }
         guard !pending.isEmpty else { return }
-        saveProgress = "Saving 1 of \(pending.count)…"
+        let action = kind == .originals ? "Saving originals" : "Saving"
+        saveProgress = "\(action) 1 of \(pending.count)…"
         Task {
             for (index, record) in pending.enumerated() {
-                saveProgress = "Saving \(index + 1) of \(pending.count)…"
-                let result = await model.saveToPhotos(record)
-                batch.record(result, for: record.id)
+                saveProgress = "\(action) \(index + 1) of \(pending.count)…"
+                let result = await model.saveToPhotos(record, plain: kind == .originals)
+                batch.record(result, for: record.id, isVideo: record.isVideo)
                 if result == .noAccess { break }
             }
             saveProgress = nil
@@ -1113,6 +1139,7 @@ private struct SoloArrival: View {
     var fed: () -> Void = {}
     /// Takes the print straight to the work bench.
     var edit: () -> Void = {}
+    var delete: () -> Void
     var putAway: () -> Void
     /// How far it has come: 0 not yet, 1 lying there in full.
     @State private var out: CGFloat = 0
@@ -1153,8 +1180,16 @@ private struct SoloArrival: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let slotY: CGFloat = 46
-            let width = min(geometry.size.width * 0.72, (geometry.size.height - slotY - 120) * 1.2)
+            let top: CGFloat = geometry.size.height < 450 ? 20 : 46
+            // Keep the caption and even a square instant print clear of the action row.
+            let paper = Paper.stock(for: record)
+            let aspect = image.map { CGFloat($0.width) / CGFloat($0.height) } ?? (record.lookID == "instant" ? 1 : 4 / 3)
+            let sides = 2 * (record.isVideo ? 14 : paper.side)
+            let room = max(1, geometry.size.height - top - 34 - 44 - (record.isVideo ? 7 : paper.top) - 86)
+            let width = min(geometry.size.width * 0.86, room * aspect + sides)
+            // On tall screens keep the buttons just beneath the print, wherever it lands.
+            let inset = max(0, room - (width - sides) / aspect) / 2
+            let slotY = top + inset
             ZStack(alignment: .top) {
                 Color.black.opacity(leaving ? 0 : 0.32).ignoresSafeArea()
                     .onTapGesture { leave(toward: CGSize(width: 0, height: 1)) }
@@ -1165,6 +1200,10 @@ private struct SoloArrival: View {
                 // The print, clipped so that it appears to come out of the slot rather than from above it.
                 let away = 1 - out
                 PrintCard(record: record, image: image, large: true)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(record.isVideo ? "New video" : "New photo")
+                    .accessibilityHint("Swipe to put it in the drawer.")
+                    .accessibilityAction(named: "Put it in the drawer") { leave(toward: CGSize(width: 0, height: 1)) }
                     .environment(\.developing, develops ? Developing(progress: developed ? 1 : 0, cool: entrance == .instant) : nil)
                     .saturation(developed || !develops ? 1 : 0.05)
                     .frame(width: width)
@@ -1195,22 +1234,19 @@ private struct SoloArrival: View {
                     .shadow(color: .black.opacity(0.5), radius: 4, y: 3)
                     .padding(.top, slotY - 8)
                     .opacity(leaving || !hasSlot ? 0 : 1)
-                HStack(spacing: 18) {
-                    Text("Swipe it away")
-                        .font(.custom("AvenirNext-DemiBold", size: 15)).foregroundStyle(.white.opacity(0.9))
-                        .shadow(color: .black.opacity(0.5), radius: 2)
-                        .allowsHitTesting(false)
-                    if record.isVideo {
-                        // Picked up, a video plays. It never has to be put away first.
-                        Button("PLAY") { edit() }.buttonStyle(LabelTape(tape: .green, size: 14, lean: -1))
-                            .accessibilityLabel("Play this video")
-                    } else {
-                        Button("EDIT") { edit() }.buttonStyle(LabelTape(tape: .green, size: 14, lean: -1))
-                            .accessibilityLabel("Edit this picture")
-                    }
+                HStack(spacing: 16) {
+                    Button("↓ DRAWER") { leave(toward: CGSize(width: 0, height: 1)) }
+                        .buttonStyle(LabelTape(size: 15, lean: -0.6, minimumHitHeight: 44))
+                        .accessibilityLabel("Put it in the drawer")
+                    Button(record.isVideo ? "PLAY" : "EDIT") { edit() }
+                        .buttonStyle(LabelTape(tape: .green, size: 15, lean: 0.5, minimumHitHeight: 44))
+                        .accessibilityLabel(record.isVideo ? "Play this video" : "Edit this picture")
+                    Button("DELETE") { delete() }
+                        .buttonStyle(LabelTape(tape: .red, size: 15, lean: -0.8, minimumHitHeight: 44))
+                        .accessibilityLabel(record.isVideo ? "Delete this video" : "Delete this picture")
                 }
                 .frame(maxHeight: .infinity, alignment: .bottom)
-                .padding(.bottom, 26)
+                .padding(.bottom, 22 + inset)
                 .opacity(out >= 1 && !leaving && drag == .zero ? 1 : 0)
                 .animation(.easeOut(duration: 0.3), value: out >= 1)
             }
@@ -1223,6 +1259,7 @@ private struct SoloArrival: View {
                 out = 1
                 developed = true
                 try? await Task.sleep(for: .milliseconds(300))
+                guard !Task.isCancelled else { return }
                 fed()
                 return
             }
@@ -1258,12 +1295,10 @@ private struct SoloArrival: View {
             // It is already developing as it comes out, so nobody waits for the chemistry to start.
             withAnimation(.linear(duration: entrance == .tray ? 4 : 3.2).delay(0.15)) { developed = true }
             try? await Task.sleep(for: .milliseconds(1000))
+            guard !Task.isCancelled else { return }
             fed()
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("A new \(record.isVideo ? "video" : "photo") has arrived")
-        .accessibilityAction(named: "Put it with the others") { leave(toward: CGSize(width: 0, height: 1)) }
-        .accessibilityAction(named: record.isVideo ? "Play" : "Edit") { edit() }
+        .accessibilityElement(children: .contain)
     }
 
     private func leave(toward direction: CGSize) {

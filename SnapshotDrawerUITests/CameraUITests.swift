@@ -138,6 +138,103 @@ import XCTest
         XCTAssertEqual(photos.count, 2, "the deletion survives a relaunch")
     }
 
+    private func oneNewPrint(in library: String) -> XCUIApplication {
+        let camera = launch(hinge: "closed", library: library)
+        XCTAssertTrue(camera.staticTexts["101-0001"].waitForExistence(timeout: 15))
+        camera.buttons["Shutter"].tap()
+        XCTAssertTrue(camera.staticTexts["101-0002"].waitForExistence(timeout: 15))
+        camera.terminate()
+        return launch(hinge: "open", library: library)
+    }
+
+    func testArrivalCanCancelDeletionAndGoStraightToEditing() {
+        let app = oneNewPrint(in: UUID().uuidString)
+        let remove = app.buttons["Delete this picture"]
+        XCTAssertTrue(remove.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        saveScreenshot(named: "arrival-actions")
+        remove.tap()
+        XCTAssertTrue(app.buttons["Delete Print"].waitForExistence(timeout: 5))
+        app.buttons["Cancel"].tap()
+        app.buttons["Edit this picture"].tap()
+        XCTAssertTrue(app.buttons["Put the editing bench away"].waitForExistence(timeout: 8))
+        XCTAssertFalse(remove.exists)
+    }
+
+    func testArrivalDeletionSurvivesReopening() {
+        let library = UUID().uuidString
+        let app = oneNewPrint(in: library)
+        let remove = app.buttons["Delete this picture"]
+        XCTAssertTrue(remove.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        remove.tap()
+        app.buttons["Delete Print"].tap()
+        let empty = app.staticTexts["Nothing here yet. Close the phone and take a picture."]
+        XCTAssertTrue(empty.waitForExistence(timeout: 5))
+        XCTAssertFalse(remove.exists)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(empty.waitForExistence(timeout: 12))
+    }
+
+    func testSingleShotThroughTheRegularPhoneDrawerButton() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-library", UUID().uuidString, "-camera", "pink-compact"]
+        app.launch()
+        let size = app.frame.size
+        // The Duo cover and iPad are both much squarer than a regular iPhone.
+        guard max(size.width, size.height) > 1.7 * min(size.width, size.height) else {
+            throw XCTSkip("Requires a regular iPhone")
+        }
+        XCTAssertTrue(app.staticTexts["101-0001"].waitForExistence(timeout: 15))
+        app.buttons["Shutter"].tap()
+        XCTAssertTrue(app.staticTexts["101-0002"].waitForExistence(timeout: 15))
+        app.buttons["Open the drawer"].tap()
+        let edit = app.buttons["Edit this picture"]
+        XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        XCTAssertTrue(app.buttons["Delete this picture"].isHittable)
+        saveScreenshot(named: "regular-phone-arrival")
+        edit.tap()
+        XCTAssertTrue(app.buttons["Put the editing bench away"].waitForExistence(timeout: 8))
+    }
+
+    func testInstantArrivalFitsTheOpenDuoAndCanGoInTheDrawer() throws {
+        guard let folder = ProcessInfo.processInfo.environment["BRING"],
+              FileManager.default.fileExists(atPath: folder + "/instant.jpg") else { throw XCTSkip("no instant fixture") }
+        let app = XCUIApplication()
+        app.launchArguments = ["-hinge", "open", "-canvas", "YES", "-library", UUID().uuidString,
+                               "-bringIn", folder, "-arrive", "instant"]
+        app.launch()
+        let drawer = app.buttons["Put it in the drawer"]
+        XCTAssertTrue(drawer.wait(for: \.isHittable, toEqual: true, timeout: 60))
+        saveScreenshot(named: "instant-open-duo")
+        XCTAssertTrue(app.buttons["Edit this picture"].isHittable)
+        XCTAssertTrue(app.buttons["Delete this picture"].isHittable)
+        let print = app.descendants(matching: .any)["New photo"]
+        XCTAssertTrue(print.exists)
+        XCTAssertLessThan(print.frame.maxY, drawer.frame.minY)
+        drawer.tap()
+        XCTAssertTrue(drawer.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons.matching(identifier: "photo").firstMatch.waitForExistence(timeout: 5))
+    }
+
+    func testSelectionSavesOriginalsAndStillOffersFinishedPrints() throws {
+        guard let folder = ProcessInfo.processInfo.environment["BRING"] else { throw XCTSkip("no test photos") }
+        let app = XCUIApplication()
+        app.launchArguments = ["-hinge", "open", "-library", UUID().uuidString, "-bringIn", folder, "-selectFirst", "2"]
+        app.launch()
+        let originals = app.buttons["Save originals to Photos"]
+        XCTAssertTrue(originals.wait(for: \.isHittable, toEqual: true, timeout: 60))
+        saveScreenshot(named: "selection-originals")
+        originals.tap()
+        XCTAssertTrue(app.staticTexts["Saved 2 originals to Photos."].waitForExistence(timeout: 45))
+        XCTAssertFalse(originals.isEnabled)
+        let prints = app.buttons["Save the picked ones to Photos"]
+        XCTAssertTrue(prints.isEnabled)
+        prints.tap()
+        XCTAssertTrue(app.staticTexts["Saved 2 to Photos."].waitForExistence(timeout: 45))
+        XCTAssertFalse(originals.isEnabled)
+        XCTAssertFalse(prints.isEnabled)
+    }
+
     func testEmptyScrapbookSaysWhatToDo() {
         let app = launch(hinge: "open", library: UUID().uuidString)
         XCTAssertTrue(app.staticTexts["Nothing here yet. Close the phone and take a picture."].waitForExistence(timeout: 15))

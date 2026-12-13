@@ -31,6 +31,8 @@
 
 Use a test drawer with copies of photos for deletion and recovery checks.
 
+- [ ] On Duo, take one shot and unfold it. Try Edit immediately. On the next print, cancel Delete, then delete it and check that it stays gone. Swipe another print into the drawer.
+- [ ] Pick a few edited prints and a movie. Save Originals, then save the finished versions. Check that the unfiltered JPEGs have the original framing, the edited copies keep their looks, and the movie only appears once.
 - [ ] From a locked test phone, take two photos with different cameras and a short video. Unlock directly into the drawer, then quit and reopen it. Check for one copy of each, the right camera and flash settings, stable print numbers, and playable audio.
 - [ ] Leave the drawer open, lock the phone, take a photo and unlock as a second shot finishes. Check that both arrive without reopening the drawer. Star and caption one, delete the other, then lock, unlock and relaunch. Only the edited print should remain.
 - [ ] In a disposable drawer, interrupt a save after the original lands and before the index is replaced. Reopen, edit one recovered print, delete another, and relaunch twice. Check that the edit survives and the deleted print stays gone.
@@ -42,6 +44,11 @@ Use a test drawer with copies of photos for deletion and recovery checks.
 - [ ] Deny location, import a geotagged picture, and turn it over. Check that no new place appears. Inspect a saved original copy for GPS metadata. Repeat after allowing location and check that the place can appear on the back. On a fresh print, revoke access during lookup and check both the place and the generated title.
 - [ ] With VoiceOver, choose a different keeper in Tidy. Cancel once, then confirm. Check that the chosen original, stars, and videos survive a relaunch. Reopen Tidy and check that kept prints stay out of suggestions.
 - [ ] Hold to compare a camera adjustment and leave without saving. Reopen that camera and check that the saved preview returns. While editing a photo, simulate a memory warning and check that the visible print stays sharp and shareable.
+
+### Editor ideas for later
+
+- [ ] Try a backlit portrait with a dim face and bright background. Compare separate Shadows and Highlights controls with the current Brightness and Punch rulers. Keep the four controls for this beta.
+- [ ] Consider Undo for the most recent edit so a single adjustment can be reversed without resetting the print.
 
 ### Maintenance
 

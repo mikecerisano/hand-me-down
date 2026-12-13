@@ -4,6 +4,27 @@ import Testing
 @testable import SnapshotDrawer
 
 @Suite struct PhotoSaveBatchTests {
+    @Test func switchingBetweenOriginalsAndPrintsKeepsSeparateRetriesAndOneVideo() {
+        let photo = UUID(), other = UUID(), video = UUID()
+        var batch = PhotoSaveBatch(selection: [photo, other, video])
+        batch.begin(.originals)
+        batch.record(.saved, for: video, isVideo: true)
+        batch.record(.saved, for: photo)
+        batch.record(.failed, for: other)
+        #expect(batch.retryCount(for: .originals) == 1)
+        #expect(batch.retryCount(for: .prints) == nil)
+        batch.begin(.prints)
+        #expect(batch.remaining == [photo, other])
+        #expect(batch.failure == nil)
+        batch.record(.saved, for: other)
+        batch.begin(.originals)
+        #expect(batch.remaining == [other])
+        batch.record(.saved, for: other)
+        #expect(batch.retryCount(for: .originals) == 0)
+        #expect(batch.retryCount(for: .prints) == 1)
+        #expect(batch.message == "Saved 3 originals to Photos.")
+    }
+
     @Test func retryKeepsSuccessfulPhotosOutOfTheNextAttempt() {
         let one = UUID(), two = UUID(), three = UUID()
         var batch = PhotoSaveBatch(selection: [one, two, three])
