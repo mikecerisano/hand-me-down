@@ -13,7 +13,7 @@ enum TidyLimits {
     static let sharpness = 0.00015
 }
 
-struct TidyValue: Sendable {
+struct TidyValue: Sendable, Equatable {
     let id: UUID
     let time: Date
     let score: Double
@@ -22,24 +22,42 @@ struct TidyValue: Sendable {
     var isDud: Bool { brightness < TidyLimits.darkness || sharpness < TidyLimits.sharpness }
 }
 
-struct TidyMoment: Identifiable {
+struct TidyMoment: Identifiable, Equatable {
     let prints: [TidyValue]
     var id: UUID { prints[0].id }
     var keeper: UUID { prints.max { $0.score < $1.score }!.id }
+
+    func eligible(in ids: Set<UUID>) -> TidyMoment? {
+        let remaining = prints.filter { ids.contains($0.id) }
+        return remaining.count > 1 ? TidyMoment(prints: remaining) : nil
+    }
 }
 
-enum TidyGrouping {
-    /// Each member must resemble every other member and fit within the same minute.
-    static func moments(_ values: [TidyValue], distance: (UUID, UUID) -> Float?) -> [TidyMoment] {
-        var groups: [[TidyValue]] = []
-        for value in values.sorted(by: { $0.time < $1.time }) {
-            if let index = groups.firstIndex(where: { group in
-                group.allSatisfy { abs(value.time.timeIntervalSince($0.time)) <= TidyLimits.seconds && (distance(value.id, $0.id) ?? .infinity) < TidyLimits.distance }
-            }) {
-                groups[index].append(value)
-            } else { groups.append([value]) }
+struct TidyGrouping {
+    private var groups: [[TidyValue]] = []
+    private var firstOpen = 0
+
+    /// Feed in capture order. A group expires a minute after its first picture, even if
+    /// another member was taken much later. Its Vision observations can now be dropped.
+    mutating func append(_ value: TidyValue, expire: (UUID) -> Void = { _ in },
+                         distance: (UUID, UUID) -> Float?) {
+        while firstOpen < groups.count,
+              value.time.timeIntervalSince(groups[firstOpen][0].time) > TidyLimits.seconds {
+            for member in groups[firstOpen] { expire(member.id) }
+            firstOpen += 1
         }
-        return groups.filter { $0.count > 1 }.map { TidyMoment(prints: $0) }
+        for index in firstOpen..<groups.count {
+            // Every member must agree. A middle frame alone cannot bridge two dissimilar shots.
+            if groups[index].allSatisfy({ (distance(value.id, $0.id) ?? .infinity) < TidyLimits.distance }) {
+                groups[index].append(value)
+                return
+            }
+        }
+        groups.append([value])
+    }
+
+    var moments: [TidyMoment] {
+        groups.filter { $0.count > 1 }.map { TidyMoment(prints: $0) }
     }
 
     /// The average difference between two small grey copies, from 0 (the same) to 1.
@@ -59,16 +77,36 @@ private struct TidyAnalysis: Codable {
     let brightness: Double
 }
 
+/// Only unpack the Vision observation for pictures close enough in time and appearance.
+private final class TidyComparison {
+    private let analysis: TidyAnalysis
+    init(_ analysis: TidyAnalysis) { self.analysis = analysis }
+
+    private lazy var feature: VNFeaturePrintObservation? = {
+        guard !analysis.feature.isEmpty else { return nil }
+        return try? NSKeyedUnarchiver.unarchivedObject(ofClass: VNFeaturePrintObservation.self, from: analysis.feature)
+    }()
+
+    func distance(to other: TidyComparison) -> Float? {
+        guard let one = analysis.small, let two = other.analysis.small,
+              TidyGrouping.difference(one, two) < TidyLimits.difference,
+              let first = feature, let second = other.feature else { return nil }
+        var distance: Float = 0
+        guard (try? first.computeDistance(&distance, to: second)) != nil else { return nil }
+        return distance
+    }
+}
+
 actor TidyEngine {
     private let directory: URL
     init(directory: URL) { self.directory = directory.appending(path: "Tidy") }
 
     func results(for records: [PhotoRecord], library: PhotoLibrary) async -> (moments: [TidyMoment], rejects: [UUID]) {
-        var values: [TidyValue] = []
-        var features: [UUID: VNFeaturePrintObservation] = [:]
-        var smalls: [UUID: Data] = [:]
-        for record in records where !record.isVideo && record.tidyKept != true && record.starred != true {
-            guard !Task.isCancelled else { break }
+        var groups = TidyGrouping()
+        var rejects: [UUID] = []
+        var comparisons: [UUID: TidyComparison] = [:]
+        for record in records.filter(\.canTidy).sorted(by: { $0.capturedAt < $1.capturedAt }) {
+            guard !Task.isCancelled else { return ([], []) }
             let file = directory.appending(path: "\(record.id.uuidString).json")
             var analysis = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(TidyAnalysis.self, from: $0) }
             if analysis?.small == nil {
@@ -81,20 +119,16 @@ actor TidyEngine {
                 }
             }
             guard let analysis else { continue }
-            // A picture whose likeness could not be taken can still be a dud; it just joins no moment.
-            smalls[record.id] = analysis.small
-            features[record.id] = try? NSKeyedUnarchiver.unarchivedObject(ofClass: VNFeaturePrintObservation.self, from: analysis.feature)
-            values.append(TidyValue(id: record.id, time: record.capturedAt, score: analysis.score, sharpness: analysis.sharpness, brightness: analysis.brightness))
+            let value = TidyValue(id: record.id, time: record.capturedAt, score: analysis.score,
+                                  sharpness: analysis.sharpness, brightness: analysis.brightness)
+            if value.isDud { rejects.append(record.id) }
+            comparisons[record.id] = TidyComparison(analysis)
+            groups.append(value, expire: { comparisons[$0] = nil }) { a, b in
+                guard !Task.isCancelled, let other = comparisons[b] else { return nil }
+                return comparisons[a]?.distance(to: other)
+            }
         }
-        let moments = TidyGrouping.moments(values) { a, b in
-            // Both must agree: the learned likeness, and the plain grey copies. (In the simulator the learned
-            // one calls every picture alike, so there the grey copies decide alone.)
-            guard let first = features[a], let second = features[b], let one = smalls[a], let other = smalls[b] else { return nil }
-            var distance: Float = 0
-            guard (try? first.computeDistance(&distance, to: second)) != nil else { return nil }
-            return max(distance, TidyGrouping.difference(one, other) / TidyLimits.difference * TidyLimits.distance)
-        }
-        return (moments, values.filter(\.isDud).map(\.id))
+        return (groups.moments, Array(rejects.reversed()))
     }
 
     private static func analyse(_ url: URL) -> TidyAnalysis? {

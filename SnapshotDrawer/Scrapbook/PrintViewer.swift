@@ -14,11 +14,17 @@ struct PrintViewer: View {
     @State private var saveMessage: String?
     @State private var confirmingDelete = false
     @State private var flipped = false
-    @State private var writing = false
+    /// Focus can leave after a swipe or a tap on the filmstrip has changed the current print.
+    @State private var writingOn: UUID?
+    private var writing: Bool { writingOn == current }
+    @State private var videoCaption = false
     @State private var draftCaption = ""
     @FocusState private var penDown: Bool
     /// Prints saved to Photos while the viewer has been open, and the little hop one makes as it is saved.
-    @State private var saved: Set<UUID> = []
+    @State private var saved: [UUID: String] = [:]
+    @State private var saving: [UUID: CopyKind] = [:]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private enum CopyKind { case finished, original }
     @State private var hop = false
     @State private var savedPlain: Set<UUID> = []
     @State private var tweak = Tweak()
@@ -119,7 +125,7 @@ struct PrintViewer: View {
         .task {
             guard let path = UserDefaults.standard.string(forKey: "shareTest"), let record else { return }
             await model.loadLarge(for: record)
-            guard let image = model.large[record.id] else { return }
+            guard let image = model.shareImage(for: record) else { return }
             try? PrintOnPaper(record: record, image: image).png().write(to: URL(fileURLWithPath: path))
             try? PrintOnPaper(record: record, image: image).small().write(to: URL(fileURLWithPath: path + ".heic"))
         }
@@ -152,7 +158,7 @@ struct PrintViewer: View {
             model.stopTrying()
             saveMessage = nil
             flipped = false
-            writing = false
+            finishWriting()
             tweak = Tweak()
             pan = .zero
             pinch = 1
@@ -164,7 +170,7 @@ struct PrintViewer: View {
             dragging = false
         }
         // Once the redrawn print arrives it already has the changes in it.
-        .onChange(of: model.large[current].map { ObjectIdentifier($0) }) { _, _ in
+        .onChange(of: model.large[current].map { ObjectIdentifier($0.image) }) { _, _ in
             tweak = Tweak()
             // Not out from under fingers that are already making the next crop.
             if !cropping {
@@ -175,12 +181,20 @@ struct PrintViewer: View {
         }
         // Lifting the pen, by any means, keeps what was written.
         .onChange(of: penDown) { _, down in
-            if !down, writing, let record, !record.isVideo { finishWriting(record) }
+            if !down { finishWriting() }
         }
-        .alert("Caption", isPresented: Binding(get: { writing && record?.isVideo == true }, set: { writing = $0 })) {
+        .onDisappear {
+            finishWriting()
+            model.stopTrying()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            model.releasePreviews(keeping: current)
+        }
+        .alert("Caption", isPresented: $videoCaption) {
             TextField("A few words", text: $draftCaption)
             Button("Save") {
-                if let record { Task { await model.write(draftCaption, on: record.id) } }
+                let words = draftCaption
+                if let record { Task { await model.write(words, on: record.id) } }
             }
             Button("Cancel", role: .cancel) { }
         } message: {
@@ -204,8 +218,8 @@ struct PrintViewer: View {
             if record.isVideo {
                 MoviePage(record: record, thumbnail: thumbnail, model: model, isCurrent: true)
             } else {
-                HeldPrint(record: record, image: comparing ? (model.asShot[record.id] ?? model.large[record.id] ?? thumbnail)
-                                                           : (model.trying.flatMap { $0.id == record.id ? $0.image : nil } ?? model.large[record.id] ?? thumbnail),
+                HeldPrint(record: record, image: comparing ? (model.asShot[record.id] ?? model.large[record.id]?.image ?? thumbnail)
+                                                           : (model.trying.flatMap { $0.id == record.id ? $0.image : nil } ?? model.large[record.id]?.image ?? thumbnail),
                           flipped: flipped, comparing: comparing, tweak: comparing ? Tweak() : tweak, pan: comparing ? .zero : pan, pinch: comparing ? 1 : pinch,
                           whole: model.whole.flatMap { $0.id == record.id ? $0.image : nil }, window: panWindow,
                           strip: AnyView(strip(for: record)))
@@ -213,9 +227,11 @@ struct PrintViewer: View {
                     .task(id: "\(record.id) \(record.lookID) \(String(describing: record.edits)) \(model.pictureSizes[record.id] != nil)") {
                         if canMove(record) { await model.loadWhole(for: record) }
                     }
-                    .task(id: "\(record.id) \(record.lookID) \(String(describing: record.edits))") { await model.loadLarge(for: record) }
+                    .task(id: PrintCache.key(record)) { await model.loadLarge(for: record) }
                     .task(id: record.id) { await model.loadPictureSize(for: record) }
-                    .task(id: "\(record.id) \(flipped) \(String(describing: record.latitude)) \(String(describing: record.longitude)) \(record.caption ?? "")") { if flipped { await model.remember(record.id) } }
+                    .task(id: flipped ? PrintMemory.Input(record) : nil) {
+                        if flipped { await model.remember(record.id) }
+                    }
                     .onGeometryChange(for: CGSize.self) { $0.size } action: { printSize = $0 }
                     // The back has nothing on it to press, so a tap anywhere turns it face up again.
                     .onTapGesture { if flipped { flip() } }
@@ -300,7 +316,7 @@ struct PrintViewer: View {
                     .focused($penDown).submitLabel(.done)
                     .multilineTextAlignment(.center)
                     .tint(Color(red: 0.12, green: 0.16, blue: 0.45))
-                    .onSubmit { finishWriting(record) }
+                    .onSubmit { finishWriting() }
                     .onChange(of: draftCaption) { _, words in
                         if words.count > 60 { draftCaption = String(words.prefix(60)) }
                     }
@@ -313,7 +329,7 @@ struct PrintViewer: View {
                 }
                 .accessibilityLabel("Caption").accessibilityValue(record.caption ?? "Nothing written yet")
             }
-            Button { writing ? finishWriting(record) : startWriting(record) } label: {
+            Button { writing ? finishWriting() : startWriting(record) } label: {
                 Image(systemName: writing ? "checkmark" : "pencil").font(.system(size: 14, weight: .bold))
                     .frame(width: 40, height: 44).contentShape(Rectangle())
             }
@@ -327,17 +343,18 @@ struct PrintViewer: View {
 
     private func startWriting(_ record: PhotoRecord) {
         draftCaption = record.caption ?? ""
-        writing = true
+        writingOn = record.id
         penDown = true
     }
 
-    private func finishWriting(_ record: PhotoRecord) {
-        writing = false
+    private func finishWriting() {
+        guard let id = writingOn else { return }
+        writingOn = nil
         penDown = false
-        let words = draftCaption
-        guard words.trimmingCharacters(in: .whitespacesAndNewlines) != (record.caption ?? "") else { return }
-        if !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { Feedback.write() }
-        Task { await model.write(words, on: record.id) }
+        let words = draftCaption.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let original = model.records.first(where: { $0.id == id }), words != (original.caption ?? "") else { return }
+        if !words.isEmpty { Feedback.write() }
+        Task { await model.write(words, on: id) }
     }
 
     @ViewBuilder private func tools(for record: PhotoRecord, tight: Bool = false) -> some View {
@@ -412,29 +429,52 @@ struct PrintViewer: View {
     @ViewBuilder private func mainLabels(_ record: PhotoRecord) -> some View {
         drawerLabel
         if !record.isVideo { editLabel }
-        Button(saved.contains(record.id) ? "SAVED  ✓" : "SAVE TO PHOTOS") {
-            let id = record.id
-            Task {
-                if await model.saveToPhotos(record) {
-                    saved.insert(id)
-                    UINotificationFeedbackGenerator().notificationOccurred(.success)
-                    UIAccessibility.post(notification: .announcement, argument: "Saved to Photos")
-                    // The print gives a little hop, as if it had been stamped. Only the one still in hand.
-                    guard current == id else { return }
-                    saveMessage = nil
-                    withAnimation(.spring(duration: 0.18, bounce: 0.2)) { hop = true } completion: {
-                        withAnimation(.spring(duration: 0.45, bounce: 0.55)) { hop = false }
-                    }
-                } else if current == id {
-                    saveMessage = "Could not save. Check Photos access in Settings."
-                }
+        let complete = saved[record.id] == PrintCache.key(record)
+        Button(saving[record.id] == .finished ? "SAVING…" : complete ? "SAVED  ✓" : "SAVE TO PHOTOS") {
+            save(record, as: .finished)
+        }
+        .buttonStyle(LabelTape(tape: .green, size: 15, lean: 0.6))
+        .accessibilityLabel("Save to Photos")
+        .accessibilityValue(saving[record.id] == .finished ? "Saving" : complete ? "Saved" : "")
+        .disabled(complete || saving[record.id] != nil)
+    }
+
+    private func save(_ record: PhotoRecord, as kind: CopyKind) {
+        let id = record.id
+        guard saving[id] == nil else { return }
+        saving[id] = kind
+        saveMessage = nil
+        Task {
+            defer { saving[id] = nil }
+            let result = await model.saveToPhotos(record, plain: kind == .original)
+            guard result == .saved else {
+                if current == id { saveMessage = result.message }
+                UIAccessibility.post(notification: .announcement, argument: result.message)
+                return
+            }
+            if kind == .original { savedPlain.insert(id) } else { saved[id] = PrintCache.key(record) }
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            let message = kind == .original ? "Original saved to Photos" : "Saved to Photos"
+            UIAccessibility.post(notification: .announcement, argument: message)
+            // An older export can finish after a swipe or another edit.
+            guard !reduceMotion, current == id, kind == .finished,
+                  let visible = self.record, PrintCache.key(visible) == saved[id] else { return }
+            withAnimation(.spring(duration: 0.18, bounce: 0.2)) { hop = true } completion: {
+                withAnimation(.spring(duration: 0.45, bounce: 0.55)) { hop = false }
             }
         }
-        .buttonStyle(LabelTape(tape: .green, size: 15, lean: 0.6)).accessibilityLabel("Save to Photos")
     }
 
     @ViewBuilder private func restLabels(_ record: PhotoRecord) -> some View {
-        starLabel(record); shareLabel(record); originalLabel(record)
+        starLabel(record)
+        shareLabel(record)
+        originalLabel(record)
+    }
+
+    private func shareLabel(_ record: PhotoRecord) -> some View {
+        SinglePrintShareButton(record: record, model: model)
+            .buttonStyle(LabelTape(size: 13, lean: -0.5))
+            .accessibilityLabel(record.isVideo ? "Share video" : "Share")
     }
 
     @ViewBuilder private func starLabel(_ record: PhotoRecord) -> some View {
@@ -452,29 +492,14 @@ struct PrintViewer: View {
     @ViewBuilder private func originalLabel(_ record: PhotoRecord) -> some View {
         // The picture as the phone saw it, with no look at all: so nothing is ever lost to a silly camera.
         if !record.isVideo {
-            Button(savedPlain.contains(record.id) ? "SAVED  ✓" : "SAVE ORIGINAL") {
-                let id = record.id
-                Task {
-                    if await model.saveToPhotos(record, plain: true) {
-                        savedPlain.insert(id)
-                        UINotificationFeedbackGenerator().notificationOccurred(.success)
-                        UIAccessibility.post(notification: .announcement, argument: "Original saved to Photos")
-                    } else if current == id {
-                        saveMessage = "Could not save. Check Photos access in Settings."
-                    }
-                }
+            let complete = savedPlain.contains(record.id)
+            Button(saving[record.id] == .original ? "SAVING…" : complete ? "SAVED  ✓" : "SAVE ORIGINAL") {
+                save(record, as: .original)
             }
-            .buttonStyle(LabelTape(size: 13, lean: 0.5)).accessibilityLabel("Save the original to Photos")
-        }
-    }
-
-    @ViewBuilder private func shareLabel(_ record: PhotoRecord) -> some View {
-        // Only once the full print is drawn: never the small stand-in.
-        if !record.isVideo, let image = model.large[record.id] {
-            let picture = Image(decorative: image, scale: 1)
-            // What is shared is the print itself, on its paper, as it lies in the drawer.
-            ShareLink(item: PrintOnPaper(record: record, image: image), preview: SharePreview("A print from the drawer", image: picture)) { Text("SHARE") }
-                .buttonStyle(LabelTape(size: 13, lean: -0.5)).accessibilityLabel("Share")
+            .buttonStyle(LabelTape(size: 13, lean: 0.5))
+            .accessibilityLabel("Save the original to Photos")
+            .accessibilityValue(saving[record.id] == .original ? "Saving" : complete ? "Saved" : "")
+            .disabled(complete || saving[record.id] != nil)
         }
     }
 
@@ -483,7 +508,7 @@ struct PrintViewer: View {
         if record.isVideo {
             Button("CAPTION") {
                 draftCaption = record.caption ?? ""
-                writing = true
+                videoCaption = true
             }
             .buttonStyle(LabelTape(tape: .blue, size: 13, lean: -0.6)).accessibilityLabel("Caption")
         }
@@ -554,7 +579,7 @@ struct PrintViewer: View {
             // Nothing changed, so no redrawn print is coming to let go of the moving picture: let go here.
             withAnimation(.spring(duration: 0.3, bounce: 0.3)) { pan = .zero; pinch = 1 } completion: { if !cropping { panWindow = nil } }
         } else {
-            Task { await model.change(record.id) { $0.edits = after } }
+            Task { await model.change(record.id) { $0.applyEdits(after, from: before) } }
         }
     }
 
@@ -774,7 +799,9 @@ private struct MoviePage: View {
             .task(id: isCurrent) {
                 guard isCurrent else { player?.pause(); return }
                 if player == nil {
-                    let made = AVPlayer(url: await model.url(for: record))
+                    let url = await model.url(for: record)
+                    guard !Task.isCancelled else { return }
+                    let made = AVPlayer(url: url)
                     // Its end is its end: it stops there, wound back to the start, and waits to be played again.
                     made.actionAtItemEnd = .pause
                     player = made

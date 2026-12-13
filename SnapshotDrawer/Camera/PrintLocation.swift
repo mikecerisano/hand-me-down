@@ -11,20 +11,29 @@ import CoreLocation
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
     }
+    nonisolated static func permitsLocation(_ status: CLAuthorizationStatus) -> Bool {
+        status == .authorizedWhenInUse || status == .authorizedAlways
+    }
+
+    var authorized: Bool { Self.permitsLocation(manager.authorizationStatus) }
+
     var coordinate: (Double, Double)? {
-        guard active, let location = manager.location, location.horizontalAccuracy >= 0,
+        guard active, authorized, let location = manager.location, location.horizontalAccuracy >= 0,
+              CLLocationCoordinate2DIsValid(location.coordinate),
               abs(location.timestamp.timeIntervalSinceNow) < 300 else { return nil }
         return (location.coordinate.latitude, location.coordinate.longitude)
     }
     func request() {
         if manager.authorizationStatus == .notDetermined { manager.requestWhenInUseAuthorization() }
     }
-    func start() { active = true; manager.startUpdatingLocation() }
+    func start() {
+        active = true
+        if authorized { manager.startUpdatingLocation() }
+    }
     func stop() { active = false; manager.stopUpdatingLocation() }
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        if active && (manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways) {
-            manager.startUpdatingLocation()
-        }
+        if active && authorized { manager.startUpdatingLocation() }
+        else { manager.stopUpdatingLocation() }
     }
 }
 #endif

@@ -1,10 +1,29 @@
 import Foundation
 import CoreLocation
 import FoundationModels
+import ImageIO
 import Vision
 
 /// The few concrete facts from which a note on the back can be made.
 enum PrintMemory {
+    /// The inputs can change while Vision is reading the image, especially when
+    /// a Lock Screen import restores the date and location of a recovered print.
+    struct Input: Equatable, Sendable {
+        let id: UUID
+        let capturedAt: Date
+        let latitude: Double?
+        let longitude: Double?
+        let caption: String?
+
+        init(_ record: PhotoRecord) {
+            id = record.id
+            capturedAt = record.capturedAt
+            latitude = record.latitude
+            longitude = record.longitude
+            caption = record.caption
+        }
+    }
+
     static func labels(_ observations: [(String, Float)]) -> [String] {
         // Vision's broader categories and abstract qualities do not describe a particular picture.
         let vague: Set<String> = ["object", "objects", "scene", "person", "people", "human", "animal", "nature", "outdoor", "indoor", "photography", "image", "art", "food"]
@@ -52,8 +71,9 @@ enum PrintMemory {
         } catch { return fallback }
     }
 
-    /// Vision reads the original, never the rendered print.
-    static func inspect(_ url: URL) -> (labels: [String], faces: Int?) {
+    /// A protected or incomplete original can be tried again on the next flip.
+    static func inspect(_ url: URL) -> (labels: [String], faces: Int?)? {
+        guard FileManager.default.isReadableFile(atPath: url.path) else { return nil }
         let classification = VNClassifyImageRequest()
         let faces = VNDetectFaceRectanglesRequest()
         do {
@@ -61,16 +81,31 @@ enum PrintMemory {
             let found = labels((classification.results ?? []).map { ($0.identifier, $0.confidence) })
             let count = faces.results?.count ?? 0
             return (found, count > 0 ? count : nil)
-        } catch { return ([], nil) }
+        } catch {
+            // A valid image can still have a time and place when Vision is unavailable.
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  CGImageSourceGetCount(source) > 0, CGImageSourceGetStatus(source) == .statusComplete else { return nil }
+            return ([], nil)
+        }
     }
 
-    static func place(latitude: Double, longitude: Double) async -> String? {
-        #if DEBUG
-        // `-fakePlace "Griffith Park, Los Angeles"` stands in for reverse geocoding in simulator screenshots.
-        if let fake = UserDefaults.standard.string(forKey: "fakePlace"), !fake.isEmpty { return fake }
-        #endif
+    /// EXIF stores unsigned magnitudes. A missing reference makes the hemisphere ambiguous.
+    static func coordinate(_ gps: [CFString: Any]) -> (Double, Double)? {
+        guard let lat = gps[kCGImagePropertyGPSLatitude] as? Double, (0...90).contains(lat),
+              let lon = gps[kCGImagePropertyGPSLongitude] as? Double, (0...180).contains(lon),
+              let ns = (gps[kCGImagePropertyGPSLatitudeRef] as? String)?.uppercased(), ns == "N" || ns == "S",
+              let ew = (gps[kCGImagePropertyGPSLongitudeRef] as? String)?.uppercased(), ew == "E" || ew == "W"
+        else { return nil }
+        return (ns == "S" ? -lat : lat, ew == "W" ? -lon : lon)
+    }
+
+    @MainActor static func place(latitude: Double, longitude: Double) async -> String? {
+        // Permission may have changed since this print was taken or imported.
+        guard PrintLocation.shared.authorized, !Task.isCancelled,
+              CLLocationCoordinate2DIsValid(.init(latitude: latitude, longitude: longitude)) else { return nil }
         let location = CLLocation(latitude: latitude, longitude: longitude)
-        guard let mark = try? await CLGeocoder().reverseGeocodeLocation(location).first else { return nil }
+        guard let mark = try? await CLGeocoder().reverseGeocodeLocation(location).first,
+              !Task.isCancelled, PrintLocation.shared.authorized else { return nil }
         let parts = [mark.name, mark.locality].compactMap { $0 }
         return parts.isEmpty ? nil : (parts.count == 2 && parts[0] == parts[1] ? parts[0] : parts.joined(separator: ", "))
     }

@@ -11,6 +11,7 @@ struct TidyView: View {
     @State private var moments: [TidyMoment] = []
     @State private var rejects: [UUID] = []
     @State private var reviewing = false
+    @State private var saving = false
 
     var body: some View {
         ZStack {
@@ -20,7 +21,12 @@ struct TidyView: View {
                     HStack {
                         Text("TIDY").modifier(Taped(tape: .red, size: 17, lean: -1))
                         Spacer()
+                        if saving { ProgressView().accessibilityLabel("Saving choices") }
                         Button("‹ DRAWER") { dismiss() }.buttonStyle(LabelTape(size: 13))
+                    }
+                    if moments.isEmpty && rejects.isEmpty {
+                        Text("All caught up. Nothing else to tidy.")
+                            .font(.custom("AvenirNext-DemiBold", size: 16))
                     }
                     ForEach(moments) { moment in
                         let keeper = keepers[moment.id] ?? moment.keeper
@@ -28,7 +34,7 @@ struct TidyView: View {
                             Text("Pick one to keep").font(.custom("AvenirNext-DemiBold", size: 15))
                             ScrollView(.horizontal, showsIndicators: false) {
                                 LazyHStack(spacing: -12) {
-                                    ForEach(moment.prints, id: \.id) { value in
+                                    ForEach(Array(moment.prints.enumerated()), id: \.element.id) { index, value in
                                         if let record = model.records.first(where: { $0.id == value.id }) {
                                             Button {
                                                 reviewing = true
@@ -36,6 +42,10 @@ struct TidyView: View {
                                             } label: {
                                                 printCard(record, kept: value.id == keeper)
                                             }.buttonStyle(.plain)
+                                                .accessibilityLabel("Print \(index + 1) of \(moment.prints.count), \(description(record))")
+                                                .accessibilityValue(value.id == keeper ? "Keep" : "")
+                                                .accessibilityAddTraits(value.id == keeper ? .isSelected : [])
+                                                .accessibilityHint("Choose this print to keep")
                                                 .zIndex(value.id == keeper ? 1 : 0)
                                         }
                                     }
@@ -50,59 +60,73 @@ struct TidyView: View {
                     }
                     if !rejects.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
-                            Text("Rejects").font(.custom("AvenirNextCondensed-Heavy", size: 22))
-                            Text("Tap a print to keep it").font(.custom("AvenirNext-DemiBold", size: 15))
+                            Text("Dark or blurry?").font(.custom("AvenirNextCondensed-Heavy", size: 22))
+                            Text("Tap any print you want to keep.").font(.custom("AvenirNext-DemiBold", size: 15))
                             ScrollView(.horizontal, showsIndicators: false) {
                                 LazyHStack(spacing: -12) {
                                     ForEach(rejects, id: \.self) { id in
                                         if let record = model.records.first(where: { $0.id == id }) {
                                             Button {
-                                                reviewing = true
-                                                rejects.removeAll { $0 == id }
-                                                Task { await model.change(id) { $0.tidyKept = true } }
+                                                save(removing: [], keeping: id)
                                             } label: {
                                                 printCard(record, kept: false)
                                             }.buttonStyle(.plain)
+                                                .accessibilityLabel("Keep \(description(record))")
+                                                .accessibilityHint("Removes this print from Tidy suggestions")
                                         }
                                     }
                                 }.padding(12)
                             }
-                            Button("REMOVE ALL") { keeperToSave = nil; pending = rejects; confirming = true }
+                            Button("REMOVE \(rejects.count)") { keeperToSave = nil; pending = rejects; confirming = true }
                                 .buttonStyle(LabelTape(tape: .red, size: 13))
                         }
                     }
                 }.padding(24)
             }
         }
+        .disabled(saving)
+        .interactiveDismissDisabled(saving)
         .alert("Drawer", isPresented: Binding(get: { model.storageError != nil }, set: { if !$0 { model.storageError = nil } })) {
-            Button("OK") { model.storageError = nil; refresh() }
+            Button("OK") { model.storageError = nil }
         } message: { Text(model.storageError ?? "") }
         .onAppear { refresh() }
         .onDisappear {
-            let chosen = Array(keepers.values)
-            Task { for id in chosen { await model.change(id) { $0.tidyKept = true } } }
+            let chosen = Set(keepers.values)
+            if !chosen.isEmpty { Task { await model.resolveTidy(keeping: chosen) } }
         }
-        .onChange(of: model.tidyMoments.map(\.id) + model.tidyRejects) { _, _ in
-            if !reviewing { refresh() }
-        }
+        .onChange(of: model.tidyMoments) { if !reviewing { refresh() } }
+        .onChange(of: model.tidyRejects) { if !reviewing { refresh() } }
         .alert(DeleteWords.question(videos: 0, photos: pending.count), isPresented: $confirming) {
             Button(DeleteWords.answer(videos: 0, photos: pending.count), role: .destructive) {
-                let ids = pending
-                let keeper = keeperToSave
-                moments.removeAll { moment in moment.prints.contains { ids.contains($0.id) } }
-                rejects.removeAll { ids.contains($0) }
-                Task {
-                    if let keeper { await model.change(keeper) { $0.tidyKept = true } }
-                    await model.deleteFromTidy(ids)
-                }
+                save(removing: pending, keeping: keeperToSave)
             }
             Button("Cancel", role: .cancel) { }
+        }
+    }
+
+    private func save(removing ids: [UUID], keeping keeper: UUID?) {
+        guard !saving else { return }
+        reviewing = true
+        saving = true
+        Task {
+            defer { saving = false }
+            let kept = Set([keeper].compactMap { $0 })
+            guard await model.resolveTidy(removing: Set(ids), keeping: kept) else { return }
+            let decided = kept.union(ids)
+            moments.removeAll { moment in moment.prints.contains { decided.contains($0.id) } }
+            rejects.removeAll { decided.contains($0) }
+            keepers = keepers.filter { !decided.contains($0.value) }
         }
     }
 
     private func refresh() {
         moments = model.tidyMoments
         rejects = model.tidyRejects
+    }
+
+    private func description(_ record: PhotoRecord) -> String {
+        let when = record.capturedAt.formatted(date: .abbreviated, time: .standard)
+        return record.caption.map { "\($0), \(when)" } ?? "photo taken \(when)"
     }
 
     private func printCard(_ record: PhotoRecord, kept: Bool) -> some View {
@@ -115,6 +139,5 @@ struct TidyView: View {
             .overlay(alignment: .bottom) {
                 if kept { Text("KEEP").modifier(Taped(tape: .green, size: 11, lean: -1)).offset(y: 8) }
             }
-            .accessibilityLabel(kept ? "Keep this print" : "Choose this print")
     }
 }

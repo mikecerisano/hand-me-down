@@ -70,7 +70,7 @@ struct Toy3DBody: View {
                 Control("Flash", part: "b1", at: buttons[1].3, radius: 7.5) { model.flashOn.toggle() },
                 Control("Self-timer", part: "b2", at: buttons[2].3, radius: 7.5) { Task { await model.selfTimer(seconds: 10) } },
                 Control("Front camera", part: "b3", at: buttons[3].3, radius: 7.5) { Task { await model.flipCamera() } },
-            ]) {
+            ], flashPart: "b1", backlight: Studio.cherryLight) {
                 Text("Bloop Jr.").font(.system(size: u * 7, weight: .black, design: .rounded)).foregroundStyle(.white)
                     .rotationEffect(.degrees(-6)).fixedSize().position(x: 24 * u, y: 46 * u)
                 ForEach(Array(buttons.enumerated()), id: \.offset) { _, button in
@@ -78,6 +78,11 @@ struct Toy3DBody: View {
                 }
                 Mark.symbol("camera.fill", at: shutter, size: 8, u: u, color: .white.opacity(0.9))
             } live: {
+                // Reverse the dark bolt to white when the yellow key lights red.
+                Mark.symbol("bolt.fill", at: buttons[1].3, size: 5.4, u: u, color: .white)
+                    .opacity(model.flashOn ? 1 : 0)
+                    .animation(.easeOut(duration: 0.14), value: model.flashOn)
+                    .allowsHitTesting(false).accessibilityHidden(true)
                 ScreenAt(model: model, frame: lcd, u: u, style: Self.style)
                 // The face is alive: it grins wider for a moment every time you take a picture.
                 Circle().fill(.white.opacity(0.9)).frame(width: 2 * u, height: 2 * u).position(x: (second.x - 1.6) * u, y: (second.y - 3.4) * u)
@@ -174,7 +179,7 @@ struct Rangefinder3DBody: View {
                 Control("Self-timer", part: "timer", at: timer, radius: 5.5) { Task { await model.selfTimer(seconds: 10) } },
                 Control("Front camera", part: "flip", at: flip, radius: 5.5) { Task { await model.flipCamera() } },
                 .dial("Shutter speed dial", part: "dial-face", at: dial, radius: 9),
-            ], poses: ["knob": model.flashOn ? knobOn : knobOff]) {
+            ], poses: ["knob": model.flashOn ? knobOn : knobOff], flashPart: "knob") {
                 let engraved = Color(white: 0.82)
                 Text("Kestrel II").font(.system(size: u * 6, design: .serif).italic()).foregroundStyle(BodyPalette.ink.opacity(0.85)).fixedSize()
                     .position(x: (finder.housing.maxX + 19) * u, y: (hole.midY - 1) * u)
@@ -190,8 +195,9 @@ struct Rangefinder3DBody: View {
                 Mark.symbol("timer", at: timer, size: 3, u: u)
                 Mark.text("SELF TIMER", at: pt(timer.x, timer.y + 7.4), size: 2.5, u: u, color: engraved)
                 Mark.symbol("arrow.triangle.2.circlepath.camera.fill", at: flip, size: 2.5, u: u)
-                Mark.text("PORTRAIT", at: pt(flip.x, flip.y + 7.4), size: 2.5, u: u, color: engraved)
+                Mark.text("FLIP", at: pt(flip.x, flip.y + 7.4), size: 2.5, u: u, color: engraved)
             } live: {
+                FlashSwitchLight(track: track, u: u, on: model.flashOn)
                 ScreenAt(model: model, frame: view, u: u, style: Self.finder, bare: true)
                 if let window = finder.window { FinderPeek(model: model, frame: window, u: u) }
                 // Bright-line frame corners floating in the finder.
@@ -275,7 +281,7 @@ struct Tough3DBody: View {
                 Control("Review last picture", part: "key4", frame: keys[4]) { Task { await model.reviewLast() } },
                 Control("Date stamp", part: "key5", frame: keys[5]) { model.dateStampOn.toggle() },
                 Control("Front camera", part: "flip", frame: flip) { Task { await model.flipCamera() } },
-            ]) {
+            ], flashPart: "key2") {
                 Text("RHINO WP").font(.custom("DINCondensed-Bold", fixedSize: u * 6.2)).tracking(u * 0.9)
                     .foregroundStyle(Color(white: 0.08)).fixedSize().position(x: kx * u, y: 14.5 * u)
                 Mark.text("WATERPROOF 10m / 33ft  ·  SHOCKPROOF 1.5m  ·  FREEZEPROOF", at: pt(frame.midX, frame.maxY + 4.5), size: 2.1, u: u, weight: .heavy,
@@ -286,6 +292,7 @@ struct Tough3DBody: View {
                     if let symbol = glyphs[index].1 { Mark.symbol(symbol, at: pt(key.midX, key.midY), size: 4.4, u: u, color: Self.yellow) }
                 }
             } live: {
+                Mark.backlitBolt(at: pt(keys[2].midX, keys[2].midY), size: 4.4, u: u, on: model.flashOn)
                 ScreenAt(model: model, frame: lcd, u: u, style: Self.style)
             }
         }
@@ -352,7 +359,7 @@ struct PointAndShoot3DBody: View {
                 Control("Date stamp", part: "date", at: date, radius: 4.2) { model.dateStampOn.toggle() },
                 Control("Self-timer", part: "timer", at: timer, radius: 4.2) { Task { await model.selfTimer(seconds: 10) } },
                 Control("Front camera", part: "flip", at: flip, radius: 4.2) { Task { await model.flipCamera() } },
-            ]) {
+            ], flashPart: "flash") {
                 Mark.text("Vesper 35", at: pt(32, 16), size: 5.1, u: u, weight: .heavy, color: Self.ink)
                 Mark.text("35mm  ·  f/2.8", at: pt(32, 22), size: 2.7, u: u, color: Self.ink.opacity(0.75))
                 // The roll inside, read through the window.

@@ -8,7 +8,15 @@ import SwiftUI
     var storageError: String?
     private(set) var records: [PhotoRecord] = []
     /// Bigger renders for viewing one picture at a time.
-    private(set) var large: [UUID: CGImage] = [:]
+    private(set) var large: [UUID: (key: String, image: CGImage)] = [:]
+    @ObservationIgnored private var redraws: [String: Task<Void, Never>] = [:]
+
+    /// The viewer can keep displaying the previous picture during development, but Share
+    /// can only send the version matching the controls and paper now in hand.
+    func shareImage(for record: PhotoRecord) -> CGImage? {
+        guard let print = large[record.id], print.key == PrintCache.key(record) else { return nil }
+        return print.image
+    }
     enum LoadState { case loading, ready, unavailable }
     private(set) var loadState = LoadState.loading
     /// Small renders of one photo as each camera would have taken it, for choosing a look by eye.
@@ -24,8 +32,10 @@ import SwiftUI
     private(set) var trying: (id: UUID, edits: Edits, image: CGImage)?
     private var wanted: (id: UUID, edits: Edits)?
     private var tryingBusy = false
+    private var trialRevision = 0
 
     func tryOut(_ id: UUID, edits: Edits) {
+        trialRevision &+= 1
         wanted = (id, edits)
         guard !tryingBusy else { return }
         tryingBusy = true
@@ -33,39 +43,55 @@ import SwiftUI
             // Only ever the newest: whatever the finger passed through while one was being drawn is skipped.
             while let next = wanted {
                 wanted = nil
+                let revision = trialRevision
                 guard var record = records.first(where: { $0.id == next.id }), !record.isVideo else { continue }
+                let base = record
                 record.edits = next.edits
                 let url = await library.originalURL(for: record)
-                if let image = await bench.render(record: record, originalAt: url, longEdge: 1000, from: 1000, keepDeveloped: true) {
+                if let image = await bench.render(record: record, originalAt: url, longEdge: 1000, from: 1000, keepDeveloped: true),
+                   revision == trialRevision, stillShows(base) {
                     trying = (next.id, next.edits, image)
                 }
             }
             tryingBusy = false
         }
     }
-    func stopTrying() { wanted = nil; trying = nil }
+    func stopTrying() {
+        trialRevision &+= 1
+        wanted = nil
+        trying = nil
+    }
 
     /// The picture a camera's settings are tried on: the newest photo in the drawer, uncropped and unedited.
     var testPicture: PhotoRecord? {
-        records.filter { !$0.isVideo }.max { $0.capturedAt < $1.capturedAt }
+        records.first { !$0.isVideo }
     }
 
     /// The test picture as a camera takes it with these settings, drawn as the rulers move. Only ever the newest.
     private(set) var tuning: (camera: String, edits: Edits, image: CGImage)?
     private var tuningWanted: (camera: String, edits: Edits)?
     private var tuningBusy = false
+    private var tuningRevision = 0
 
     func tune(_ camera: String, edits: Edits) {
+        tuningRevision &+= 1
+        if tunedOn == testPicture?.id, let saved = tuned[camera], saved.edits == edits.light {
+            tuningWanted = nil
+            tuning = (camera, saved.edits, saved.image)
+            return
+        }
         tuningWanted = (camera, edits.light)
         guard !tuningBusy else { return }
         tuningBusy = true
         Task {
             while let next = tuningWanted {
                 tuningWanted = nil
+                let revision = tuningRevision
                 guard let picture = testPicture else { continue }
-                if let image = await testPrint(from: picture, camera: next.camera, edits: next.edits) {
+                // A draft or a held comparison must never replace the bag's saved preview.
+                if let image = await testPrint(from: picture, camera: next.camera, edits: next.edits),
+                   revision == tuningRevision, testPicture?.id == picture.id {
                     tuning = (next.camera, next.edits, image)
-                    if tunedOn == picture.id { tuned[next.camera] = (next.edits, image) }
                 }
             }
             tuningBusy = false
@@ -89,10 +115,13 @@ import SwiftUI
         }
     }
 
-    /// A camera newly opened starts from its own picture, not from whatever the last one left on the bench.
-    func startTuning() { tuning = nil }
+    func clearTuningDraft() {
+        tuningRevision &+= 1
+        tuningWanted = nil
+        tuning = nil
+    }
 
-    func forgetTuning() { tuning = nil; tuned = [:]; tunedOn = nil; tuningWanted = nil }
+    func forgetTuning() { clearTuningDraft(); tuned = [:]; tunedOn = nil }
 
     /// A print as a camera would have taken it, with only that camera's light settings: no crop, no date.
     func testPrint(from picture: PhotoRecord, camera: String, edits: Edits) async -> CGImage? {
@@ -107,7 +136,7 @@ import SwiftUI
     }
 
     func loadWhole(for record: PhotoRecord) async {
-        guard !record.isVideo, let size = pictureSizes[record.id] else { return }
+        guard !record.isVideo, let size = pictureSizes[record.id], size.width > 0, size.height > 0 else { return }
         var uncropped = record
         var edits = record.edits ?? Edits()
         let turned = edits.quarterTurns % 2 != 0
@@ -120,7 +149,8 @@ import SwiftUI
         let state = "\(record.lookID) \(edits)"
         if let whole, whole.id == record.id, whole.state == state { return }
         let url = await library.originalURL(for: record)
-        guard let image = await thumbnailer.render(record: uncropped, originalAt: url, longEdge: 1800), !Task.isCancelled else { return }
+        guard let image = await thumbnailer.render(record: uncropped, originalAt: url, longEdge: 1800),
+              !Task.isCancelled, stillShows(record) else { return }
         whole = (record.id, state, image)
     }
     /// Pictures taken since the drawer was last looked at. They arrive with a flourish.
@@ -131,18 +161,18 @@ import SwiftUI
     private(set) var tidyMoments: [TidyMoment] = []
     private(set) var tidyRejects: [UUID] = []
 
+    /// Tidy analyses originals. Captions, numbering and visual edits leave the input unchanged.
+    var tidyCandidates: [UUID] { records.compactMap { $0.canTidy ? $0.id : nil } }
+
     /// Runs only while the drawer is on screen. A cancelled pass can resume from its cache.
     func tidy() async {
         let engine = TidyEngine(directory: await library.tidyDirectory())
         let result = await engine.results(for: records, library: library)
         guard !Task.isCancelled else { return }
-        let protected = Set(records.filter { $0.starred == true }.map(\.id))
-        tidyMoments = result.moments.compactMap { moment in
-            let prints = moment.prints.filter { !protected.contains($0.id) }
-            return prints.count > 1 ? TidyMoment(prints: prints) : nil
-        }
+        let eligible = Set(tidyCandidates)
+        tidyMoments = result.moments.compactMap { $0.eligible(in: eligible) }
         let inMoments = Set(tidyMoments.flatMap { $0.prints.map(\.id) })
-        tidyRejects = result.rejects.filter { !protected.contains($0) && !inMoments.contains($0) }
+        tidyRejects = result.rejects.filter { eligible.contains($0) && !inMoments.contains($0) }
     }
 
     let sharePrinter: PhotoStripPrinter
@@ -182,6 +212,12 @@ import SwiftUI
             fresh.formUnion(arrived)
         }
         records = all
+        // A newly starred or kept print leaves Tidy immediately, even during a long rescan.
+        if !tidyMoments.isEmpty || !tidyRejects.isEmpty {
+            let eligible = Set(tidyCandidates)
+            tidyMoments = tidyMoments.compactMap { $0.eligible(in: eligible) }
+            tidyRejects.removeAll { !eligible.contains($0) }
+        }
         if !all.isEmpty { defaults.set(true, forKey: "printsSeen") }
         loadState = .ready
         defaults.set(Date.now, forKey: Self.seenKey)
@@ -196,9 +232,24 @@ import SwiftUI
     /// Called once a fresh picture has finished arriving, so it settles in with the rest.
     func settled(_ id: UUID) { fresh.remove(id) }
 
+    /// On a memory warning keep only what the open print needs, including an active comparison.
+    func releasePreviews(keeping visible: UUID?) {
+        large = large.filter { $0.key == visible }
+        asShot = asShot.filter { $0.key == visible }
+        lookPreviews = lookPreviews.filter { $0.key == visible }
+        previewStates = previewStates.filter { $0.key == visible }
+        if whole?.id != visible { whole = nil }
+        tuned.removeAll()
+        Task { [bench] in await bench.discardDeveloped() }
+    }
+
     /// Keeps the drawer current: a shot still saving when the phone opened appears as soon as it lands.
-    func watch() async {
-        for await _ in NotificationCenter.default.notifications(named: .photoLibraryChanged).map({ _ in () }) {
+    func watch(afterLoading: @MainActor () async -> Void = {}) async {
+        let changes = await library.changes()
+        await reload()
+        await afterLoading()
+        for await _ in changes {
+            guard !Task.isCancelled else { return }
             await reload()
         }
     }
@@ -229,7 +280,8 @@ import SwiftUI
         let url = await library.originalURL(for: record)
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? Double, let height = properties[kCGImagePropertyPixelHeight] as? Double else { return }
+              let width = properties[kCGImagePropertyPixelWidth] as? Double, width > 0,
+              let height = properties[kCGImagePropertyPixelHeight] as? Double, height > 0 else { return }
         // Orientations 5 to 8 are stored on their side.
         let sideways = ((properties[kCGImagePropertyOrientation] as? Int) ?? 1) >= 5
         pictureSizes[record.id] = sideways ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
@@ -248,17 +300,39 @@ import SwiftUI
             let small = original.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
             return LookRenderer.context.createCGImage(small, from: small.extent)
         }.value
+        guard !Task.isCancelled, records.contains(where: { $0.id == record.id }) else { return }
         asShot = [record.id: drawn].compactMapValues { $0 }
     }
 
     func loadLarge(for record: PhotoRecord) async {
-        guard large[record.id] == nil, !record.isVideo else { return }
+        guard !record.isVideo, !Task.isCancelled, stillShows(record) else { return }
+        // First loads belong to the page, so a fast swipe can still cancel them.
+        guard let previous = large[record.id] else {
+            await developLarge(record)
+            return
+        }
+        let key = PrintCache.key(record)
+        guard previous.key != key else { return }
+        // The viewer and the editor can both ask for the same replacement. Keep
+        // the old image visible until one shared render has finished.
+        if let running = redraws[key] {
+            await running.value
+            return
+        }
+        let task = Task { await developLarge(record) }
+        redraws[key] = task
+        await task.value
+        redraws[key] = nil
+    }
+
+    private func developLarge(_ record: PhotoRecord) async {
+        guard !Task.isCancelled, stillShows(record) else { return }
         let url = await library.originalURL(for: record)
         let drawn = await thumbnailer.render(record: record, originalAt: url, longEdge: 1800)
         // Only the print in hand and its neighbours are kept at this size; a long look through the drawer must not fill the phone.
-        guard stillShows(record) else { return }
-        if large.count > 4 { large = large.filter { $0.key == record.id } }
-        large[record.id] = drawn
+        guard !Task.isCancelled, stillShows(record) else { return }
+        if large.count >= 5, large[record.id] == nil { large = [:] }
+        large[record.id] = drawn.map { (PrintCache.key(record), $0) }
     }
 
     /// Changes a photo's look or edits, saves it, and has its pictures redrawn.
@@ -268,30 +342,26 @@ import SwiftUI
         let before = record
         change(&record)
         if record.edits?.isUntouched == true { record.edits = nil }
+        let revision = trialRevision
         // Kept here at once, so a second change made while this one is being saved starts from it and not from the old print.
         records[index] = record
         do {
-            try await library.update(record)
+            try await library.update(record, from: before)
         } catch {
+            if revision == trialRevision { stopTrying() }
             storageError = "Couldn’t save the change to this print."
             await reload()
             return
         }
         // A change of paper alone leaves the picture as it is: nothing to redraw.
         if record.edits == before.edits, record.lookID == before.lookID, record.dateStampOn == before.dateStampOn {
+            if record == before, revision == trialRevision { stopTrying() }
             await reload()
             return
         }
-        // The big picture in hand is redrawn here and swapped in, never cleared and left for the view to ask
-        // for again: the view asked while this change was still being saved, and was told it had one already.
-        if large[id] != nil {
-            let url = await library.originalURL(for: record)
-            let fresh = await thumbnailer.render(record: record, originalAt: url, longEdge: 1800)
-            // Only if nothing has changed it again in the meantime: a later change draws its own.
-            if stillShows(record) { large[id] = fresh }
-        }
+        if large[id] != nil { await loadLarge(for: record) }
         // The real print is here: the quick one steps aside, unless the sliders have moved on since.
-        if trying?.id == id, wanted == nil { trying = nil }
+        if revision == trialRevision, stillShows(record) { stopTrying() }
         // A crop or a change of light changes every look's preview; a change of look alone does not.
         // They stay on the mat until their replacements are drawn: blanking them made every one flicker grey.
         await reload()
@@ -299,19 +369,17 @@ import SwiftUI
 
     /// Writes on a print. Works for videos too, and redraws nothing.
     func write(_ caption: String, on id: UUID) async {
-        guard var record = records.first(where: { $0.id == id }) else { return }
+        guard let index = records.firstIndex(where: { $0.id == id }) else { return }
         let trimmed = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+        let before = records[index]
+        var record = before
         record.caption = trimmed.isEmpty ? nil : String(trimmed.prefix(60))
-        if record.caption == nil && record.memoryTitle == nil { record.memoryComplete = nil }
+        guard before.caption != record.caption else { return }
+        records[index] = record
         do {
-            try await library.update(record)
+            try await library.update(record, from: before)
         } catch {
-            storageError = "Couldn’t save the change to this print."
-            await reload()
-            return
-        }
-        if record.caption == nil && record.memoryTitle == nil {
-            try? await library.addFacts(id) { $0.memoryComplete = nil }
+            storageError = "Couldn’t save the caption on this print."
         }
         await reload()
     }
@@ -362,14 +430,13 @@ import SwiftUI
     /// really taken, where the file says, so it lands among that day's prints.
     @discardableResult func bringIn(_ data: Data, fileExtension: String, camera: String) async -> PhotoRecord? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0 else { return nil }
+        let coordinate = PrintLocation.shared.authorized ? Self.coordinate(source) : nil
         let record = try? await library.add(original: data, fileExtension: fileExtension.lowercased(), capturedAt: Self.dateTaken(source) ?? .now,
                                             cameraID: camera, flashFired: false, dateStampOn: false,
-                                            edits: CameraDefaults.shared.starting(camera, with: nil))
+                                            edits: CameraDefaults.shared.starting(camera, with: nil), coordinate: coordinate)
         if let record {
-            let coordinate = Self.coordinate(source)
             Task(priority: .utility) { [library] in
                 try? await library.numberPrint(record.id)
-                if let coordinate { try? await library.addFacts(record.id) { $0.latitude = coordinate.0; $0.longitude = coordinate.1; $0.memoryComplete = nil } }
             }
         }
         await reload()
@@ -378,12 +445,8 @@ import SwiftUI
 
     private static func coordinate(_ source: CGImageSource) -> (Double, Double)? {
         guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let gps = properties[kCGImagePropertyGPSDictionary] as? [CFString: Any],
-              let lat = gps[kCGImagePropertyGPSLatitude] as? Double,
-              let lon = gps[kCGImagePropertyGPSLongitude] as? Double else { return nil }
-        let south = (gps[kCGImagePropertyGPSLatitudeRef] as? String)?.uppercased() == "S"
-        let west = (gps[kCGImagePropertyGPSLongitudeRef] as? String)?.uppercased() == "W"
-        return (south ? -lat : lat, west ? -lon : lon)
+              let gps = properties[kCGImagePropertyGPSDictionary] as? [CFString: Any] else { return nil }
+        return PrintMemory.coordinate(gps)
     }
 
     private static func dateTaken(_ source: CGImageSource) -> Date? {
@@ -401,17 +464,26 @@ import SwiftUI
         guard let record = records.first(where: { $0.id == id }), !record.isVideo,
               record.memoryComplete != true else { return }
         let url = await library.originalURL(for: record)
-        let found = await Task.detached(priority: .utility) { PrintMemory.inspect(url) }.value
+        guard !Task.isCancelled else { return }
+        let input = PrintMemory.Input(record)
+        let inspection = Task.detached(priority: .utility) { PrintMemory.inspect(url) }
+        guard let found = await inspection.value, !Task.isCancelled else { return }
         var place = record.placeName
         #if DEBUG
         if let fake = UserDefaults.standard.string(forKey: "fakePlace"), !fake.isEmpty { place = fake }
         #endif
+        var resolvedPlace = false
         if place == nil, let lat = record.latitude, let lon = record.longitude {
             place = await PrintMemory.place(latitude: lat, longitude: lon)
+            resolvedPlace = place != nil
         }
+        guard !Task.isCancelled else { return }
         let title = record.caption == nil ? await PrintMemory.phrase(place: place, day: PrintMemory.partOfDay(record.capturedAt), labels: found.labels) : nil
+        // The title can also contain the place. Discard both if access was revoked while writing it.
+        guard !Task.isCancelled, !resolvedPlace || PrintLocation.shared.authorized else { return }
         let savedPlace = place
         try? await library.addFacts(id) { current in
+            guard current.memoryComplete != true, PrintMemory.Input(current) == input else { return }
             current.placeName = savedPlace
             current.peopleCount = found.faces
             if current.caption == nil { current.memoryTitle = title }
@@ -454,9 +526,18 @@ import SwiftUI
         }
     }
 
-    /// Tidy never removes a starred print, even if its suggestions have become stale.
-    func deleteFromTidy(_ ids: [UUID]) async {
-        _ = await delete(Set(ids), protectingStars: true)
+    /// Commit the decision before taking the suggestions off the desk.
+    @discardableResult func resolveTidy(removing ids: Set<UUID> = [], keeping keepers: Set<UUID> = []) async -> Bool {
+        do {
+            let removed = try await library.resolveTidy(removing: ids, keeping: keepers)
+            await didRemove(removed)
+            return true
+        } catch LibraryError.keeperUnavailable {
+            storageError = "Couldn’t open the print you chose to keep. Nothing was removed."
+        } catch {
+            storageError = "Couldn’t save your Tidy choices. Nothing was removed."
+        }
+        return false
     }
 
     /// The next starred print when one is unstarred while looking through the starred pile.
@@ -475,14 +556,10 @@ import SwiftUI
         await delete([record.id])
     }
 
-    @discardableResult func delete(_ ids: Set<UUID>, protectingStars: Bool = false) async -> Bool {
+    @discardableResult func delete(_ ids: Set<UUID>) async -> Bool {
         do {
-            let removed = try await library.delete(ids, protectingStars: protectingStars)
-            for id in removed {
-                large[id] = nil
-                fresh.remove(id)
-            }
-            await reload()
+            let removed = try await library.delete(ids)
+            await didRemove(removed)
             return true
         } catch {
             storageError = "Couldn’t remove the selected prints. They’re still in the drawer."
@@ -490,10 +567,26 @@ import SwiftUI
         }
     }
 
-    /// Exports the finished picture or video. Returns false if Photos access is refused or the save fails.
+    private func didRemove(_ removed: Set<UUID>) async {
+        for id in removed {
+            large[id] = nil
+            asShot[id] = nil
+            pictureSizes[id] = nil
+            lookPreviews[id] = nil
+            previewStates[id] = nil
+            if whole?.id == id { whole = nil }
+            if trying?.id == id || wanted?.id == id { stopTrying() }
+            if tunedOn == id { forgetTuning() }
+            fresh.remove(id)
+        }
+        await reload()
+    }
+
+    /// Keep permission failures separate from missing originals and failed Photos writes.
     /// `plain` saves the picture as the phone saw it, with no camera's look and no fixes: the safe copy.
-    func saveToPhotos(_ record: PhotoRecord, plain: Bool = false) async -> Bool {
-        guard await PHPhotoLibrary.requestAuthorization(for: .addOnly) != .denied else { return false }
+    func saveToPhotos(_ record: PhotoRecord, plain: Bool = false) async -> PhotoSaveResult {
+        let access = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard access == .authorized || access == .limited else { return .noAccess }
         let url = await library.originalURL(for: record)
         if record.isVideo {
             return await Self.addToPhotos(taken: record.capturedAt) { $0.addResource(with: .video, fileURL: url, options: nil) }
@@ -502,27 +595,68 @@ import SwiftUI
         let data = await Task.detached(priority: .userInitiated) { () -> Data? in
             if plain {
                 guard let original = try? renderer.develop(originalAt: url) else { return nil }
-                return LookRenderer.context.jpegRepresentation(of: original, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!, options: [:])
+                // Imported originals can carry GPS and camera metadata. Export only the developed pixels.
+                return LookRenderer.context.jpegRepresentation(of: original.settingProperties([:]),
+                                                               colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!, options: [:])
             }
             return try? renderer.jpeg(of: record, originalAt: url)
         }.value
-        guard let data else { return false }
+        guard let data else { return .unreadable }
         return await Self.addToPhotos(taken: record.capturedAt) { $0.addResource(with: .photo, data: data, options: nil) }
     }
 
     /// Photos runs the change on a queue of its own, so nothing here may belong to the main thread:
     /// a change written inside a main-thread method is checked for that as it runs, and stops the app.
-    private nonisolated static func addToPhotos(taken: Date, _ fill: @escaping @Sendable (PHAssetCreationRequest) -> Void) async -> Bool {
+    private nonisolated static func addToPhotos(taken: Date, _ fill: @escaping @Sendable (PHAssetCreationRequest) -> Void) async -> PhotoSaveResult {
         do {
             try await PHPhotoLibrary.shared().performChanges {
                 let request = PHAssetCreationRequest.forAsset()
                 request.creationDate = taken
                 fill(request)
             }
-            return true
+            return .saved
         } catch {
-            return false
+            return .failed
         }
+    }
+}
+
+enum PhotoSaveResult: Sendable {
+    case saved, noAccess, unreadable, failed
+
+    var message: String {
+        switch self {
+        case .saved: "Saved to Photos."
+        case .noAccess: "Allow HandMeDown to add to Photos in Settings."
+        case .unreadable: "Couldn’t open the original."
+        case .failed: "Photos couldn’t save the copy. Try again."
+        }
+    }
+}
+
+/// Remember only successful saves for this selection. A retry skips those items.
+struct PhotoSaveBatch {
+    let selection: Set<UUID>
+    private(set) var saved: Set<UUID> = []
+    private(set) var failure: PhotoSaveResult?
+
+    init(selection: Set<UUID>) { self.selection = selection }
+
+    var remaining: Set<UUID> { selection.subtracting(saved) }
+
+    mutating func record(_ result: PhotoSaveResult, for id: UUID) {
+        guard selection.contains(id) else { return }
+        if result == .saved {
+            saved.insert(id)
+        } else {
+            failure = result
+        }
+    }
+
+    var message: String {
+        if saved == selection { return "Saved \(saved.count) to Photos." }
+        let reason = failure?.message ?? "Try again."
+        return "Saved \(saved.count) of \(selection.count). \(reason)"
     }
 }
 

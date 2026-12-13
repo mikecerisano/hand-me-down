@@ -311,8 +311,8 @@ extension DeviceCamera: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureA
                 image = image.cropped(to: middle).transformed(by: CGAffineTransform(translationX: 0, y: -middle.minY))
             }
             frameContinuation.yield(CameraFrame(image: image, time: CMSampleBufferGetPresentationTimeStamp(sampleBuffer)))
-        } else {
-            audioContinuation.yield(AudioChunk(buffer: sampleBuffer))
+        } else if output === audioOutput, let chunk = AudioChunk(microphoneSample: sampleBuffer) {
+            audioContinuation.yield(chunk)
         }
     }
 }

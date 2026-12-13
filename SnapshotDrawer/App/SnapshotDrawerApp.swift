@@ -4,6 +4,7 @@ import SwiftUI
 struct SnapshotDrawerApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var services = Services()
+    @State private var unlockCount = 0
 
     var body: some Scene {
         WindowGroup {
@@ -35,9 +36,22 @@ struct SnapshotDrawerApp: App {
                 #endif
             }
             .task { CaptureContext.handOver(still: BodyStills.small(UserDefaults.standard.string(forKey: "camera"))) }
+            // A session can be listed while its originals are still protected. A fresh
+            // subscription gets the outstanding folders again after the phone unlocks.
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+                unlockCount &+= 1
+            }
+            .task(id: unlockCount) {
+                guard PhotoLibrary.scratchDirectory == nil else { return }
+                try? await services.library.finishPendingSaves()
+                await LockScreenShots.collect(into: services.library)
+            }
             // The drawer's prints are read back in while the camera is in hand, so they are there when it opens.
             .task {
                 if let records = try? await services.library.checkedRecords() { await PrintCache.warm(records) }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                PrintCache.releaseMemory()
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in CaptureContext.handOver(still: BodyStills.small(UserDefaults.standard.string(forKey: "camera"))) }
         }
@@ -97,20 +111,10 @@ private struct TurnReader: UIViewControllerRepresentable {
     let camera: any CameraCapturing
 
     init() {
-        #if DEBUG
-        let temporary = FileManager.default.temporaryDirectory
-        // `-library <name>` gives a run its own empty library, so automated runs do not see each other's photos.
-        if let name = UserDefaults.standard.string(forKey: "library") {
-            library = PhotoLibrary(directory: temporary.appending(path: "Library-\(name)"))
-        } else {
-            library = PhotoLibrary.shared()
-        }
-        #else
-        library = PhotoLibrary.shared()
-        #endif
+        library = PhotoLibrary.scratchDirectory.map(PhotoLibrary.init(directory:)) ?? PhotoLibrary.shared()
         camera = Self.makeCamera()
         model = CameraModel(camera: camera, library: library)
-        // Anything taken from the lock screen comes into the drawer.
+        guard PhotoLibrary.scratchDirectory == nil else { return }
         let library = library
         Task {
             // Cameras are given credit for the pictures they took before wear was counted.
@@ -118,7 +122,6 @@ private struct TurnReader: UIViewControllerRepresentable {
             let taken = Dictionary(grouping: records.filter { !$0.isVideo }, by: \.cameraID).mapValues(\.count)
             Wear.catchUp(taken: taken)
         }
-        Task.detached { await LockScreenShots.collect(into: library) }
     }
 
     private static func makeCamera() -> any CameraCapturing {

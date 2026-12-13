@@ -19,6 +19,8 @@ struct CameraScreen: View {
     /// The bodies currently built and waiting, besides the one in hand.
     @State private var mountedIDs: [String] = []
     @State private var settling = false
+    /// A flick can finish before the incoming body has drawn its first frame.
+    @State private var pendingStep: Int?
     @State private var revealed = false
     /// After a swap the still of the new camera stays over the real one for a moment and dissolves away,
     /// so any last difference between the two is never seen as a jump.
@@ -42,6 +44,10 @@ struct CameraScreen: View {
             let landscape = geometry.size.width > geometry.size.height
             // The cameras either side wait just off screen, already built, so a swipe has nothing to load.
             let previous = Finds.shared.camera(after: current.id, by: -1), next = Finds.shared.camera(after: current.id, by: 1)
+            let incoming = drag < 0 ? next : previous
+            let missing = sliding && drag != 0 && stills[incoming.id] == nil ? incoming.id : nil
+            // Keep the current camera in place until there's something to slide in beside it.
+            let travel = sliding && missing == nil ? drag : 0
             // The list of built bodies is only brought up to date a beat after a swap settles, so building
             // the next neighbour along never lands in the middle of the slide.
             let mounted = ([current.id] + mountedIDs.filter { $0 != current.id }).map { CameraCatalog.camera(id: $0) }
@@ -57,9 +63,10 @@ struct CameraScreen: View {
                     CameraBodies.body(for: camera, model: model)
                         .environment(\.bodyIsActive, isCurrent)
                         .environment(\.flashIsOn, model.flashOn && camera.hasFlash)
-                        .environment(\.bodyIsLive, isCurrent && !sliding)
+                        // A partial swipe can be cancelled. Leave the outgoing finder running until the handoff.
+                        .environment(\.bodyIsLive, isCurrent)
                         .environment(\.screenCutout, cutout)
-                        .offset(x: isCurrent ? (sliding ? drag : 0) : camera.id == next.id ? width * 2 : -width * 2)
+                        .offset(x: isCurrent ? travel : camera.id == next.id ? width * 2 : -width * 2)
                         .allowsHitTesting(isCurrent && !sliding)
                         .accessibilityHidden(!isCurrent)
                 }
@@ -76,18 +83,22 @@ struct CameraScreen: View {
                         .frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, 12)
                         .allowsHitTesting(false)
                 }
-                // During a swipe, still pictures of the three cameras slide under the finger, screens dark.
+                // Place the two sides independently. A bag with two cameras has the same neighbour on both sides.
                 if sliding || dissolving {
                     ZStack {
-                        ForEach([previous, current, next], id: \.id) { camera in
-                            // While sliding, only the neighbours are pictures. After the swap, the picture of the
-                            // new camera stays a moment over the real one and dissolves.
-                            if camera.id != current.id || dissolving, let still = stills[camera.id] {
-                                Image(uiImage: still).resizable()
-                                    .offset(x: drag + (camera.id == current.id ? 0 : camera.id == next.id ? width : -width))
+                        if dissolving, let image = stills[current.id] {
+                            Image(uiImage: image).resizable()
+                        } else {
+                            if let image = stills[previous.id] {
+                                Image(uiImage: image).resizable().offset(x: -width).transition(.identity)
+                            }
+                            if let image = stills[next.id] {
+                                Image(uiImage: image).resizable().offset(x: width).transition(.identity)
                             }
                         }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .offset(x: travel)
                     .ignoresSafeArea()
                     .opacity(cover)
                     .allowsHitTesting(false)
@@ -101,7 +112,7 @@ struct CameraScreen: View {
                 guard landscape else {
                     revealed = false
                     // A swipe cut short by the screen turning must not leave the camera pushed aside.
-                    tracking = false; sliding = false; drag = 0
+                    stopSliding()
                     return
                 }
                 // From the lock screen there is no screen turning to wait out, and somebody is waiting to take a picture.
@@ -113,6 +124,12 @@ struct CameraScreen: View {
                 withAnimation(.easeOut(duration: 0.35)) { revealed = true }
                 #endif
             }
+            .task(id: missing) {
+                guard let missing else { return }
+                // A fast second swipe can beat the normal background preparation below.
+                if !mountedIDs.contains(missing) { mountedIDs = [previous.id, current.id, next.id] }
+                await prepareSlide(to: missing, width: width)
+            }
             .task(id: current.id) {
                 // Let the swap finish moving before spending time building the next neighbour.
                 try? await Task.sleep(for: .milliseconds(450))
@@ -121,8 +138,10 @@ struct CameraScreen: View {
                 // With the hand at rest, take the neighbours' pictures for the next swipe, lit as things are now.
                 try? await Task.sleep(for: .milliseconds(700))
                 guard !sliding, !Task.isCancelled else { return }
+                guard previous.id != current.id else { return }
                 BodyStills.matched(previous.id)
                 await Task.yield()
+                guard !sliding, !Task.isCancelled, next.id != previous.id else { return }
                 BodyStills.matched(next.id)
             }
             .simultaneousGesture(
@@ -131,25 +150,26 @@ struct CameraScreen: View {
                 DragGesture(minimumDistance: 8, coordinateSpace: .named("cameraScreen"))
                     .onChanged { value in
                         // Not while a picture is being taken or a video is running: the camera cannot change then.
-                        guard !settling, tracking || model.status == .ready,
+                        guard next.id != current.id, !settling, tracking || model.status == .ready,
                               !TurnGuard.recentlyTurning, !TurnGuard.isOnAControl(value.startLocation) else { return }
                         let dx = value.translation.width, dy = value.translation.height
                         // Only a clearly sideways drag picks the camera up; a press that wandered does not.
                         if !tracking {
                             guard abs(dx) > abs(dy) * 1.3 else { return }
                             tracking = true
-                            beginSliding(previous: previous.id, current: current.id, next: next.id)
+                            beginSliding(previous: previous.id, next: next.id)
                         }
-                        drag = dx
+                        drag = min(width, max(-width, dx))
                     }
                     .onEnded { value in
                         guard tracking else { return }
                         tracking = false
                         let flung = abs(value.predictedEndTranslation.width) > width * 0.5
-                        if abs(drag) > width * 0.28 || flung {
+                        if drag != 0 && (abs(drag) > width * 0.28 || flung) {
                             finish(drag < 0 ? 1 : -1, width: width)
                         } else {
-                            withAnimation(.snappy(duration: 0.2)) { drag = 0 } completion: { sliding = false }
+                            settling = true
+                            withAnimation(.snappy(duration: 0.2)) { drag = 0 } completion: { stopSliding() }
                         }
                     }
             )
@@ -197,7 +217,7 @@ struct CameraScreen: View {
         }
         .onDisappear {
             restoreBrightness()
-            tracking = false; sliding = false; drag = 0
+            stopSliding()
             OrientationLock.set(OrientationLock.free)
             Task { await model.disappear() }
         }
@@ -258,25 +278,62 @@ struct CameraScreen: View {
         brightnessBefore = nil
     }
 
-    /// Takes a still of the camera in hand as it looks this instant, gathers its neighbours', and switches to sliding those.
-    private func beginSliding(previous: String, current: String, next: String) {
-        var gathered: [String: UIImage] = [:]
-        // Nothing is drawn here: taking pictures at this moment made the camera wait before following the finger.
-        gathered[previous] = BodyStills.kept(previous)
-        gathered[next] = BodyStills.kept(next)
-        _ = current
-        stills = gathered
+    private func stopSliding() {
+        model.cancelFinderPreparation()
+        tracking = false
+        settling = false
+        pendingStep = nil
+        sliding = false
+        dissolving = false
+        drag = 0
+        cover = 1
+        stills = [:]
+    }
+
+    private func beginSliding(previous: String, next: String) {
+        // A mounted neighbour with a cached picture follows the finger immediately.
+        stills = [:]
+        for id in [previous, next] where mountedIDs.contains(id) {
+            stills[id] = BodyStills.kept(id)
+        }
         dissolving = false
         cover = 1
         sliding = true
     }
 
+    private func prepareSlide(to id: String, width: CGFloat) async {
+        // Wait only for the requested side. Turning back or leaving the camera cancels this task.
+        for _ in 0..<60 {
+            guard !Task.isCancelled, sliding else { return }
+            if let image = BodyStills.matched(id) {
+                if let step = pendingStep {
+                    pendingStep = nil
+                    drag = 0
+                    stills[id] = image
+                    finish(step, width: width)
+                } else {
+                    withAnimation(.easeOut(duration: 0.08)) { stills[id] = image }
+                }
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(16))
+        }
+        if !Task.isCancelled { stopSliding() }
+    }
+
     /// Slides the neighbouring camera fully into place, then makes it the one in hand.
     private func finish(_ offset: Int, width: CGFloat) {
+        let target = Finds.shared.camera(after: model.camera.id, by: offset)
+        if !settling { model.prepareFinder(for: target) }
         settling = true
+        guard stills[target.id] != nil else {
+            pendingStep = offset
+            return
+        }
         withAnimation(.snappy(duration: 0.22)) {
             drag = offset > 0 ? -width : width
         } completion: {
+            guard sliding, settling else { return }
             let before = model.camera.id
             var instant = Transaction()
             instant.disablesAnimations = true
@@ -288,9 +345,10 @@ struct CameraScreen: View {
             }
             settling = false
             withAnimation(.easeOut(duration: 0.22)) { cover = 0 } completion: {
-                guard !sliding else { return }
+                guard !sliding, model.camera.id == target.id else { return }
                 dissolving = false
                 cover = 1
+                stills = [:]
             }
             if model.camera.id != before {
                 knowsTheWay = true
@@ -319,9 +377,9 @@ struct CameraScreen: View {
 
     /// For assistive actions, which have no drag: slide the next camera in as a swipe would.
     private func swap(by offset: Int) {
-        guard !settling, screenWidth > 0 else { return }
-        beginSliding(previous: Finds.shared.camera(after: model.camera.id, by: -1).id, current: model.camera.id,
-                     next: Finds.shared.camera(after: model.camera.id, by: 1).id)
+        let next = Finds.shared.camera(after: model.camera.id, by: 1).id
+        guard !settling, !tracking, screenWidth > 0, next != model.camera.id else { return }
+        beginSliding(previous: Finds.shared.camera(after: model.camera.id, by: -1).id, next: next)
         drag = offset > 0 ? -1 : 1
         finish(offset, width: screenWidth)
     }

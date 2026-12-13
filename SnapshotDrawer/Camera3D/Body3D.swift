@@ -276,7 +276,9 @@ struct Control {
     /// Everything that is the camera itself, as opposed to the studio around it. It leans with the phone.
     private let body = SCNNode()
 
-    init(width: CGFloat, shell: SCNMaterial, parts: [Part]) {
+    private var flashFace: SCNMaterial?
+
+    init(width: CGFloat, shell: SCNMaterial, parts: [Part], flashPart: String? = nil, backlight: UIImage = Studio.backlight) {
         self.width = width
         Studio.stage(scene)
         scene.rootNode.addChildNode(body)
@@ -295,6 +297,23 @@ struct Control {
         if Studio.isMetal(shell) { shellNode.categoryBitMask = 3 }
         body.addChildNode(shellNode)
         for part in parts where part.relief == nil { add(part) }
+        // The cap moves and depresses with its switch. Its bevel and the other keys keep their shared finish.
+        if let flashPart, let cap = holders[flashPart]?.childNodes.first?.geometry,
+           let face = cap.firstMaterial?.copy() as? SCNMaterial {
+            face.emission.contents = backlight
+            face.emission.intensity = 0
+            cap.firstMaterial = face
+            flashFace = face
+        }
+    }
+
+    func lightFlash(_ on: Bool, animated: Bool = true) {
+        guard let flashFace else { return }
+        SCNTransaction.begin()
+        SCNTransaction.animationDuration = animated ? 0.14 : 0
+        flashFace.diffuse.intensity = on ? 0.12 : 1
+        flashFace.emission.intensity = on ? 0.92 : 0
+        SCNTransaction.commit()
     }
 
     private func point(_ p: CGPoint, z: CGFloat = 0) -> SCNVector3 {
@@ -518,14 +537,15 @@ struct Control {
     /// follow the phone, so an old picture of it would show a different lean and light from the body that
     /// replaces the picture when the swipe ends, and the camera would visibly change shape.
     @discardableResult static func matched(_ id: String) -> UIImage? {
-        if let scene = scenes[id]?() {
-            let lean = Tilt.shared.current
-            SCNTransaction.begin()
-            SCNTransaction.disableActions = true
-            scene.tilt(x: lean.x, y: lean.y)
-            SCNTransaction.commit()
-            SCNTransaction.flush()
-        }
+        // A cached image alone doesn't mean the live camera underneath it is ready to take over.
+        guard let scene = scenes[id]?(), let view = views[id]?(), view.scene === scene.scene,
+              view.window != nil, view.bounds.width > 10, view.bounds.height > 10 else { return nil }
+        let lean = Tilt.shared.current
+        SCNTransaction.begin()
+        SCNTransaction.disableActions = true
+        scene.tilt(x: lean.x, y: lean.y)
+        SCNTransaction.commit()
+        SCNTransaction.flush()
         return capture(id)
     }
 }
@@ -641,6 +661,9 @@ struct Body3D<Print: View, Live: View>: View {
     let controls: [Control]
     /// Where movable parts currently are, in body units.
     var poses: [String: CGPoint] = [:]
+    /// The sliding cap or dedicated key that lights up when flash is enabled.
+    var flashPart: String? = nil
+    var backlight: UIImage = Studio.backlight
     /// Lettering and symbols that never change: baked into the lit surface.
     @ViewBuilder var print: () -> Print
     /// The screen and anything else that changes while the camera is in use.
@@ -689,7 +712,7 @@ struct Body3D<Print: View, Live: View>: View {
                 scene = kept
             } else {
                 let made = build(width, hole)
-                scene = BodyScene(width: width, shell: made.shell, parts: made.parts)
+                scene = BodyScene(width: width, shell: made.shell, parts: made.parts, flashPart: flashPart, backlight: backlight)
                 // Ink spreads a hair on plastic and metal: never the knife edge a screen can draw.
                 let lettering = Decal.image(ZStack(alignment: .topLeading) {
                     print()
@@ -710,6 +733,7 @@ struct Body3D<Print: View, Live: View>: View {
                 BodyStills.forget(id)
             }
             for (name, place) in poses { scene.move(name, to: place) }
+            scene.lightFlash(flashIsOn, animated: false)
             stage = scene
             handle.scene = scene
             BodyStills.note(scene, for: id)
@@ -733,6 +757,11 @@ struct Body3D<Print: View, Live: View>: View {
             TurnGuard.buttons = controls.filter { $0.kind == .press }.map {
                 CGRect(x: ($0.at.x - $0.size.width / 2) * u, y: ($0.at.y - $0.size.height / 2) * u, width: $0.size.width * u, height: $0.size.height * u)
             }
+        }
+        .onChange(of: flashIsOn) { _, on in
+            guard !frozen, flashPart != nil else { return }
+            stage?.lightFlash(on)
+            BodyStills.forget(id)
         }
         .onChange(of: poses) { _, new in
             for (name, place) in new { stage?.move(name, to: place) }
@@ -807,22 +836,6 @@ struct Body3D<Print: View, Live: View>: View {
                 control.held?(down)
             })
             .frame(width: frame.width, height: frame.height)
-            // The flash control glows while the flash is on: the same on every camera, and hard to miss.
-            .background {
-                if control.label == "Flash", flashIsOn {
-                    let shown = CGSize(width: control.size.width * u, height: control.size.height * u)
-                    let round = min(shown.width, shown.height) / 2
-                    RoundedRectangle(cornerRadius: round, style: .continuous)
-                        .fill(Color(red: 1, green: 0.72, blue: 0.2).opacity(0.35))
-                        .overlay(RoundedRectangle(cornerRadius: round, style: .continuous).strokeBorder(Color(red: 1, green: 0.8, blue: 0.3), lineWidth: max(1.5, round * 0.16)))
-                        .shadow(color: Color(red: 1, green: 0.65, blue: 0.1), radius: round * 0.9)
-                        .shadow(color: Color(red: 1, green: 0.65, blue: 0.1).opacity(0.7), radius: round * 0.4)
-                        .frame(width: shown.width, height: shown.height)
-                        .allowsHitTesting(false)
-                        .transition(.opacity)
-                }
-            }
-            .animation(.easeOut(duration: 0.15), value: flashIsOn)
             .position(x: control.at.x * u, y: control.at.y * u)
             .accessibilityIdentifier(control.label)
             .accessibilityValue(control.label == "Flash" ? (flashIsOn ? "On" : "Off") : control.accessibilityValue)
@@ -923,6 +936,32 @@ private struct PressReporting: ButtonStyle {
     }
 }
 
+/// A small pool of light on the switch cap and the bolt engraved beside it.
+struct FlashSwitchLight: View {
+    let track: CGRect
+    let u: CGFloat
+    let on: Bool
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 0.65 * u)
+                .fill(RadialGradient(colors: [Color(red: 1, green: 0.91, blue: 0.44), .orange],
+                                     center: .center, startRadius: 0, endRadius: u * 2.4))
+                .frame(width: 5.2 * u, height: 3.5 * u)
+                .shadow(color: .orange, radius: 0.85 * u)
+                .shadow(color: .orange.opacity(0.8), radius: 1.6 * u)
+                .position(x: (track.maxX - 3.4) * u, y: track.midY * u)
+            Mark.symbol("bolt.fill", at: CGPoint(x: track.maxX + 3.5, y: track.midY), size: 3.1, u: u,
+                        color: Color(red: 1, green: 0.97, blue: 0.7))
+                .shadow(color: .orange, radius: 0.6 * u)
+        }
+        .opacity(on ? 1 : 0)
+        .animation(.easeOut(duration: 0.14), value: on)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 /// Helpers for placing flat lettering and symbols over a 3D body, in body units.
 struct Mark: View {
     enum Kind { case text(String), symbol(String) }
@@ -941,6 +980,15 @@ struct Mark: View {
 
     static func symbol(_ s: String, at: CGPoint, size: CGFloat = 3, u: CGFloat, color: Color = BodyPalette.ink.opacity(0.82)) -> Mark {
         Mark(kind: .symbol(s), at: at, size: size, u: u, color: color)
+    }
+
+    /// Dark ink on the lit cap keeps the bolt readable over the backlight.
+    static func backlitBolt(at: CGPoint, size: CGFloat, u: CGFloat, on: Bool) -> some View {
+        symbol("bolt.fill", at: at, size: size, u: u, color: Color(white: 0.1))
+            .opacity(on ? 1 : 0)
+            .animation(.easeOut(duration: 0.14), value: on)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
     /// The typeface this camera's maker printed with. No two makers shared one.

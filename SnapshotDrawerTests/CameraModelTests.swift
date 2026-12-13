@@ -133,6 +133,28 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
         #expect(lcd.extent.width == 640)
     }
 
+    @Test(arguments: ["instant", "cancel", "silver-brick"])
+    func preparedFinderOnlyAppearsOnTheIntendedCamera(destination: String) async throws {
+        await model.appear()
+        let frame = try LookRenderer().develop(originalAt: fixture("scene.heic"))
+        model.prepareFinder(for: CameraCatalog.camera(id: "instant"))
+        // One frame goes to the incoming Popprint, the next to the outgoing Pixie.
+        await camera.send(frame: frame)
+        await camera.send(frame: frame)
+        for _ in 0..<200 where model.lcdImage == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let outgoing = try #require(model.lcdImage)
+        #expect(outgoing.extent.width > outgoing.extent.height)
+
+        if destination == "cancel" { model.cancelFinderPreparation() }
+        model.select(destination == "cancel" ? "instant" : destination)
+        if destination == "instant" {
+            let incoming = try #require(model.lcdImage)
+            #expect(incoming.extent.width == incoming.extent.height)
+        } else {
+            #expect(model.lcdImage == nil)
+        }
+    }
+
     @Test func renderRequestCarriesRecordSettings() async throws {
         await model.appear()
         model.flashOn = true
@@ -368,6 +390,26 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
         #expect(await library.all().isEmpty)
     }
 
+    @Test func aShortRecordingThatFailsToEncodeNeverFiresTheShutter() async throws {
+        await model.appear()
+        await recorder.set(failOnFinish: true)
+        model.shutterDown()
+        for _ in 0..<100 where model.status != .recording { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(model.status == .recording)
+        try await sendFrame()
+        await model.shutterUp()
+        #expect(model.status == .failed("Video lost"))
+        let events = await camera.events
+        #expect(!events.contains("capture"))
+        #expect(events.contains("audio off") && events.contains("steady off"))
+        #expect(await library.all().isEmpty)
+
+        model.shutterDown()
+        await model.shutterUp()
+        let next = await library.all()
+        #expect(next.count == 1 && next.first?.isVideo == false)
+    }
+
     @Test func openingThePhoneWhileRecordingStillSavesTheClip() async throws {
         await model.appear()
         model.shutterDown()
@@ -377,13 +419,23 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
         #expect(await library.all().first?.isVideo == true)
     }
 
+    private func holdUntilAudioSetup() async throws {
+        model.shutterDown()
+        for _ in 0..<200 {
+            if await camera.settingUpAudio { return }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(await camera.settingUpAudio)
+    }
+
     @Test func lettingGoWhileAVideoIsStillStartingStopsItAndTakesAPictureInstead() async throws {
         await model.appear()
-        await camera.set(audioDelay: .milliseconds(150))
-        model.shutterDown()
-        try await Task.sleep(for: .milliseconds(120))   // held long enough to begin a video, which is slow to start
+        let gate = await camera.pauseAudioStart()
+        defer { gate.finish() }
+        try await holdUntilAudioSetup()
         await model.shutterUp()
-        try await Task.sleep(for: .milliseconds(300))
+        gate.finish()
+        for _ in 0..<200 where model.frameCount == 0 { try await Task.sleep(for: .milliseconds(5)) }
         // A slow, careful press is someone wanting a picture: no video is kept, and they get the picture.
         let kept = await library.all()
         #expect(kept.count == 1)
@@ -391,6 +443,35 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
         let events = await camera.events
         #expect(events.contains("capture"))
         #expect(events.contains("audio off"))
+    }
+
+    @Test func leavingDuringMicrophoneSetupCleansUpBeforeStoppingTheCamera() async throws {
+        await model.appear()
+        let gate = await camera.pauseAudioStart()
+        defer { gate.finish() }
+        try await holdUntilAudioSetup()
+        await model.disappear()
+        let events = await camera.events
+        #expect(Array(events.suffix(4)) == ["audio on", "audio off", "steady off", "stop"])
+        #expect(await recorder.finished)
+        #expect(await library.all().isEmpty)
+        #expect(model.status == .starting)
+        await model.appear()
+        model.shutterDown()
+        await model.shutterUp()
+        #expect(await library.all().count == 1)
+        #expect(model.status == .ready)
+    }
+
+    @Test func leavingBeforeTheFirstVideoFrameDoesNotTakeAnUnrequestedPicture() async throws {
+        await model.appear()
+        model.shutterDown()
+        for _ in 0..<100 where model.status != .recording { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(model.status == .recording)
+        await model.disappear()
+        #expect(await recorder.finished)
+        #expect(await camera.events.contains("capture") == false)
+        #expect(await library.all().isEmpty)
     }
 
     @Test func everyOtherPermissionIsAskedForBeforeTheCameraStarts() async throws {

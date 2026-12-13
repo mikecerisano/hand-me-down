@@ -40,7 +40,8 @@ struct ScrapbookView: View {
     /// A sweep under way: the print it began on, what was picked before it, and whether it picks or unpicks.
     @State private var sweep: (from: UUID, before: Set<UUID>, picks: Bool)?
     @State private var confirmingBin = false
-    @State private var batchMessage: String?
+    @State private var lastSave: PhotoSaveBatch?
+    @State private var saveProgress: String?
     @State private var importNote: String?
     /// Pictures chosen from the phone's own library, on their way to being printed.
     @State private var broughtIn: [PhotosPickerItem] = []
@@ -68,27 +69,30 @@ struct ScrapbookView: View {
                 Task {
                     guard await model.delete(Set(chosen.map(\.id))) else { return }
                     picked = []
-                    batchMessage = nil
+                    lastSave = nil
                 }
             }
             Button("Cancel", role: .cancel) { binOne = nil }
         }
-        .task(id: model.records, priority: .background) {
+        .task(id: model.tidyCandidates, priority: .background) {
             await model.tidy()
         }
         .sheet(isPresented: $showingTidy) { TidyView(model: model) }
         .sheet(isPresented: $showingCredits) { CreditsNote() }
         .onAppear { Feedback.drawer() }
-        .task { await reloadWhenLockScreenShotsArrive() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
             if model.loadState == .unavailable { Task { await model.reload() } }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            // The viewer tracks its own page after the first swipe.
+            if selected == nil { model.releasePreviews(keeping: solo?.id) }
+        }
         .task {
-            await model.reload()
-            #if DEBUG
-            await debugSetUp()
-            #endif
-            await model.watch()
+            await model.watch {
+                #if DEBUG
+                await debugSetUp()
+                #endif
+            }
         }
         .overlay {
             // Looking at a picture is picking its print up off the desk, not going to another screen.
@@ -116,8 +120,13 @@ struct ScrapbookView: View {
             Button("OK") { model.storageError = nil }
         } message: { Text(model.storageError ?? "") }
         .statusBarHidden()
-        // The last print from a camera gone: its label must not leave the drawer showing bare wood.
-        .onChange(of: model.records.count) { _, _ in
+        .onChange(of: picked) { lastSave = nil }
+        // Clear selections and filters that no longer have a print in the drawer.
+        .onChange(of: model.records.count) { _, count in
+            if selecting {
+                picked.formIntersection(model.records.map(\.id))
+                if count == 0 { selecting = false }
+            }
             if let filter, !model.records.contains(where: { $0.cameraID == filter }) { self.filter = nil }
         }
         .onChange(of: model.records.filter { $0.starred == true }.map(\.id)) { _, stars in
@@ -181,9 +190,10 @@ struct ScrapbookView: View {
                                         .accessibilityIdentifier("photo")
                                         .accessibilityLabel("\(record.isVideo ? "Video" : "Photo") taken \(record.capturedAt.formatted(date: .abbreviated, time: .shortened))")
                                         .overlay(alignment: .bottom) {
-                                            if held == record.id && !selecting { holdMenu(record, thumbnail: thumbnail).fixedSize().offset(y: 32).zIndex(10) }
+                                            if held == record.id && !selecting { holdMenu(record).fixedSize().offset(y: 32).zIndex(10) }
                                         }
                                         .accessibilityAddTraits(selecting && picked.contains(record.id) ? .isSelected : [])
+                                        .disabled(saveProgress != nil)
                                         .buttonStyle(PrintPress(held: {
                                             guard !selecting else { return }
                                             held = record.id
@@ -219,12 +229,11 @@ struct ScrapbookView: View {
                             .padding(.bottom, 8)
                         }
                     }
-                    .padding(.top, 74).padding(.bottom, 30)
-                    .safeAreaPadding(.top, Device.hasHinge ? 0 : 34)
+                    .padding(.bottom, 30)
                     .coordinateSpace(.named("desk"))
                     // While picking, a finger swept sideways across the prints picks every one from the first
                     // to wherever it has got to, as in Photos. Up and down still scrolls.
-                    .gesture(SweepRecognizer(enabled: selecting, changed: { start, here in
+                    .gesture(SweepRecognizer(enabled: selecting && saveProgress == nil, changed: { start, here in
                         let order = days.flatMap { $0.records.map(\.id) }
                         if sweep == nil {
                             guard let first = places.print(at: start, among: order) else { return }
@@ -261,11 +270,13 @@ struct ScrapbookView: View {
                 .accessibilityAction(named: "Larger prints") { withAnimation { printWidth = min(Self.largest, printWidth * 1.4) } }
                 .accessibilityAction(named: "Smaller prints") { withAnimation { printWidth = max(Self.smallest, printWidth / 1.4) } }
                 // The slot a lone new print comes out of takes the title's place while it is out.
-                .overlay(alignment: .top) { titleBar.opacity(solo == nil ? 1 : 0).animation(.easeOut(duration: 0.3), value: solo?.id) }
+                .safeAreaInset(edge: .top, spacing: 10) { titleBar.opacity(solo == nil ? 1 : 0).animation(.easeOut(duration: 0.3), value: solo?.id) }
                 .opacity(waitingForSolo && !soloFedOut ? 0 : 1)
                 .animation(.easeOut(duration: 0.5), value: soloFedOut)
             }
         }
+        // Let the scroll view account for the controls' actual height, including wrapped labels and save feedback.
+        .safeAreaInset(edge: .bottom, spacing: 0) { drawerFooter }
         // A tap anywhere puts a held print's menu away. A moment later, so one of the menu's own buttons
         // has done its work first.
         .simultaneousGesture(TapGesture().onEnded {
@@ -275,7 +286,7 @@ struct ScrapbookView: View {
         .overlay {
             if let solo {
                 PrintThumbnail(record: solo, model: model) { thumbnail in
-                    SoloArrival(record: solo, image: model.large[solo.id] ?? thumbnail, fed: { soloFedOut = true }, edit: {
+                    SoloArrival(record: solo, image: model.large[solo.id]?.image ?? thumbnail, fed: { soloFedOut = true }, edit: {
                         presentedSolo.insert(solo.id)
                         model.settled(solo.id)
                         soloFedOut = false
@@ -306,41 +317,6 @@ struct ScrapbookView: View {
                 model.settled(id)
             } else if solo == nil {
                 solo = model.soloArrival
-            }
-        }
-        .overlay(alignment: .bottomTrailing) {
-            if !selecting, solo == nil {
-                // Said in full where there is room; shorter on an upright phone, so none runs off the edge.
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) { drawerLabels(short: false) }
-                    HStack(spacing: 8) { drawerLabels(short: true) }
-                }
-                .padding(16)
-            }
-        }
-        // A camera nobody has noticed yet, lying in the corner of the drawer.
-        .overlay(alignment: .bottomLeading) {
-            if !selecting, solo == nil, turnedUp == nil, let cameras, let lying = Finds.shared.lying(pictures: model.records.count) {
-                Button {
-                    Feedback.print()
-                    // Picked up is found, and in hand: nothing more has to be pressed before it can be used.
-                    Finds.shared.keep(lying.id)
-                    cameras.select(lying.id)
-                    withAnimation(.spring(duration: 0.5, bounce: 0.3)) { turnedUp = lying }
-                } label: {
-                    VStack(spacing: 7) {
-                        FoundCamera(camera: lying, model: cameras, width: widthClass == .compact ? 140 : 190)
-                        Text("WHAT'S THIS?").modifier(Taped(tape: .red, size: 11, lean: 0))
-                    }
-                    // The camera itself is the button, not only the label under it.
-                    .contentShape(Rectangle())
-                    .rotationEffect(.degrees(-7))
-                }
-                .buttonStyle(PrintPress())
-                // On a narrow screen it lies above the row of labels, never across them.
-                .padding(.leading, 20).padding(.bottom, widthClass == .compact ? 70 : 14)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-                .accessibilityLabel("Something is lying in the drawer")
             }
         }
         .overlay {
@@ -381,51 +357,108 @@ struct ScrapbookView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: importNote)
-        .overlay(alignment: .bottom) {
-            if selecting {
-                VStack(spacing: 8) {
-                    if let batchMessage {
-                        Text(batchMessage).font(.custom("AvenirNext-DemiBold", size: 14)).foregroundStyle(Self.ink)
-                    }
-                    HStack(spacing: 12) {
-                        Text(picked.isEmpty ? "Tap or sweep to pick" : "\(picked.count) picked")
-                            .font(.custom("AvenirNext-DemiBold", size: 15)).foregroundStyle(Self.ink)
-                        DrawerShareButton(records: model.records.filter { picked.contains($0.id) }, printer: model.sharePrinter)
-                    }
-                    HStack(spacing: 12) {
-                        Button("SAVE TO PHOTOS") {
-                            let chosen = model.records.filter { picked.contains($0.id) }
-                            Task {
-                                var saved = 0
-                                for record in chosen where await model.saveToPhotos(record) { saved += 1 }
-                                batchMessage = saved == chosen.count ? "Saved \(saved) to Photos." : "Saved \(saved) of \(chosen.count). Check Photos access in Settings."
-                            }
-                        }
-                        .buttonStyle(LabelTape(tape: .green, size: 14, lean: -0.6)).disabled(picked.isEmpty).opacity(picked.isEmpty ? 0.4 : 1)
-                        .accessibilityLabel("Save the picked ones to Photos")
-                        Button(ScrapbookModel.starChoice(model.records.filter { picked.contains($0.id) }) || picked.isEmpty ? "STAR" : "UNSTAR") {
-                            let ids = picked
-                            Task { await model.setStars(ids) }
-                        }
-                        .buttonStyle(LabelTape(tape: .green, size: 14)).disabled(picked.isEmpty).opacity(picked.isEmpty ? 0.4 : 1)
-                        Button("DELETE") { confirmingBin = true }
-                            .buttonStyle(LabelTape(tape: .red, size: 14, lean: 0.8)).disabled(picked.isEmpty).opacity(picked.isEmpty ? 0.4 : 1)
-                            .accessibilityLabel("Delete the picked ones")
-                    }
+    }
+
+    @ViewBuilder private var drawerFooter: some View {
+        if selecting {
+            selectionBar
+        } else if solo == nil {
+            ZStack(alignment: .bottom) {
+                // Said in full where there is room; shorter on an upright phone, so none runs off the edge.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) { drawerLabels(short: false) }
+                    HStack(spacing: 8) { drawerLabels(short: true) }
                 }
-                .padding(.horizontal, 22).padding(.vertical, 12)
-                .background(Color(red: 0.86, green: 0.74, blue: 0.56), in: RoundedRectangle(cornerRadius: 8))
-                .shadow(color: .black.opacity(0.35), radius: 8, y: 4)
-                .padding(.bottom, 18)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                if turnedUp == nil, let cameras, let lying = Finds.shared.lying(pictures: model.records.count) {
+                    Button {
+                        Feedback.print()
+                        // Picked up is found, and in hand: nothing more has to be pressed before it can be used.
+                        Finds.shared.keep(lying.id)
+                        cameras.select(lying.id)
+                        withAnimation(.spring(duration: 0.5, bounce: 0.3)) { turnedUp = lying }
+                    } label: {
+                        VStack(spacing: 7) {
+                            FoundCamera(camera: lying, model: cameras, width: widthClass == .compact ? 140 : 190)
+                            Text("WHAT'S THIS?").modifier(Taped(tape: .red, size: 11, lean: 0))
+                        }
+                        // The camera itself is the button, not only the label under it.
+                        .contentShape(Rectangle())
+                        .rotationEffect(.degrees(-7))
+                    }
+                    .buttonStyle(PrintPress())
+                    // On a narrow screen it lies above the row of labels, never across them.
+                    .padding(.leading, 20).padding(.bottom, widthClass == .compact ? 70 : 14)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .accessibilityLabel("Something is lying in the drawer")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         }
     }
 
-    // These two are functions, not closures in `body`, so that `body` stays quick for the compiler to check.
-    private func reloadWhenLockScreenShotsArrive() async {
-        for await _ in NotificationCenter.default.notifications(named: LockScreenShots.arrived).map({ _ in () }) {
-            await model.reload()
+    private var selectionBar: some View {
+        let chosen = model.records.filter { picked.contains($0.id) }
+        let summary = HStack(spacing: 12) {
+            Text(picked.isEmpty ? "Tap or sweep to pick" : "\(picked.count) picked")
+                .font(.custom("AvenirNext-DemiBold", size: 15)).foregroundStyle(Self.ink)
+            DrawerShareButton(records: chosen, printer: model.sharePrinter)
+        }
+        let retry = lastSave?.remaining.count
+        let save = Button(retry.map { $0 == 0 ? "SAVED  ✓" : "RETRY \($0)" } ?? "SAVE TO PHOTOS") {
+            saveSelection(chosen)
+        }
+            .buttonStyle(LabelTape(tape: .green, size: 14, lean: -0.6))
+            .accessibilityLabel(retry.map { $0 == 0 ? "Saved to Photos" : "Retry \($0) unsaved items" } ?? "Save the picked ones to Photos")
+            .disabled(retry == 0)
+        let otherActions = HStack(spacing: 12) {
+            Button(ScrapbookModel.starChoice(chosen) || picked.isEmpty ? "STAR" : "UNSTAR") {
+                let ids = picked
+                Task { await model.setStars(ids) }
+            }
+            .buttonStyle(LabelTape(tape: .green, size: 14))
+            Button("DELETE") { confirmingBin = true }
+                .buttonStyle(LabelTape(tape: .red, size: 14, lean: 0.8))
+                .accessibilityLabel("Delete the picked ones")
+        }
+
+        return VStack(spacing: 8) {
+            if let message = saveProgress ?? lastSave?.message {
+                Text(message).font(.custom("AvenirNext-DemiBold", size: 14)).foregroundStyle(Self.ink)
+                    .multilineTextAlignment(.center)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) { summary; save; otherActions }
+                VStack(spacing: 8) { summary; HStack(spacing: 12) { save; otherActions } }
+                VStack(spacing: 8) { summary; save; otherActions }
+            }
+            .disabled(picked.isEmpty || saveProgress != nil)
+            .opacity(picked.isEmpty || saveProgress != nil ? 0.6 : 1)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .background(Color(red: 0.86, green: 0.74, blue: 0.56), in: RoundedRectangle(cornerRadius: 8))
+        .shadow(color: .black.opacity(0.35), radius: 8, y: 4)
+        .padding(.bottom, 18)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    private func saveSelection(_ chosen: [PhotoRecord]) {
+        guard saveProgress == nil, !chosen.isEmpty else { return }
+        var batch = lastSave.flatMap { $0.selection == picked ? $0 : nil } ?? PhotoSaveBatch(selection: picked)
+        let pending = chosen.filter { !batch.saved.contains($0.id) }
+        guard !pending.isEmpty else { return }
+        saveProgress = "Saving 1 of \(pending.count)…"
+        Task {
+            for (index, record) in pending.enumerated() {
+                saveProgress = "Saving \(index + 1) of \(pending.count)…"
+                let result = await model.saveToPhotos(record)
+                batch.record(result, for: record.id)
+                if result == .noAccess { break }
+            }
+            saveProgress = nil
+            if picked == batch.selection { lastSave = batch }
+            UIAccessibility.post(notification: .announcement, argument: batch.message)
         }
     }
 
@@ -480,21 +513,15 @@ struct ScrapbookView: View {
     }
     #endif
 
-    @ViewBuilder private func holdMenu(_ record: PhotoRecord, thumbnail: CGImage?) -> some View {
+    @ViewBuilder private func holdMenu(_ record: PhotoRecord) -> some View {
         HStack(spacing: 4) {
             Button(record.starred == true ? "UNSTAR" : "STAR") {
                 held = nil
                 Task { await model.setStar(record.id, to: record.starred != true) }
             }.buttonStyle(LabelTape(tape: .green, size: 11))
-            if let image = thumbnail {
-                ShareLink(item: PrintOnPaper(record: record, image: image), preview: SharePreview("A print from the drawer", image: Image(decorative: image, scale: 1))) { Text("SHARE") }
-                    .buttonStyle(LabelTape(size: 11))
-                    .accessibilityLabel("Share print")
-                    .simultaneousGesture(TapGesture().onEnded { held = nil })
-            } else {
-                Button("SHARE") { }.buttonStyle(LabelTape(size: 11)).disabled(true)
-                    .accessibilityLabel("Share print")
-            }
+            SinglePrintShareButton(record: record, model: model)
+                .buttonStyle(LabelTape(size: 11))
+                .task(id: PrintCache.key(record)) { await model.loadLarge(for: record) }
             Button("SELECT") { held = nil; picked = [record.id]; selecting = true }
                 .buttonStyle(LabelTape(tape: .blue, size: 11))
             Button("DELETE") { held = nil; binOne = record.id; confirmingBin = true }
@@ -560,9 +587,16 @@ struct ScrapbookView: View {
         }
         .foregroundStyle(Self.ink)
         .padding(.horizontal, 26).padding(.top, 10).padding(.bottom, 14)
-        .background(LinearGradient(stops: [.init(color: Color(red: 0.78, green: 0.64, blue: 0.46), location: 0.55),
-                                           .init(color: Color(red: 0.78, green: 0.64, blue: 0.46).opacity(0), location: 1)],
-                                   startPoint: .top, endPoint: .bottom).ignoresSafeArea(edges: .top))
+        .background {
+            // Fade only below the labels, even when the count moves to a second row.
+            let wood = Color(red: 0.78, green: 0.64, blue: 0.46)
+            VStack(spacing: 0) {
+                wood
+                LinearGradient(colors: [wood, wood.opacity(0)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 14)
+            }
+            .ignoresSafeArea(edges: [.top, .horizontal])
+        }
     }
 
     @ViewBuilder private var titleAndCount: some View {
@@ -612,6 +646,7 @@ struct ScrapbookView: View {
         if !model.tidyMoments.isEmpty || !model.tidyRejects.isEmpty {
             Button("TIDY") { held = nil; showingTidy = true }
                 .buttonStyle(LabelTape(tape: .green, size: 12, lean: -0.6))
+                .disabled(saveProgress != nil)
         }
     }
 
@@ -625,6 +660,7 @@ struct ScrapbookView: View {
         }
         .buttonStyle(LabelTape(tape: selecting ? .green : .blue, size: 12, lean: 0.8))
         .accessibilityLabel(selecting ? "Stop selecting" : "Select pictures")
+        .disabled(saveProgress != nil)
     }
 
     private var camerasUsed: [CameraSpec] {
@@ -886,7 +922,12 @@ struct PrintCard: View {
     }
 
     /// What is written under the picture: your own words if you wrote any, otherwise where and when it came from.
-    private var caption: String { Self.caption(for: record) }
+    private var caption: String {
+        if !large, record.caption == nil {
+            return record.capturedAt.formatted(date: .abbreviated, time: .omitted)
+        }
+        return Self.caption(for: record)
+    }
 
     static func caption(for record: PhotoRecord) -> String {
         record.caption ?? "\(CameraCatalog.camera(id: record.cameraID).name) · \(record.capturedAt.formatted(date: .abbreviated, time: .shortened))"

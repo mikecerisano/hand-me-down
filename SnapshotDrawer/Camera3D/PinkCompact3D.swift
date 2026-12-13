@@ -88,6 +88,14 @@ struct PinkCompact3DBody: View {
                 Mark.symbol("arrowtriangle.right.fill", at: CGPoint(x: dial.x - 13.4, y: dial.y), size: 1.5, u: u, color: BodyPalette.legend)
             } live: {
                 ScreenAt(model: model, frame: lcd, u: u, style: Self.screenStyle)
+                // Only the bolt lights up on the shared four-way pad.
+                Mark.symbol("bolt.fill", at: CGPoint(x: pad.x, y: pad.y - arm), size: 3.6, u: u,
+                            color: Color(red: 1, green: 0.97, blue: 0.68))
+                    .shadow(color: .orange, radius: u * 0.35)
+                    .shadow(color: .orange, radius: u * 0.9)
+                    .opacity(model.flashOn ? 1 : 0)
+                    .animation(.easeOut(duration: 0.14), value: model.flashOn)
+                    .allowsHitTesting(false).accessibilityHidden(true)
                 if let window = finder.window { FinderPeek(model: model, frame: window, u: u) }
             }
         }

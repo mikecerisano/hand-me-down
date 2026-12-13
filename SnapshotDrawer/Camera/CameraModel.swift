@@ -12,8 +12,8 @@ private actor LiveRenderer {
         let request: RenderRequest
         /// The camera's own light settings, laid on the frame before its look, as they will be on the picture.
         var light: Edits? = nil
-        /// Whether this picture was asked for at the video's size, to go into a recording.
-        var forVideo = false
+        /// A render can outlive the recording it was requested for.
+        var recording: URL?
     }
 
     private let renderer = LookRenderer()
@@ -120,7 +120,8 @@ private actor LiveRenderer {
     private let holdDelay: Duration
     private let flashCharge: Duration
     private var charging: Task<Void, Never>?
-    private var look: any Look { LookRegistry.look(id: camera.id) }
+    /// A committed swipe borrows one frame from the live stream for the incoming finder.
+    private var incoming: (camera: CameraSpec, image: CIImage?)?
     private let defaults: UserDefaults
     private let renderer = LookRenderer()
     private var liveView: Task<Void, Never>?
@@ -128,11 +129,13 @@ private actor LiveRenderer {
     private var lifecycle: Task<Void, Never>?
     private var wanted = false
     private var running = false
+    /// A delayed shutter release belongs only to the opening it began in.
+    private var session = 0
     private var save: Task<Void, Never>?
     private var hold: Task<Void, Never>?
     private var buttonIsDown = false
     /// The stretch of time whose sound goes into the video being made.
-    private let soundWindow = OSAllocatedUnfairLock<(from: CMTime, until: CMTime)>(initialState: (.zero, .positiveInfinity))
+    private let soundWindow = OSAllocatedUnfairLock<(url: URL, from: CMTime, until: CMTime)?>(initialState: nil)
     /// Whether the video being made has the microphone.
     private var recordedSound = true
     /// Said once each time the app is opened, not after every video: whoever turned it off knows.
@@ -184,8 +187,16 @@ private actor LiveRenderer {
 
     // MARK: Choosing a camera
 
+    func prepareFinder(for target: CameraSpec) {
+        guard status == .ready, target.id != camera.id else { return }
+        incoming = (target, nil)
+    }
+
+    func cancelFinderPreparation() { incoming = nil }
+
     /// Picks up a different camera. Ignored while a picture or a video is being taken.
     func select(_ id: String) {
+        defer { incoming = nil }
         guard status != .saving, status != .recording, !startingRecording else { return }
         camera = CameraCatalog.camera(id: id)
         // A camera picked up is ready to shoot: its film is found already wound on. Winding is for between pictures.
@@ -196,7 +207,7 @@ private actor LiveRenderer {
         finds.carry(camera.id)
         timerRemaining = nil
         // Nothing wearing the last camera's look stays on this camera's screen.
-        lcdImage = nil
+        lcdImage = incoming?.camera.id == camera.id ? incoming?.image : nil
         chargeFlash()
         if status == .reviewing { status = .ready }
     }
@@ -208,7 +219,7 @@ private actor LiveRenderer {
 
     /// Switches between the camera facing away and the one facing you.
     func flipCamera() async {
-        guard running, status == .ready else { return }
+        guard wanted, running, status == .ready, !startingRecording else { return }
         let wantFront = !isFront
         do {
             try await hardware.setFront(wantFront)
@@ -236,13 +247,18 @@ private actor LiveRenderer {
     /// The camera screen has gone: stop the camera, but only after any picture or video being taken is safely stored.
     func disappear() async {
         wanted = false
+        session += 1
+        incoming = nil
         #if !LOCKSCREEN
         PrintLocation.shared.stop()
         #endif
         timerRemaining = nil
         hold?.cancel()
         buttonIsDown = false
-        if status == .recording { await endRecording() }
+        // The session queue can finish adding the microphone after cancellation.
+        // Let the same task take it off again before stopping the camera.
+        if startingRecording { await hold?.value }
+        else if status == .recording { await endRecording(allowStill: false) }
         await reconcile()
     }
 
@@ -261,8 +277,10 @@ private actor LiveRenderer {
         if wanted, !running {
             var access = await hardware.access()
             if access == .undetermined { access = await hardware.requestAccess() }
+            guard wanted else { return }
             guard access == .allowed else { status = .permissionNeeded; return }
             await hardware.askForEverythingElse()
+            guard wanted else { return }
             do {
                 try await hardware.start()
             } catch {
@@ -300,15 +318,18 @@ private actor LiveRenderer {
                 guard let self else { return }
                 guard let job = await self.liveJob() else { continue }
                 guard let picture = await live.render(frame, job) else { continue }
-                if await self.show(picture, for: job) { await recorder.append(picture, at: frame.time) }
+                if await self.show(picture, for: job), let url = job.recording {
+                    await recorder.append(picture, at: frame.time, to: url)
+                }
             }
         }
         soundFeed = Task.detached { [soundWindow] in
             for await chunk in hardware.audio {
                 // The phone's own start and stop chimes are for whoever is holding it, not for the video.
-                let time = CMSampleBufferGetPresentationTimeStamp(chunk.buffer), window = soundWindow.withLock { $0 }
-                guard time >= window.from, time < window.until else { continue }
-                await recorder.appendAudio(chunk)
+                let time = chunk.presentationTimeStamp
+                guard let window = soundWindow.withLock({ $0 }),
+                      time >= window.from, time < window.until else { continue }
+                await recorder.appendAudio(chunk, to: window.url)
             }
         }
     }
@@ -316,11 +337,13 @@ private actor LiveRenderer {
     private func liveJob() -> LiveRenderer.Job? {
         guard running, status == .ready || status == .saving || status == .recording else { return nil }
         liveFrameNumber &+= 1
-        let stamp = dateStampOn && camera.hasDateStamp ? Date.now : nil
-        let own = settings.edits(for: camera.id)
-        return LiveRenderer.Job(look: look, size: status == .recording ? Self.videoSize : lcdSize,
+        // Keep the outgoing picture visible. Once the first new frame is ready, resume as usual.
+        let target = status == .ready && incoming?.image == nil ? incoming?.camera ?? camera : camera
+        let stamp = dateStampOn && target.hasDateStamp ? Date.now : nil
+        let own = settings.edits(for: target.id)
+        return LiveRenderer.Job(look: target.look, size: status == .recording ? Self.videoSize : lcdSize,
                                 request: RenderRequest(flashFired: false, dateStamp: stamp, seed: liveFrameNumber &* 7919, effect: own?.effect ?? 0),
-                                light: own, forVideo: status == .recording)
+                                light: own, recording: status == .recording ? recordingURL : nil)
     }
 
     /// Puts a finished live picture on the screen. Returns whether it should also go into the recording.
@@ -328,9 +351,15 @@ private actor LiveRenderer {
     /// frame decides the video's size.
     private func show(_ picture: CGImage, for job: LiveRenderer.Job) -> Bool {
         guard running, status == .ready || status == .saving || status == .recording else { return false }
-        guard job.look.id == camera.id else { return false }
+        if let recording = job.recording, recording != recordingURL { return false }
+        guard job.look.id == camera.id else {
+            if status == .ready, job.recording == nil, job.look.id == incoming?.camera.id {
+                incoming?.image = CIImage(cgImage: picture)
+            }
+            return false
+        }
         lcdImage = CIImage(cgImage: picture)
-        return job.forVideo && status == .recording
+        return job.recording != nil && status == .recording
     }
 
     // MARK: The shutter
@@ -338,7 +367,7 @@ private actor LiveRenderer {
     /// The shutter went down. A quick press takes a picture when it comes back up; holding it starts a video.
     func shutterDown() {
         // A picture still being shown on the screen never holds up the next one.
-        guard running, !buttonIsDown else { return }
+        guard wanted, running, !buttonIsDown, !startingRecording else { return }
         // Nor does a message: it gives way to the press. (It used to swallow a press of the button on the
         // side of the phone, while a tap on the screen got through.)
         if case .failed = status { status = .ready }
@@ -362,9 +391,9 @@ private actor LiveRenderer {
         guard buttonIsDown else { return }
         buttonIsDown = false
         lastRelease = .now
-        hold?.cancel()
-        // A video is on its way to starting; it will see the button is up and stop itself. Not a photo.
+        // A normal release lets an in-flight start finish. Only leaving the camera cancels it.
         if startingRecording { return }
+        hold?.cancel()
         switch status {
         case .recording: await endRecording()
         case .failed(let message): clearFailureLater(message)
@@ -374,9 +403,10 @@ private actor LiveRenderer {
 
     /// Takes a picture, stores it, shows it briefly, then returns to the live view.
     func shutter() async {
+        guard wanted, !startingRecording else { return }
         guard running else {
             // The camera never started (or was refused). A press tries again instead of capturing.
-            if wanted { await reconcile() }
+            await reconcile()
             return
         }
         switch status {
@@ -410,10 +440,16 @@ private actor LiveRenderer {
             if !flash, await hardware.needsHoldingStill { holdStill = true }
             do {
                 let original = try await hardware.capture(flash: flash)
+                #if !LOCKSCREEN
+                let coordinate = PrintLocation.shared.coordinate
+                #else
+                let coordinate: (Double, Double)? = nil
+                #endif
                 do {
                     saved = try await library.add(original: original.data, fileExtension: original.fileExtension,
                                                   capturedAt: .now, cameraID: cameraID,
-                                                  flashFired: original.flashFired, dateStampOn: stamp, edits: finderCrop)
+                                                  flashFired: original.flashFired, dateStampOn: stamp, edits: finderCrop,
+                                                  coordinate: coordinate)
                 } catch {
                     failure = "Card error"
                 }
@@ -433,17 +469,8 @@ private actor LiveRenderer {
             fail(failure ?? "Camera error")
             return
         }
-        // Numbering and location are recorded after the original is safely saved.
-        #if !LOCKSCREEN
-        let coordinate = PrintLocation.shared.coordinate
-        #else
-        let coordinate: (Double, Double)? = nil
-        #endif
         Task(priority: .utility) { [library] in
             try? await library.numberPrint(record.id)
-            if let coordinate {
-                try? await library.addFacts(record.id) { $0.latitude = coordinate.0; $0.longitude = coordinate.1; $0.memoryComplete = nil }
-            }
         }
         frameCount += 1
         exposures[cameraID, default: 0] += 1
@@ -452,83 +479,101 @@ private actor LiveRenderer {
         // A flash that fired has to charge again.
         if flash { chargeFlash() }
         if wanted, running { await review(record) }
+        else if status == .saving { status = .ready }
     }
 
     // MARK: Video
 
     private func beginRecording() async {
-        guard running, status == .ready || status == .reviewing, !startingRecording else { return }
+        guard wanted, running, status == .ready || status == .reviewing, !startingRecording else { return }
         if status == .reviewing { status = .ready }
+        timerRemaining = nil
         startingRecording = true
-        defer { startingRecording = false }
+        await prepareRecording()
+        startingRecording = false
+        // A release during setup still counts, even if the clip has no frames yet.
+        if status == .recording, !buttonIsDown { await endRecording() }
+    }
+
+    private func prepareRecording() async {
         let url = FileManager.default.temporaryDirectory.appending(path: "recording-\(UUID().uuidString).mov")
         // A video is steadied against shaking hands; stills are not, so the finder shows what they take in.
         await hardware.setSteady(true)
+        guard !Task.isCancelled else { await hardware.setSteady(false); return }
         do {
             try await recorder.start(url: url)
         } catch {
             await hardware.setSteady(false)
-            // Shown until the button is let go, then cleared.
-            status = .failed("Recording error")
+            guard !Task.isCancelled else { return }
+            if buttonIsDown { status = .failed("Recording error") }
+            else { fail("Recording error") }
             return
         }
-        recordedSound = await hardware.startAudio()
-        // Something else (the self-timer) took a picture while the video was starting: call the video off.
-        guard running, status == .ready else {
+        if !Task.isCancelled { recordedSound = await hardware.startAudio() }
+        guard !Task.isCancelled, wanted, running, status == .ready else {
             await hardware.stopAudio()
-            _ = await recorder.finish()
+            _ = try? await recorder.finish()
             await hardware.setSteady(false)
+            try? FileManager.default.removeItem(at: url)
             return
         }
         recordingURL = url
         recordingCamera = camera.id
         recordingSince = .now
         // Sound is kept from just after the start chime has finished.
-        soundWindow.withLock { $0 = (CMClockGetTime(CMClockGetHostTimeClock()) + CMTime(seconds: 0.55, preferredTimescale: 600), .positiveInfinity) }
+        let from = CMClockGetTime(CMClockGetHostTimeClock()) + CMTime(seconds: 0.55, preferredTimescale: 600)
+        soundWindow.withLock { $0 = (url, from, .positiveInfinity) }
         status = .recording
-        // Let go while it was still starting: nobody is left to stop it, so stop it now.
-        if !buttonIsDown { await endRecording() }
     }
 
-    private func endRecording() async {
+    private enum RecordingResult {
+        case saved, noFrames, encoderFailed, storageFailed
+    }
+
+    private func endRecording(allowStill: Bool = true) async {
         guard status == .recording else { return }
+        let startedIn = session
         // And up to the moment before the stop chime.
-        soundWindow.withLock { $0.until = CMClockGetTime(CMClockGetHostTimeClock()) }
+        soundWindow.withLock { $0?.until = CMClockGetTime(CMClockGetHostTimeClock()) }
         status = .saving
         let ran = recordingSince.map { Date().timeIntervalSince($0) } ?? 0
         recordingSince = nil
-        // nil: too short to keep, which is not an error.
-        let work = Task { [hardware, recorder, library, recordingURL, recordingCamera] () -> Bool? in
+        let work = Task { [hardware, recorder, library, recordingURL, recordingCamera] () -> RecordingResult in
             await hardware.stopAudio()
-            let length = await recorder.finish()
             await hardware.setSteady(false)
-            guard let length, let url = recordingURL else { return nil }
+            let length: TimeInterval?
+            do {
+                length = try await recorder.finish()
+            } catch {
+                return .encoderFailed
+            }
+            guard let length else { return .noFrames }
+            guard let url = recordingURL else { return .storageFailed }
             do {
                 _ = try await library.add(movieAt: url, duration: length, capturedAt: .now, cameraID: recordingCamera)
-                return true
+                return .saved
             } catch {
-                return false
+                return .storageFailed
             }
         }
         save = Task { _ = await work.value }
         let stored = await work.value
         save = nil
         recordingURL = nil
-        if stored == nil, ran > 1.5 {
-            // It ran, and nothing came of it: no room left, or the phone took the camera away. Said, never
-            // passed off as a picture.
-            fail("Video lost")
-        } else if stored == nil {
+        switch stored {
+        case .noFrames where ran <= 1.5:
             // A slow, careful press: held just long enough to start a video, let go before there was one.
             // Whoever pressed wanted a picture, and gets it.
             status = .ready
-            await shutter()
-        } else if stored == true {
+            if allowStill, session == startedIn { await shutter() }
+        case .encoderFailed, .noFrames:
+            fail("Video lost")
+        case .saved:
             frameCount += 1
             status = .ready
             // A video with no sound says so, once it is safely kept.
             if !recordedSound, !saidNoSound { saidNoSound = true; fail("No sound: mic is off") }
-        } else {
+        case .storageFailed:
             fail("Card error")
         }
     }
@@ -537,14 +582,15 @@ private actor LiveRenderer {
 
     /// Shows the newest picture on the screen for a moment.
     func reviewLast() async {
-        guard status == .ready, let newest = await library.all().first(where: { !$0.isVideo }), status == .ready else { return }
+        guard status == .ready, let newest = await library.all().first(where: { !$0.isVideo }),
+              wanted, status == .ready, !startingRecording else { return }
         await review(newest)
     }
 
     /// Counts down, then takes a picture. Pressing it again while counting cancels.
     func selfTimer(seconds: Int) async {
         if timerRemaining != nil { timerRemaining = nil; return }
-        guard status == .ready else { return }
+        guard wanted, status == .ready, !startingRecording else { return }
         timerGeneration += 1
         let generation = timerGeneration
         timerRemaining = seconds

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// Everything stored about one photo apart from the original file itself.
@@ -40,9 +41,32 @@ struct PhotoRecord: Codable, Identifiable, Equatable, Sendable {
 
     // The original survives an index rebuild even when its recorded length is lost.
     var isVideo: Bool { duration != nil || originalFilename.lowercased().hasSuffix(".mov") }
+
+    var canTidy: Bool { !isVideo && starred != true && tidyKept != true }
 }
 
 extension PhotoRecord {
+    /// Apply only the controls that moved since the gesture began. A delayed crop
+    /// should leave a more recent light adjustment alone, and vice versa.
+    mutating func applyEdits(_ next: Edits?, from previous: Edits?) {
+        let before = previous ?? Edits()
+        let after = next ?? Edits()
+        var current = edits ?? Edits()
+        if before.brightness != after.brightness { current.brightness = after.brightness }
+        if before.contrast != after.contrast { current.contrast = after.contrast }
+        if before.warmth != after.warmth { current.warmth = after.warmth }
+        if before.effect != after.effect { current.effect = after.effect }
+        if before.aspect != after.aspect { current.aspect = after.aspect }
+        if before.quarterTurns != after.quarterTurns { current.quarterTurns = after.quarterTurns }
+        // Zoom and the centre describe a single crop window.
+        if before.zoom != after.zoom || before.centreX != after.centreX || before.centreY != after.centreY {
+            current.zoom = after.zoom
+            current.centreX = after.centreX
+            current.centreY = after.centreY
+        }
+        edits = current.isUntouched ? nil : current
+    }
+
     /// How this photo is rendered. The noise pattern comes from the id, so it never changes between renders.
     var renderRequest: RenderRequest {
         let bytes = id.uuid
@@ -76,18 +100,24 @@ struct Edits: Codable, Equatable, Sendable {
 
     init() {}
 
-    /// Pictures saved before a setting existed simply do not have it.
+    /// One damaged control must not cost the rest of a print's settings, or the
+    /// other cameras in a saved bag. Ignore that value and keep the others in range.
     init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        brightness = try c.decodeIfPresent(Double.self, forKey: .brightness) ?? 0
-        contrast = try c.decodeIfPresent(Double.self, forKey: .contrast) ?? 0
-        warmth = try c.decodeIfPresent(Double.self, forKey: .warmth) ?? 0
-        quarterTurns = try c.decodeIfPresent(Int.self, forKey: .quarterTurns) ?? 0
-        aspect = try c.decodeIfPresent(Double.self, forKey: .aspect)
-        zoom = try c.decodeIfPresent(Double.self, forKey: .zoom) ?? 1
-        centreX = try c.decodeIfPresent(Double.self, forKey: .centreX) ?? 0.5
-        centreY = try c.decodeIfPresent(Double.self, forKey: .centreY) ?? 0.5
-        effect = try c.decodeIfPresent(Double.self, forKey: .effect) ?? 0
+        guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
+        func value(_ key: CodingKeys, in range: ClosedRange<Double> = -1...1, fallback: Double = 0) -> Double {
+            guard let number = try? c.decode(Double.self, forKey: key), number.isFinite else { return fallback }
+            return min(range.upperBound, max(range.lowerBound, number))
+        }
+        brightness = value(.brightness)
+        contrast = value(.contrast)
+        warmth = value(.warmth)
+        let turns = (try? c.decode(Int.self, forKey: .quarterTurns)) ?? 0
+        quarterTurns = (turns % 4 + 4) % 4
+        aspect = (try? c.decode(Double.self, forKey: .aspect)).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        zoom = value(.zoom, in: 1...4, fallback: 1)
+        centreX = value(.centreX, in: 0...1, fallback: 0.5)
+        centreY = value(.centreY, in: 0...1, fallback: 0.5)
+        effect = value(.effect)
     }
 
     var isUntouched: Bool { self == Edits() }
@@ -118,12 +148,18 @@ struct Edits: Codable, Equatable, Sendable {
 
     /// The part of a (turned) picture of this size that the crop keeps.
     func cropRect(in size: CGSize) -> CGRect {
-        let shape = aspect ?? Double(size.width / size.height)
+        guard size.width.isFinite, size.height.isFinite, size.width >= 1, size.height >= 1 else { return .zero }
+        let shape = aspect.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? Double(size.width / size.height)
         var width = Double(size.width), height = width / shape
         if height > Double(size.height) { height = Double(size.height); width = height * shape }
         width /= max(1, zoom); height /= max(1, zoom)
         let x = min(max(centreX * Double(size.width) - width / 2, 0), Double(size.width) - width)
         let y = min(max(centreY * Double(size.height) - height / 2, 0), Double(size.height) - height)
-        return CGRect(x: x.rounded(), y: y.rounded(), width: width.rounded(), height: height.rounded())
+        // Rounding a half-pixel origin and width up together could put a column outside the image.
+        let pixelsWide = min(floor(size.width), max(1, width.rounded()))
+        let pixelsHigh = min(floor(size.height), max(1, height.rounded()))
+        return CGRect(x: min(x.rounded(), floor(size.width) - pixelsWide),
+                      y: min(y.rounded(), floor(size.height) - pixelsHigh),
+                      width: pixelsWide, height: pixelsHigh)
     }
 }

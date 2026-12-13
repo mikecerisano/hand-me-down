@@ -1,5 +1,28 @@
 import SwiftUI
 
+/// The drawer's hold menu and the viewer both share the same print, or the actual movie.
+struct SinglePrintShareButton: View {
+    let record: PhotoRecord
+    let model: ScrapbookModel
+
+    var body: some View {
+        if record.isVideo {
+            ShareLink(item: IndividualPrint(record: record, printer: model.sharePrinter),
+                      preview: SharePreview("Video")) { Text("SHARE") }
+                .accessibilityLabel("Share video")
+        } else if let image = model.shareImage(for: record) {
+            let picture = Image(decorative: image, scale: 1)
+            ShareLink(item: PrintOnPaper(record: record, image: image),
+                      preview: SharePreview("A print from the drawer", image: picture)) { Text("SHARE") }
+                .accessibilityLabel("Share print")
+        } else {
+            Button("SHARE") {}
+                .disabled(true).opacity(0.55)
+                .accessibilityLabel("Share print").accessibilityValue("Full-size print unavailable")
+        }
+    }
+}
+
 struct DrawerShareButton: View {
     let records: [PhotoRecord]
     let printer: PhotoStripPrinter

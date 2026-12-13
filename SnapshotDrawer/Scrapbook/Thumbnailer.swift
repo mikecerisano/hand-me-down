@@ -11,6 +11,8 @@ actor Thumbnailer {
     /// The original last developed for the sliders, kept so each step of a drag only has to relight it.
     private var developedKept: (url: URL, edge: CGFloat, image: CGImage)?
 
+    func discardDeveloped() { developedKept = nil }
+
     func render(record: PhotoRecord, originalAt url: URL, longEdge: CGFloat, from: CGFloat = 1800, keepDeveloped: Bool = false) async -> CGImage? {
         guard !Task.isCancelled else { return nil }
         if !record.isVideo, longEdge < from {

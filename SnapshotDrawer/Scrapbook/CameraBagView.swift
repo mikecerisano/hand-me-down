@@ -361,9 +361,14 @@ private struct CameraTuner: View {
         }
         .onAppear {
             draft = saved
-            model.startTuning()
+            model.clearTuningDraft()
             model.tune(camera.id, edits: draft)
         }
+        .onChange(of: model.testPicture?.id) { _, _ in
+            model.clearTuningDraft()
+            model.tune(camera.id, edits: draft)
+        }
+        .onDisappear { model.clearTuningDraft() }
         .statusBarHidden()
     }
 
@@ -429,7 +434,8 @@ private struct CameraTuner: View {
             .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
         } else {
             // The picture drawn ahead when the bag was opened, until one drawn for these rulers arrives.
-            let shown = model.tuning.flatMap { $0.camera == camera.id ? $0.image : nil } ?? model.tuned[camera.id]?.image
+            let shown = model.tuning.flatMap { $0.camera == camera.id ? $0.image : nil }
+                ?? model.tuned[camera.id].flatMap { $0.edits == saved.light ? $0.image : nil }
             Color(white: 0.15).aspectRatio(4 / 3, contentMode: .fit)
                 .overlay {
                     // One not yet drawn comes up out of the dark, never popping in while the bench is still arriving.

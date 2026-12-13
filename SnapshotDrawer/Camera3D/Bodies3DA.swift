@@ -67,7 +67,7 @@ struct SilverBrick3DBody: View {
                 Control("Date stamp", part: "key2", frame: keys[2]) { model.dateStampOn.toggle() },
                 Control("Self-timer", part: "key3", frame: keys[3]) { Task { await model.selfTimer(seconds: 10) } },
                 Control("Flash", frame: track.insetBy(dx: -4, dy: -3)) { model.flashOn.toggle() },
-            ], poses: ["knob": model.flashOn ? knobOn : knobOff]) {
+            ], poses: ["knob": model.flashOn ? knobOn : knobOff], flashPart: "knob") {
                 let navy = Color(red: 0.12, green: 0.16, blue: 0.32)
                 Mark.text("ARGENTA 2.0", at: pt(finder.housing.maxX + 20, 9), size: 4.2, u: u, weight: .heavy, color: navy)
                 Mark.text("DIGITAL STILL CAMERA", at: pt(finder.housing.maxX + 19, 13.7), size: 2, u: u, color: navy)
@@ -194,7 +194,7 @@ struct Disposable3DBody: View {
                 // Winding the film on: about a thumb-stroke and a half, clicking as it goes, until it stops.
                 .wheel("Film wheel", part: "wheel", frame: box(wheel.x - 12, wheel.y - 5.5, 24, 11),
                        turned: { model.wind(by: Double(abs($0) / Self.windTravel)) }, clicked: { Feedback.windClick() }),
-            ]) {
+            ], flashPart: "flash") {
                 Mark.text("EXP.", at: pt(counter.midX, wheel.y + 7.6), size: 1.8, u: u, color: Color(white: 0.5))
 
                 Text("FunSnap").font(.system(size: u * 13, weight: .black, design: .rounded).italic()).fixedSize()
@@ -218,6 +218,7 @@ struct Disposable3DBody: View {
                 Mark.symbol("arrow.triangle.2.circlepath.camera.fill", at: pt(flip.midX, flip.midY), size: 2.6, u: u, color: .white)
             } live: {
                 ScreenAt(model: model, frame: view, u: u, style: Self.finder, bare: true)
+                Mark.backlitBolt(at: flash, size: 5, u: u, on: model.flashOn)
                 let remaining = 27 - model.exposures(on: "disposable") % 28
                 Text("\(remaining)")
                     .font(.system(size: u * 4, weight: .heavy, design: .rounded)).monospacedDigit()
@@ -328,7 +329,7 @@ struct Instant3DBody: View {
                 Control("Flash", frame: track.insetBy(dx: -5, dy: -4)) { model.flashOn.toggle() },
                 Control("Self-timer", part: "timer", at: timer, radius: 6) { Task { await model.selfTimer(seconds: 10) } },
                 Control("Front camera", part: "flip", at: flip, radius: 6) { Task { await model.flipCamera() } },
-            ], poses: ["knob": model.flashOn ? knobOn : knobOff]) {
+            ], poses: ["knob": model.flashOn ? knobOn : knobOff], flashPart: "knob") {
                 Text("Popprint").font(.system(size: u * 6, weight: .black, design: .rounded).italic()).fixedSize()
                     .foregroundStyle(Self.coral).position(x: (door.minX + 20) * u, y: (door.maxY - 8.5) * u)
                 Mark.text("PRINTS LEFT", at: pt(counter.midX, counter.maxY + 2.7), size: 2.0, u: u, color: Color(white: 0.3))
@@ -338,6 +339,7 @@ struct Instant3DBody: View {
                 Mark.symbol("timer", at: timer, size: 3.2, u: u, color: Self.mintDark)
                 Mark.symbol("arrow.triangle.2.circlepath.camera.fill", at: flip, size: 2.7, u: u, color: Self.mintDark)
             } live: {
+                FlashSwitchLight(track: track, u: u, on: model.flashOn)
                 ScreenAt(model: model, frame: view, u: u, style: Self.finder, bare: true)
                 Mark.text("\(10 - model.exposures(on: "instant") % 11)", at: pt(counter.midX, counter.midY), size: 4, u: u, weight: .heavy, color: Color(white: 0.92))
                     .contentTransition(.numericText(countsDown: true))
@@ -496,7 +498,7 @@ struct Camcorder3DBody: View {
                 Control("Review last picture", part: "key2", frame: keys[2]) { Task { await model.reviewLast() } },
                 Control("Self-timer", part: "key3", frame: keys[3]) { Task { await model.selfTimer(seconds: 10) } },
                 Control("Front camera", part: "key4", frame: keys[4]) { Task { await model.flipCamera() } },
-            ]) {
+            ], flashPart: "key0") {
                 let pale = Color(white: 0.78)
                 Mark.text("TAPEMATE", at: pt(panel.midX, panel.maxY - 4.6), size: 3, u: u, weight: .heavy, color: Color(white: 0.2))
                 Mark.text("TapeMate DV", at: pt(rx, 13), size: 3.2, u: u, weight: .heavy, color: pale)
@@ -506,12 +508,13 @@ struct Camcorder3DBody: View {
                     .frame(width: 13.4 * u, height: 13.4 * u).position(x: photo.x * u, y: photo.y * u)
                 Mark.text("PHOTO", at: pt(photo.x, photo.y + 12), size: 2.3, u: u, weight: .heavy, color: pale)
                 Mark.text("REC", at: pt(rx - 1, 61), size: 2.2, u: u, weight: .heavy, color: pale)
-                ForEach(Array(zip(["LIGHT", "DATE", "PLAY", "TIMER", "SELF"], zip(["bolt.fill", "calendar", "play.fill", "timer", "arrow.triangle.2.circlepath.camera.fill"], keys))), id: \.0) { caption, pair in
+                ForEach(Array(zip(["LIGHT", "DATE", "PLAY", "TIMER", "FLIP"], zip(["bolt.fill", "calendar", "play.fill", "timer", "arrow.triangle.2.circlepath.camera.fill"], keys))), id: \.0) { caption, pair in
                     Mark.symbol(pair.0, at: pt(pair.1.midX, pair.1.midY), size: 3.5, u: u, color: Color(white: 0.94))
                     Mark.text(caption, at: pt(pair.1.midX, pair.1.maxY + 3.2), size: 2.8, u: u, weight: .heavy, color: Color(white: 0.88))
                 }
             } live: {
                 ScreenAt(model: model, frame: lcd, u: u, style: style)
+                Mark.backlitBolt(at: pt(keys[0].midX, keys[0].midY), size: 3.5, u: u, on: model.flashOn)
                 let recording = model.status == .recording
                 Circle()
                     .fill(recording ? Color(red: 1, green: 0.15, blue: 0.06) : Color(white: 0.19))

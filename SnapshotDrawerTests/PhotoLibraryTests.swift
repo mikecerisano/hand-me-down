@@ -35,6 +35,34 @@ private func addOne(_ library: PhotoLibrary, bytes: [UInt8] = [1, 2, 3], at date
         #expect(reopened == [record])
     }
 
+    @Test func independentEditsFromTheSamePrintMergeWithoutRevivingOldValues() async throws {
+        let folder = tempDirectory()
+        let library = PhotoLibrary(directory: folder)
+        let initial = try await addOne(library)
+        var caption = initial, look = initial, paper = initial
+        caption.caption = "Thursday night"
+        look.lookID = "bw-rangefinder"
+        look.edits = Edits()
+        look.edits?.warmth = 0.3
+        paper.finish = "worn"
+        paper.finishSeed = 43
+        try await library.update(caption, from: initial)
+        try await library.addFacts(initial.id) { $0.memoryComplete = true }
+        _ = try await library.resolveTidy(removing: [], keeping: [initial.id])
+        try await library.update(look, from: initial)
+        try await library.update(paper, from: initial)
+        let saved = try #require(await PhotoLibrary(directory: folder).all().first)
+        #expect(saved.caption == caption.caption)
+        #expect(saved.lookID == look.lookID && saved.edits == look.edits)
+        #expect(saved.finish == paper.finish && saved.finishSeed == 43)
+        #expect(saved.tidyKept == true && saved.memoryComplete == true)
+        try await library.update(initial, from: caption)
+        let cleared = try #require(await library.all().first)
+        #expect(cleared.caption == nil && cleared.memoryComplete == nil)
+        #expect(cleared.lookID == look.lookID && cleared.finish == paper.finish)
+        #expect(cleared.tidyKept == true)
+    }
+
     @Test func deleteRemovesRecordAndFile() async throws {
         let library = PhotoLibrary(directory: tempDirectory())
         let record = try await addOne(library)
@@ -85,6 +113,68 @@ private func addOne(_ library: PhotoLibrary, bytes: [UInt8] = [1, 2, 3], at date
         #expect(await library.all().isEmpty)
     }
 
+    @Test func tidyChecksTheKeptOriginalBeforeRemovingAnyAlternatives() async throws {
+        let folder = tempDirectory()
+        let library = PhotoLibrary(directory: folder)
+        let keeper = try await addOne(library)
+        let other = try await addOne(library)
+        try FileManager.default.removeItem(at: await library.originalURL(for: keeper))
+        await #expect(throws: LibraryError.keeperUnavailable) {
+            try await library.resolveTidy(removing: [other.id], keeping: [keeper.id])
+        }
+        #expect(await PhotoLibrary(directory: folder).all().count == 2)
+        #expect(try Data(contentsOf: await library.originalURL(for: other)) == Data([1, 2, 3]))
+    }
+
+    @Test func failedTidyLeavesBothTheKeeperDecisionAndAlternativesUnchanged() async throws {
+        let folder = tempDirectory()
+        let library = PhotoLibrary(directory: folder)
+        let keeper = try await addOne(library)
+        let other = try await addOne(library)
+        // A directory in the way forces the atomic write to fail, even with elevated permissions.
+        let index = folder.appending(path: "index.json")
+        let backup = folder.appending(path: "old.json")
+        try FileManager.default.moveItem(at: index, to: backup)
+        try FileManager.default.createDirectory(at: index, withIntermediateDirectories: false)
+        await #expect(throws: LibraryError.writeFailed) {
+            try await library.resolveTidy(removing: [other.id], keeping: [keeper.id])
+        }
+        let unchanged = try await library.checkedRecords()
+        #expect(unchanged.contains(keeper) && unchanged.contains(other))
+        #expect(try Data(contentsOf: await library.originalURL(for: other)) == Data([1, 2, 3]))
+        try FileManager.default.removeItem(at: index)
+        try FileManager.default.moveItem(at: backup, to: index)
+        let removed = try await library.resolveTidy(removing: [other.id], keeping: [keeper.id])
+        #expect(removed == [other.id])
+        let after = try await PhotoLibrary(directory: folder).checkedRecords()
+        #expect(after.map(\.id) == [keeper.id])
+        #expect(after.first?.tidyKept == true)
+    }
+
+    @Test func staleTidySelectionRespectsKeepsStarsAndVideos() async throws {
+        let folder = tempDirectory()
+        let library = PhotoLibrary(directory: folder)
+        let earlier = try await addOne(library)
+        let chosen = try await addOne(library)
+        let starred = try await addOne(library)
+        let other = try await addOne(library)
+        let movie = folder.appending(path: "clip.mov")
+        try Data([1]).write(to: movie)
+        let video = try await library.add(movieAt: movie, duration: 2, capturedAt: .now, cameraID: "camcorder")
+        _ = try await library.resolveTidy(removing: [], keeping: [earlier.id])
+        try await library.setStars([starred.id], to: true)
+        let removed = try await library.resolveTidy(
+            removing: [chosen.id, earlier.id, starred.id, other.id, video.id], keeping: [chosen.id]
+        )
+        #expect(removed == [other.id])
+        let saved = try await PhotoLibrary(directory: folder).checkedRecords()
+        #expect(Set(saved.filter { $0.tidyKept == true }.map(\.id)) == [chosen.id, earlier.id])
+        #expect(saved.count == 4)
+        // A deliberate deletion in the drawer still works.
+        try await library.delete(chosen.id)
+        #expect(await library.all().count == 3)
+    }
+
     @Test func corruptIndexRebuildsFromFiles() async throws {
         let dir = tempDirectory()
         let library = PhotoLibrary(directory: dir)
@@ -102,15 +192,76 @@ private func addOne(_ library: PhotoLibrary, bytes: [UInt8] = [1, 2, 3], at date
         #expect(rebuilt.allSatisfy { abs($0.capturedAt.timeIntervalSinceNow) < 60 })
     }
 
+    @Test func duplicateAndMisdirectedRowsCannotDeleteAnotherPrintsOriginal() async throws {
+        let directory = tempDirectory()
+        let library = PhotoLibrary(directory: directory)
+        let first = try await addOne(library)
+        let second = try await addOne(library)
+        let index = directory.appending(path: "index.json")
+        var rows = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: index)) as? [[String: Any]])
+        rows[0]["originalFilename"] = second.originalFilename
+        rows[1]["caption"] = "Keep this"
+        rows.append(rows[1])
+        try JSONSerialization.data(withJSONObject: rows).write(to: index)
+        let recovered = PhotoLibrary(directory: directory)
+        let restored = try await recovered.checkedRecords()
+        #expect(restored.count == 2)
+        #expect(restored.first { $0.id == first.id }?.originalFilename == first.originalFilename)
+        try await recovered.delete(first.id)
+        let kept = try #require(try await PhotoLibrary(directory: directory).checkedRecords().first)
+        #expect(kept.caption == "Keep this")
+        let original = await recovered.originalURL(for: kept)
+        #expect(try Data(contentsOf: original) == Data([1, 2, 3]))
+    }
+
+    @Test func recoverySkipsFoldersAndLinksAndTidyRejectsAnEmptyKeeper() async throws {
+        let directory = tempDirectory()
+        let library = PhotoLibrary(directory: directory)
+        let first = try await addOne(library)
+        let second = try await addOne(library)
+        let url = await library.originalURL(for: first)
+        try Data().write(to: url)
+        await #expect(throws: LibraryError.keeperUnavailable) {
+            try await library.resolveTidy(removing: [second.id], keeping: [first.id])
+        }
+        let originals = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: originals.appending(path: "\(UUID()).heic"), withIntermediateDirectories: false)
+        try FileManager.default.createSymbolicLink(at: originals.appending(path: "\(UUID()).heic"), withDestinationURL: url)
+        try FileManager.default.removeItem(at: directory.appending(path: "index.json"))
+        let recovered = try await PhotoLibrary(directory: directory).checkedRecords()
+        #expect(recovered.map(\.id) == [second.id])
+    }
+
+    @Test func numberingWaitsForTheCounterThenCatchesUpInSaveOrder() async throws {
+        let directory = tempDirectory()
+        let library = PhotoLibrary(directory: directory)
+        let counter = directory.appending(path: "camera-counts.json")
+        let first = try await addOne(library)
+        let other = try await library.add(original: Data([4]), fileExtension: "jpg", capturedAt: .now,
+                                          cameraID: "instant", flashFired: false, dateStampOn: false, coordinate: (12, -53))
+        let last = try await addOne(library, at: .distantPast)
+        try Data("broken".utf8).write(to: counter)
+        await #expect(throws: DecodingError.self) { try await library.numberPrint(last.id) }
+        #expect(await library.all().allSatisfy { $0.numberPending == true })
+        try JSONEncoder().encode([first.cameraID: 8]).write(to: counter)
+        try await library.numberPrint(last.id)
+        let numbered = try await PhotoLibrary(directory: directory).checkedRecords()
+        #expect(numbered.first { $0.id == first.id }?.printNumber == 9)
+        #expect(numbered.first { $0.id == last.id }?.printNumber == 10)
+        let instant = try #require(numbered.first { $0.id == other.id })
+        #expect(instant.printNumber == 1 && instant.latitude == 12 && instant.longitude == -53)
+    }
+
     @Test func oneDamagedEntryPreservesOtherPrintsAndTheirEditsAcrossTheNextSave() async throws {
         let directory = tempDirectory()
         let library = PhotoLibrary(directory: directory)
-        var good = try await addOne(library)
+        let original = try await addOne(library)
+        var good = original
         good.caption = "The whole table"
         good.lookID = "instant"
         good.edits = Edits()
         good.edits?.warmth = 0.4
-        try await library.update(good)
+        try await library.update(good, from: original)
         try await library.setStars([good.id], to: true)
         let damaged = try await addOne(library)
         let index = directory.appending(path: "index.json")
@@ -175,5 +326,455 @@ private func addOne(_ library: PhotoLibrary, bytes: [UInt8] = [1, 2, 3], at date
         let all = await PhotoLibrary(directory: dir).all()
         #expect(all.count == 1)
         #expect(all.first?.isVideo == false)
+    }
+}
+
+@Suite struct CaptureRecoveryTests {
+    @Test func delayedCropAndSliderChangesMergeAndUndoIndependently() async throws {
+        let folder = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let library = PhotoLibrary(directory: folder)
+        let initial = try await addOne(library)
+        var cropped = initial, warmer = initial, brighter = initial
+        cropped.edits = Edits()
+        cropped.edits?.zoom = 2
+        cropped.edits?.centreX = 0.65
+        cropped.edits?.aspect = 1
+        warmer.edits = Edits()
+        warmer.edits?.warmth = 0.6
+        brighter.edits = Edits()
+        brighter.edits?.brightness = 0.2
+        try await library.update(warmer, from: initial)
+        try await library.update(cropped, from: initial)
+        try await library.update(brighter, from: initial)
+        let saved = try #require(try await PhotoLibrary(directory: folder).checkedRecords().first?.edits)
+        #expect(saved.brightness == 0.2 && saved.warmth == 0.6)
+        #expect(saved.zoom == 2 && saved.aspect == 1 && saved.centreX == 0.65)
+        try await library.update(initial, from: cropped)
+        let restored = try #require(try await library.checkedRecords().first?.edits)
+        #expect(restored.zoom == 1 && restored.centreX == 0.5 && restored.aspect == nil)
+        #expect(restored.warmth == 0.6 && restored.brightness == 0.2)
+    }
+
+    @Test func unreadableAdjustmentsLeaveOtherControlsAndOtherCamerasIntact() throws {
+        let data = Data(#"{"instant":{"brightness":"bad","warmth":0.6,"zoom":false,"aspect":{}},"toy":7,"disposable":{"effect":-0.4}}"#.utf8)
+        let bag = try JSONDecoder().decode([String: Edits].self, from: data)
+        let instant = try #require(bag["instant"])
+        #expect(instant.brightness == 0 && instant.zoom == 1 && instant.aspect == nil && instant.warmth == 0.6)
+        #expect(bag["toy"]?.isUntouched == true)
+        #expect(bag["disposable"]?.effect == -0.4)
+    }
+
+    @Test func blockedIndexPreservesThePhotoAndMovieAcrossRelaunchAndDeletion() async throws {
+        let folder = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let library = PhotoLibrary(directory: folder)
+        let first = try await addOne(library, at: .distantPast)
+        let index = folder.appending(path: "index.json")
+        let backup = folder.appending(path: "previous")
+        try FileManager.default.moveItem(at: index, to: backup)
+        try FileManager.default.createDirectory(at: index, withIntermediateDirectories: false)
+        var edits = Edits()
+        edits.warmth = 0.45
+        let photo = try await library.add(original: Data([6]), fileExtension: "dng", capturedAt: .now,
+                                          cameraID: "instant", flashFired: true, dateStampOn: false,
+                                          edits: edits, coordinate: (13, 48))
+        let source = folder.appending(path: "clip.mov")
+        try Data([5, 4]).write(to: source)
+        let clip = try await library.add(movieAt: source, duration: 1.75, capturedAt: .distantFuture, cameraID: "camcorder")
+        try FileManager.default.removeItem(at: index)
+        try FileManager.default.moveItem(at: backup, to: index)
+
+        let reopened = PhotoLibrary(directory: folder)
+        #expect(try await reopened.checkedRecords() == [clip, photo, first])
+        #expect(try Data(contentsOf: await reopened.originalURL(for: clip)) == Data([5, 4]))
+        try await reopened.delete(photo.id)
+        let pending = folder.appending(path: "Pending")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: pending.path).isEmpty)
+        let again = PhotoLibrary(directory: folder)
+        try await again.finishPendingSaves()
+        #expect(try await again.checkedRecords().map(\.id) == [clip.id, first.id])
+        #expect(try await again.checkedRecords().map(\.printNumber) == [nil, 1])
+    }
+
+    @Test func aMarkerNeedsItsOriginalAndNeverReplacesACommittedEdit() async throws {
+        let folder = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let library = PhotoLibrary(directory: folder)
+        let first = try await library.add(original: Data([1]), fileExtension: "heic", capturedAt: .now,
+                                          cameraID: "unknown", flashFired: true, dateStampOn: false)
+        try await library.setStars([first.id], to: true)
+        let marker = folder.appending(path: "Pending/\(first.id.uuidString).json")
+        try JSONEncoder().encode(first).write(to: marker)
+        let saved = try await PhotoLibrary(directory: folder).checkedRecords()
+        #expect(saved.count == 1 && saved.first?.starred == true)
+        try FileManager.default.removeItem(at: folder.appending(path: "index.json"))
+        #expect(try await PhotoLibrary(directory: folder).checkedRecords() == [first])
+        try FileManager.default.removeItem(at: await library.originalURL(for: first))
+        #expect(try await PhotoLibrary(directory: folder).checkedRecords().isEmpty)
+    }
+
+    @Test func missingFirstIndexNumbersRecoveredCapturesByTimeInsteadOfFilename() async throws {
+        let folder = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for name in ["Pending", "Originals"] {
+            try FileManager.default.createDirectory(at: folder.appending(path: name), withIntermediateDirectories: true)
+        }
+        let early = try #require(UUID(uuidString: "FFFFFFFF-FFFF-4FFF-8FFF-FFFFFFFFFFFF"))
+        let late = try #require(UUID(uuidString: "00000000-0000-4000-8000-000000000000"))
+        for (id, date) in [(early, Date.distantPast), (late, Date.distantFuture)] {
+            let record = PhotoRecord(id: id, capturedAt: date, cameraID: "instant", lookID: "instant",
+                                     flashFired: true, dateStampOn: false, originalFilename: "\(id).heic", numberPending: true)
+            try JSONEncoder().encode(record).write(to: folder.appending(path: "Pending/\(id).json"))
+            try Data([1]).write(to: folder.appending(path: "Originals/\(id).heic"))
+        }
+        try await PhotoLibrary(directory: folder).finishPendingSaves()
+        let stored = try await PhotoLibrary(directory: folder).checkedRecords()
+        #expect(stored.map(\.id) == [late, early])
+        #expect(stored.map(\.printNumber) == [2, 1])
+        #expect(stored.allSatisfy { $0.cameraID == "instant" && $0.flashFired })
+    }
+
+    @Test func rejectedMovieLeavesItsSourceInPlace() async throws {
+        let folder = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let library = PhotoLibrary(directory: folder)
+        let source = folder.appending(path: "clip.mov")
+        try Data([8]).write(to: source)
+        await #expect(throws: LibraryError.writeFailed) {
+            try await library.add(movieAt: source, duration: 0, capturedAt: .now, cameraID: "camcorder")
+        }
+        try Data().write(to: folder.appending(path: "Pending"))
+        await #expect(throws: LibraryError.writeFailed) {
+            try await library.add(movieAt: source, duration: 4, capturedAt: .now, cameraID: "camcorder")
+        }
+        #expect(try Data(contentsOf: source) == Data([8]))
+        #expect(await library.all().isEmpty)
+    }
+
+    @Test func onlyTheSessionCanRecoverOlderUnindexedFilesAndARetryKeepsDrawerEdits() async throws {
+        let folder = tempDirectory(), destination = tempDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            try? FileManager.default.removeItem(at: destination)
+        }
+        let pocket = folder.appending(path: "Library")
+        let shot = try await addOne(PhotoLibrary(directory: pocket))
+        let files = pocket.appending(path: "Originals")
+        let raw = UUID(), video = UUID()
+        try Data([9]).write(to: files.appending(path: "\(raw).dng"))
+        try Data([8, 7]).write(to: files.appending(path: "\(video).mov"))
+        let unexpected = files.appending(path: "\(UUID()).tmp")
+        try Data([4]).write(to: unexpected)
+        #expect(try await PhotoLibrary(directory: pocket).checkedRecords() == [shot])
+        let drawer = PhotoLibrary(directory: destination)
+        #expect(await !LockScreenShots.take(from: folder, into: drawer))
+        let kept = try await drawer.checkedRecords()
+        #expect(Set(kept.map(\.id)) == [raw, video, shot.id])
+        #expect(kept.first { $0.id == video }?.isVideo == true)
+        try await drawer.addFacts(raw) { $0.caption = "Still here" }
+        try FileManager.default.removeItem(at: unexpected)
+        let again = PhotoLibrary(directory: destination)
+        #expect(await LockScreenShots.take(from: folder, into: again))
+        let final = try await again.checkedRecords()
+        #expect(final.count == 3)
+        #expect(final.first { $0.id == raw }?.caption == "Still here")
+        #expect(final.first { $0.id == shot.id }?.printNumber == 1)
+    }
+
+    @Test func deletingDuringAPartialHandoffSurvivesRetriesAndAReleaseFailure() async throws {
+        let folder = tempDirectory(), destination = tempDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            try? FileManager.default.removeItem(at: destination)
+        }
+        let source = PhotoLibrary(directory: folder.appending(path: "Library"))
+        let first = try await addOne(source)
+        let second = try await addOne(source)
+        let missing = await source.originalURL(for: second)
+        try Data().write(to: missing)
+        let drawer = PhotoLibrary(directory: destination)
+        #expect(await !LockScreenShots.take(from: folder, into: drawer))
+        #expect(try await drawer.checkedRecords().map(\.id) == [first.id])
+        try await drawer.delete(first.id)
+
+        try Data([7]).write(to: missing)
+        let again = PhotoLibrary(directory: destination)
+        let released = await LockScreenShots.take(from: folder, into: again) { throw LibraryError.writeFailed }
+        #expect(!released)
+        #expect(try await again.checkedRecords().map(\.id) == [second.id])
+        let original = await source.originalURL(for: first)
+        try Data([3, 2, 1]).write(to: original)
+        #expect(await !LockScreenShots.take(from: folder, into: again))
+        try Data([1, 2, 3]).write(to: original)
+        let final = PhotoLibrary(directory: destination)
+        let finished = await LockScreenShots.take(from: folder, into: final, invalidate: {})
+        #expect(finished)
+        #expect(try await final.checkedRecords().map(\.id) == [second.id])
+        let receipts = destination.appending(path: "Handoffs")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: receipts.path).isEmpty)
+    }
+
+    @Test func conflictingSessionBytesAreNeverReportedAsTransferred() async throws {
+        let folder = tempDirectory(), destination = tempDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            try? FileManager.default.removeItem(at: destination)
+        }
+        let source = PhotoLibrary(directory: folder.appending(path: "Library"))
+        let shot = try await addOne(source)
+        let drawer = PhotoLibrary(directory: destination)
+        #expect(await LockScreenShots.take(from: folder, into: drawer))
+        let original = await source.originalURL(for: shot)
+        try Data([3, 2, 1]).write(to: original)
+        #expect(await !LockScreenShots.take(from: folder, into: drawer))
+        #expect(try Data(contentsOf: original) == Data([3, 2, 1]))
+        #expect(try Data(contentsOf: await drawer.originalURL(for: shot)) == Data([1, 2, 3]))
+    }
+
+    @Test func unindexedOriginalMustMatchBeforeAHandoffCanReplaceIt() async throws {
+        let folder = tempDirectory(), destination = tempDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            try? FileManager.default.removeItem(at: destination)
+        }
+        let source = PhotoLibrary(directory: folder.appending(path: "Library"))
+        let shot = try await addOne(source)
+        let drawer = PhotoLibrary(directory: destination)
+        let saved = try await addOne(drawer)
+        let orphan = await drawer.originalURL(for: shot)
+        for bytes in [Data([7]), Data([4, 5, 6]), Data([1, 2, 3, 4])] {
+            try bytes.write(to: orphan)
+            let reopened = PhotoLibrary(directory: destination)
+            #expect(await !LockScreenShots.take(from: folder, into: reopened))
+            #expect(try Data(contentsOf: orphan) == bytes)
+            #expect(try await reopened.checkedRecords() == [saved])
+        }
+        try Data([1, 2]).write(to: orphan)
+        let retry = PhotoLibrary(directory: destination)
+        #expect(await LockScreenShots.take(from: folder, into: retry))
+        #expect(try Data(contentsOf: orphan) == Data([1, 2, 3]))
+        #expect(try await retry.checkedRecords().count == 2)
+    }
+
+    @Test func aRecoveredPlaceholderGetsTheOriginalCaptureDetailsOnRetry() async throws {
+        let folder = tempDirectory(), destination = tempDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            try? FileManager.default.removeItem(at: destination)
+        }
+        let source = PhotoLibrary(directory: folder.appending(path: "Library"))
+        var crop = Edits()
+        crop.aspect = 1
+        let shot = try await source.add(original: Data([4, 2]), fileExtension: "dng", capturedAt: .distantPast,
+                                        cameraID: "instant", flashFired: true, dateStampOn: false, edits: crop)
+        let originals = destination.appending(path: "Originals")
+        try FileManager.default.createDirectory(at: originals, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: await source.originalURL(for: shot), to: originals.appending(path: shot.originalFilename))
+        let drawer = PhotoLibrary(directory: destination)
+        #expect(try await drawer.checkedRecords().first?.cameraID == "unknown")
+        try await drawer.addFacts(shot.id) {
+            $0.caption = "Kitchen table"
+            $0.starred = true
+            $0.memoryTitle = "Afternoon"
+            $0.peopleCount = 2
+            $0.memoryComplete = true
+        }
+        #expect(await LockScreenShots.take(from: folder, into: drawer))
+        let stored = try await PhotoLibrary(directory: destination).checkedRecords()
+        #expect(stored.count == 1)
+        let restored = try #require(stored.first)
+        #expect(restored.cameraID == "instant" && restored.lookID == "instant")
+        #expect(restored.capturedAt == shot.capturedAt && restored.flashFired && !restored.dateStampOn)
+        #expect(restored.edits == crop && restored.printNumber == 1)
+        #expect(restored.caption == "Kitchen table" && restored.starred == true)
+        #expect(restored.peopleCount == 2)
+        #expect(restored.memoryComplete != true && restored.memoryTitle == nil)
+    }
+
+    @Test func looseFilesKeepDistinctIdentitiesOnReplayAndLinksAreLeftAlone() async throws {
+        let folder = tempDirectory(), destination = tempDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            try? FileManager.default.removeItem(at: destination)
+        }
+        let first = folder.appending(path: "a.heic")
+        let second = folder.appending(path: "b.heic")
+        try Data([6]).write(to: first)
+        try Data([6]).write(to: second)
+        #expect(await LockScreenShots.take(from: folder, into: PhotoLibrary(directory: destination)))
+        // Replay after a crash between writing the drawer and removing the original.
+        try Data([6]).write(to: first)
+        let linked = folder.appending(path: "link.heic")
+        try FileManager.default.createSymbolicLink(at: linked, withDestinationURL: destination.appending(path: "index.json"))
+        let drawer = PhotoLibrary(directory: destination)
+        #expect(await !LockScreenShots.take(from: folder, into: drawer))
+        #expect(try await drawer.checkedRecords().count == 2)
+        #expect(FileManager.default.fileExists(atPath: linked.path))
+        #expect(!FileManager.default.fileExists(atPath: first.path))
+    }
+
+    @Test func aPendingCaptureHoldsTheSessionUntilItsOriginalAppears() async throws {
+        let files = FileManager.default
+        let folder = tempDirectory(), destination = tempDirectory()
+        defer {
+            try? files.removeItem(at: folder)
+            try? files.removeItem(at: destination)
+        }
+        let pocket = folder.appending(path: "Library")
+        let source = PhotoLibrary(directory: pocket)
+        let first = try await addOne(source, at: .distantPast)
+        let next = PhotoRecord(id: UUID(), capturedAt: .now, cameraID: "pink-compact", lookID: "pink-compact",
+                               flashFired: true, dateStampOn: false, originalFilename: "next.heic", numberPending: true)
+        try JSONEncoder().encode(next).write(to: pocket.appending(path: "Pending/\(next.id).json"))
+        let drawer = PhotoLibrary(directory: destination)
+        #expect(await !LockScreenShots.take(from: folder, into: drawer) {
+            Issue.record("Released a session while the next original was unavailable")
+        })
+        #expect(try await drawer.checkedRecords().map(\.id) == [first.id])
+
+        try Data([5, 6]).write(to: await source.originalURL(for: next))
+        let reopened = PhotoLibrary(directory: destination)
+        #expect(await LockScreenShots.take(from: folder, into: reopened, invalidate: {}))
+        let stored = try await reopened.checkedRecords()
+        #expect(stored.map(\.id) == [next.id, first.id])
+        #expect(stored.map(\.printNumber) == [2, 1])
+        #expect(stored.first?.flashFired == true)
+    }
+
+    @Test func aDifferentFileCannotRepairAMissingPhotoWithTheSameID() async throws {
+        let folder = tempDirectory(), destination = tempDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            try? FileManager.default.removeItem(at: destination)
+        }
+        let source = PhotoLibrary(directory: folder.appending(path: "Library"))
+        let shot = try await addOne(source)
+        let drawer = PhotoLibrary(directory: destination)
+        #expect(await LockScreenShots.take(from: folder, into: drawer))
+        let missing = await drawer.originalURL(for: shot)
+        try FileManager.default.removeItem(at: missing)
+        try FileManager.default.removeItem(at: await source.originalURL(for: shot))
+        try FileManager.default.removeItem(at: folder.appending(path: "Library/index.json"))
+        let movie = folder.appending(path: "Library/Originals/\(shot.id).mov")
+        try Data([8, 9]).write(to: movie)
+        #expect(await !LockScreenShots.take(from: folder, into: drawer, invalidate: {}))
+        #expect(!FileManager.default.fileExists(atPath: missing.path))
+        #expect(try Data(contentsOf: movie) == Data([8, 9]))
+    }
+
+    @Test func unlockingAnotherOriginalRequiresAFreshSessionBeforeRelease() async throws {
+        let folder = tempDirectory(), destination = tempDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            try? FileManager.default.removeItem(at: destination)
+        }
+        let source = PhotoLibrary(directory: folder.appending(path: "Library"))
+        let first = try await addOne(source)
+        let starting = try LockScreenShots.Session(folder)
+        let movie = folder.appending(path: "finished.mov")
+        try Data([3, 4]).write(to: movie)
+        let second = try await source.add(movieAt: movie, duration: 1.75, capturedAt: .now, cameraID: "camcorder")
+        let drawer = PhotoLibrary(directory: destination)
+        let stale = await starting.transfer(into: drawer) { Issue.record("Released a changed session") }
+        #expect(!stale)
+        let reopened = PhotoLibrary(directory: destination)
+        let finished = await LockScreenShots.take(from: folder, into: reopened, invalidate: {})
+        #expect(finished)
+        let stored = try await reopened.checkedRecords()
+        #expect(stored.count == 2)
+        #expect(stored.first { $0.id == first.id }?.printNumber == 1)
+        #expect(stored.first { $0.id == second.id }?.duration == 1.75)
+        #expect(try Data(contentsOf: await reopened.originalURL(for: second)) == Data([3, 4]))
+    }
+
+    @Test func aFailedSystemReleaseKeepsLooseOriginalsAvailableForRetry() async throws {
+        let folder = tempDirectory(), destination = tempDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            try? FileManager.default.removeItem(at: destination)
+        }
+        let photo = folder.appending(path: "one.heic")
+        try Data([1, 4, 6]).write(to: photo)
+        let first = PhotoLibrary(directory: destination)
+        let released = await LockScreenShots.take(from: folder, into: first) { throw LibraryError.writeFailed }
+        #expect(!released)
+        #expect(try Data(contentsOf: photo) == Data([1, 4, 6]))
+        let initial = try await first.checkedRecords()
+        #expect(initial.count == 1)
+        let retry = PhotoLibrary(directory: destination)
+        let complete = await LockScreenShots.take(from: folder, into: retry, invalidate: {})
+        #expect(complete)
+        #expect(try await retry.checkedRecords() == initial)
+    }
+
+    @Test func anUnrecognizedLooseMovieKeepsItsSessionAlive() async throws {
+        let folder = tempDirectory(), destination = tempDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            try? FileManager.default.removeItem(at: destination)
+        }
+        let movie = folder.appending(path: "unfinished.MOV")
+        try Data([4, 8]).write(to: movie)
+        let source = PhotoLibrary(directory: folder.appending(path: "Library"))
+        let shot = try await addOne(source)
+        let drawer = PhotoLibrary(directory: destination)
+        let finished = await LockScreenShots.take(from: folder, into: drawer) { Issue.record("Dropped a loose movie") }
+        #expect(!finished)
+        #expect(try Data(contentsOf: movie) == Data([4, 8]))
+        #expect(try await drawer.checkedRecords().map(\.id) == [shot.id])
+    }
+
+    @Test func interruptedLockScreenSaveAndBlockedDrawerIndexRecoverExactlyOnce() async throws {
+        let files = FileManager.default
+        let folder = tempDirectory(), destination = tempDirectory()
+        defer {
+            try? files.removeItem(at: folder)
+            try? files.removeItem(at: destination)
+        }
+        func blockIndex(in directory: URL) throws {
+            let index = directory.appending(path: "index.json")
+            try files.moveItem(at: index, to: directory.appending(path: "previous.json"))
+            try files.createDirectory(at: index, withIntermediateDirectories: false)
+        }
+        func restoreIndex(in directory: URL) throws {
+            let index = directory.appending(path: "index.json")
+            try files.removeItem(at: index)
+            try files.moveItem(at: directory.appending(path: "previous.json"), to: index)
+        }
+
+        let pocket = folder.appending(path: "Library")
+        let source = PhotoLibrary(directory: pocket)
+        let first = try await addOne(source, at: .distantPast)
+        try blockIndex(in: pocket)
+        let last = try await addOne(source, bytes: [5, 7])
+        try restoreIndex(in: pocket)
+
+        let drawer = PhotoLibrary(directory: destination)
+        let original = try await addOne(drawer)
+        try await drawer.numberPrint(original.id)
+        try blockIndex(in: destination)
+        let staging = destination.appending(path: "Handoffs/\(last.id).part")
+        try files.createDirectory(at: staging.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([5]).write(to: staging)
+        let accepted = await LockScreenShots.take(from: folder, into: drawer) {
+            Issue.record("Released a session before the destination index could be committed")
+        }
+        #expect(!accepted)
+        #expect(!files.fileExists(atPath: staging.path))
+        #expect(try Data(contentsOf: await source.originalURL(for: last)) == Data([5, 7]))
+        try restoreIndex(in: destination)
+
+        let reopened = PhotoLibrary(directory: destination)
+        try await reopened.finishPendingSaves()
+        let complete = await LockScreenShots.take(from: folder, into: reopened, invalidate: {})
+        #expect(complete)
+        let after = PhotoLibrary(directory: destination)
+        let rows = try await after.checkedRecords()
+        #expect(rows.count == 3)
+        #expect(rows.first { $0.id == original.id }?.printNumber == 1)
+        #expect(rows.first { $0.id == first.id }?.printNumber == 2)
+        #expect(rows.first { $0.id == last.id }?.printNumber == 3)
+        #expect(try Data(contentsOf: await after.originalURL(for: last)) == Data([5, 7]))
     }
 }

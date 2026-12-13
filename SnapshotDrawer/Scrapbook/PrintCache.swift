@@ -10,8 +10,13 @@ import SwiftUI
     private static var memory = ThumbnailMemory(byteLimit: 32 * 1024 * 1024)
     private static let warmCount = 12
 
+    static func releaseMemory() {
+        memory = ThumbnailMemory(byteLimit: memory.byteLimit)
+    }
+
     private static let folder: URL = {
-        let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appending(path: "Prints")
+        // Warming a scratch drawer prunes its cache. Keep the real drawer out of that pass.
+        let url = (PhotoLibrary.scratchDirectory ?? URL.cachesDirectory).appending(path: "Prints")
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }()

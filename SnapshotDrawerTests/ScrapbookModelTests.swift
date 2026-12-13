@@ -3,6 +3,32 @@ import Foundation
 import Testing
 @testable import SnapshotDrawer
 
+@Suite struct PhotoSaveBatchTests {
+    @Test func retryKeepsSuccessfulPhotosOutOfTheNextAttempt() {
+        let one = UUID(), two = UUID(), three = UUID()
+        var batch = PhotoSaveBatch(selection: [one, two, three])
+        batch.record(.saved, for: one)
+        batch.record(.unreadable, for: two)
+        batch.record(.saved, for: three)
+        #expect(batch.remaining == [two])
+        #expect(batch.message.contains("2 of 3"))
+        #expect(!batch.message.contains("Settings"))
+        batch.record(.saved, for: two)
+        #expect(batch.remaining.isEmpty)
+        #expect(batch.message == "Saved 3 to Photos.")
+    }
+
+    @Test func deniedAccessKeepsUnattemptedItemsForRetry() {
+        let one = UUID(), two = UUID()
+        var batch = PhotoSaveBatch(selection: [one, two])
+        batch.record(.noAccess, for: one)
+        #expect(batch.remaining == [one, two])
+        #expect(batch.message.contains("Settings"))
+        batch.record(.saved, for: UUID())
+        #expect(batch.saved.isEmpty)
+    }
+}
+
 @MainActor @Suite struct ScrapbookModelTests {
     @Test func thumbnailMemoryKeepsRecentPrintsWithinItsByteBudget() throws {
         func image(height: Int) throws -> CGImage {
@@ -27,20 +53,24 @@ import Testing
         #expect(memory.image(for: "c") === small)
     }
 
-    /// A shot still being saved when the phone opens must show up once it lands.
+    /// A shot finishing between the first read and the start of the refresh loop must still appear.
     @Test func aPhotoSavedAfterTheGridLoadedAppears() async throws {
         let library = PhotoLibrary(directory: tempDirectory())
         let model = ScrapbookModel(library: library, defaults: UserDefaults(suiteName: "drawer-\(UUID().uuidString)")!)
-        await model.reload()
-        #expect(model.records.isEmpty)
-        let watching = Task { await model.watch() }
+        let watching = Task {
+            await model.watch {
+                #expect(model.records.isEmpty)
+                do {
+                    let shot = try await library.add(original: Data([1]), fileExtension: "heic", capturedAt: .now,
+                                                     cameraID: "pink-compact", flashFired: false, dateStampOn: true)
+                    try await library.numberPrint(shot.id)
+                } catch { Issue.record(error) }
+            }
+        }
         defer { watching.cancel() }
-        try await Task.sleep(for: .milliseconds(20))
-
-        _ = try await library.add(original: Data([1]), fileExtension: "heic", capturedAt: .now,
-                                  cameraID: "pink-compact", flashFired: false, dateStampOn: true)
-        try await Task.sleep(for: .milliseconds(150))
+        for _ in 0..<100 where model.records.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
         #expect(model.records.count == 1)
+        #expect(model.records.first?.printNumber == 1)
     }
 
     private func add(_ library: PhotoLibrary, at date: Date) async throws -> PhotoRecord {
@@ -134,7 +164,7 @@ import Testing
         await model.reload()
         await model.write("At the beach", on: record.id)
         let written = try #require(model.records.first)
-        #expect(await model.saveToPhotos(written))
+        #expect(await model.saveToPhotos(written) == .saved)
     }
 }
 
@@ -211,7 +241,7 @@ import Testing
         let record = try await library.add(original: Data(contentsOf: fixture("scene.heic")), fileExtension: "heic",
                                            capturedAt: .now, cameraID: "toy", flashFired: false, dateStampOn: false)
         let model = ScrapbookModel(library: library, defaults: UserDefaults(suiteName: "drawer-\(UUID().uuidString)")!)
-        #expect(await model.saveToPhotos(record, plain: true))
+        #expect(await model.saveToPhotos(record, plain: true) == .saved)
     }
 
     @Test func dimLightIsAHighSensorGainOrASlowShutter() {
@@ -233,7 +263,7 @@ import Testing
         #expect(model.records.first?.starred == true)
         var stale = original
         stale.caption = "A day out"
-        try await library.update(stale)
+        try await library.update(stale, from: original)
         let reopened = PhotoLibrary(directory: folder)
         let saved = try #require(await reopened.all().first)
         #expect(saved.starred == true)

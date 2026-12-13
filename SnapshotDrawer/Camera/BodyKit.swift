@@ -105,6 +105,7 @@ struct ScreenSymbols: View {
         switch (kind, family) {
         case (.battery, .phone): height * 2.9
         case (.battery, _): height * 1.9
+        case (.flashOn, .rugged): height * 1.95
         case (.flashOff, .rugged), (.flashOff, .tape), (.flashOn, .tape): height * 3.2
         case (.flashOff, .phone): 0.01
         default: height * 1.1
@@ -518,19 +519,10 @@ extension EnvironmentValues {
 }
 
 extension View {
-    /// Keeps a camera's screen dark while it is being swiped in, then fades the picture up once one wearing
-    /// this camera's own look has arrived and settled. Without it the picture appears out of place and snaps.
+    /// The body still already covers the handoff. Reveal the finder as soon as its own frame arrives.
     func liveFade(model: CameraModel, isLive: Bool, shown: Binding<Bool>) -> some View {
-        task(id: "\(isLive) \(model.camera.id)") {
-            shown.wrappedValue = false
-            guard isLive else { return }
-            while model.lcdImage == nil, !model.status.showsCameraError {
-                try? await Task.sleep(for: .milliseconds(30))
-                if Task.isCancelled { return }
-            }
-            try? await Task.sleep(for: .milliseconds(160))
-            if Task.isCancelled { return }
-            withAnimation(.easeIn(duration: 0.4)) { shown.wrappedValue = true }
+        onChange(of: isLive && (model.lcdImage != nil || model.status.showsCameraError), initial: true) { _, ready in
+            withAnimation(ready ? .easeOut(duration: 0.12) : nil) { shown.wrappedValue = ready }
         }
     }
 }

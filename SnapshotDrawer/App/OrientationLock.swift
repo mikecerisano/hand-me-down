@@ -26,7 +26,8 @@ import UIKit
     static func set(_ newMask: UIInterfaceOrientationMask) {
         mask = newMask
         for scene in scenes {
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: newMask)) { _ in }
+            // UIKit can report a timeout off the main thread. No callback is needed.
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: newMask))
             scene.keyWindow?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
         }
     }

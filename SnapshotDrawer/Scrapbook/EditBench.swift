@@ -217,7 +217,7 @@ struct EditBench: View {
 
     private func commit() {
         let edits = draft
-        Task { await model.change(record.id) { $0.edits = edits } }
+        Task { await model.change(record.id) { $0.applyEdits(edits, from: record.edits) } }
     }
 }
 

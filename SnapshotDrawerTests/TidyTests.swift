@@ -10,16 +10,63 @@ struct TidyTests {
 
     @Test func groupsOnlyCloseAndSimilarPicturesAndPicksTheBest() {
         let a = value(0), b = value(30, score: 3), c = value(61), d = value(20)
-        let groups = TidyGrouping.moments([a, b, c, d]) { x, y in
-            x == d.id || y == d.id ? 1 : 0.1
+        var grouping = TidyGrouping()
+        for picture in [a, d, b, c] {
+            grouping.append(picture) { x, y in x == d.id || y == d.id ? 1 : 0.1 }
         }
+        let groups = grouping.moments
         #expect(groups.count == 1)
         #expect(Set(groups[0].prints.map(\.id)) == Set([a.id, b.id]))
         #expect(groups[0].keeper == b.id)
     }
 
     @Test func unknownDistanceDoesNotGroup() {
-        #expect(TidyGrouping.moments([value(0), value(1)]) { _, _ in nil }.isEmpty)
+        var groups = TidyGrouping()
+        groups.append(value(0)) { _, _ in nil }
+        groups.append(value(1)) { _, _ in nil }
+        #expect(groups.moments.isEmpty)
+    }
+
+    @Test func removingProtectedPrintsRecomputesTheSuggestedKeeper() throws {
+        let first = value(0), best = value(1, score: 3), next = value(2, score: 2)
+        let moment = TidyMoment(prints: [first, best, next])
+        let updated = try #require(moment.eligible(in: [first.id, next.id]))
+        #expect(updated.id == moment.id && updated != moment)
+        #expect(updated.keeper == next.id)
+        #expect(moment.eligible(in: [first.id]) == nil)
+    }
+
+    @Test func exactMinuteCountsButTheNextFrameStartsANewGroup() {
+        let first = value(0), last = value(60), after = value(60.01)
+        var groups = TidyGrouping()
+        var evicted: [UUID] = []
+        for picture in [first, last, after] {
+            groups.append(picture, expire: { evicted.append($0) }) { _, _ in 0 }
+        }
+        #expect(evicted == [first.id, last.id])
+        #expect(groups.moments.map { $0.prints.map(\.id) } == [[first.id, last.id]])
+    }
+
+    @Test func expiringOneGroupLeavesAnotherFromTheSameMinuteOpen() {
+        let a = value(0), b = value(40), c = value(50), d = value(61)
+        var groups = TidyGrouping()
+        var evicted: [UUID] = []
+        for picture in [a, b, c, d] {
+            groups.append(picture, expire: { evicted.append($0) }) { x, y in
+                x == b.id && y == a.id ? 1 : 0
+            }
+        }
+        #expect(evicted == [a.id, c.id])
+        #expect(groups.moments.map { $0.prints.map(\.id) } == [[a.id, c.id], [b.id, d.id]])
+    }
+
+    @Test func closeNeighboursCannotBridgeTwoDifferentPictures() {
+        let a = value(0), b = value(1), c = value(2)
+        var groups = TidyGrouping()
+        for picture in [a, b, c] {
+            groups.append(picture) { x, y in x == c.id && y == b.id ? 1 : 0 }
+        }
+        #expect(groups.moments.map { $0.prints.map(\.id) } == [[a.id, b.id]])
     }
 
     @Test func darkOrVeryUnsharpPicturesAreDuds() {
@@ -63,10 +110,13 @@ struct TidyTests {
         for id in [starred.id, other.id] { try data.write(to: cache.appending(path: "\(id.uuidString).json")) }
         let model = ScrapbookModel(library: library, defaults: UserDefaults(suiteName: "tidy-\(UUID())")!)
         await model.reload()
+        #expect(model.tidyCandidates == [other.id])
+        await model.write("Behind the library", on: other.id)
+        #expect(model.tidyCandidates == [other.id])
         await model.tidy()
         #expect(model.tidyRejects == [other.id])
         #expect(!model.tidyMoments.flatMap(\.prints).contains { $0.id == starred.id })
-        await model.deleteFromTidy([starred.id, other.id])
+        await model.resolveTidy(removing: [starred.id, other.id])
         #expect(model.records.map(\.id) == [starred.id])
         #expect(try Data(contentsOf: await library.originalURL(for: starred)) == Data([1]))
     }

@@ -27,6 +27,41 @@
 - [ ] Install the next beta over the current TestFlight build on a phone with an existing drawer. Reopen a starred, captioned print and an edited print. Check their originals and applied looks, play an existing clip, and take one new photo.
 - [ ] Run the release candidate through TestFlight and submit the existing ten-camera app.
 
+### Next beta checks
+
+Use a test drawer with copies of photos for deletion and recovery checks.
+
+- [ ] From a locked test phone, take two photos with different cameras and a short video. Unlock directly into the drawer, then quit and reopen it. Check for one copy of each, the right camera and flash settings, stable print numbers, and playable audio.
+- [ ] Leave the drawer open, lock the phone, take a photo and unlock as a second shot finishes. Check that both arrive without reopening the drawer. Star and caption one, delete the other, then lock, unlock and relaunch. Only the edited print should remain.
+- [ ] In a disposable drawer, interrupt a save after the original lands and before the index is replaced. Reopen, edit one recovered print, delete another, and relaunch twice. Check that the edit survives and the deleted print stays gone.
+- [ ] Change warmth, crop the print, and immediately switch its look. Swipe away and back. Check that Share becomes available with the same crop and look shown in the viewer.
+- [ ] Start a video, open the drawer immediately, and return to the camera. Check that the microphone indicator goes out, no extra photo appears, and the first press works. Repeat after several seconds, then record a second clip right away. Play both and check the first frames and sound.
+- [ ] Open the drawer during a slow exposure. Watch the new print arrive without reopening the drawer. Start a caption, swipe to the next photo, and return. Check the writing, paper, look, and star after relaunch.
+- [ ] Long-press a video and share it, then repeat from the viewer. Play both files. Share the same captioned photo both ways and compare paper, caption, and detail.
+- [ ] Deny Photos access, select a mix of photos and videos, and try to save. Grant access in Settings and retry. Check that each item appears once and that the last row clears the progress message on a small screen.
+- [ ] Deny location, import a geotagged picture, and turn it over. Check that no new place appears. Inspect a saved original copy for GPS metadata. Repeat after allowing location and check that the place can appear on the back. On a fresh print, revoke access during lookup and check both the place and the generated title.
+- [ ] With VoiceOver, choose a different keeper in Tidy. Cancel once, then confirm. Check that the chosen original, stars, and videos survive a relaunch. Reopen Tidy and check that kept prints stay out of suggestions.
+- [ ] Hold to compare a camera adjustment and leave without saving. Reopen that camera and check that the saved preview returns. While editing a photo, simulate a memory warning and check that the visible print stays sharp and shareable.
+
+### Maintenance
+
+- [x] Use AVAssetWriter input receivers in both camera targets. Keep late frames and sound out of the next clip and distinguish a quick release from an encoding failure.
+- [x] Retry the back of a print when its original becomes readable. Regenerate automatic titles after recovery changes the capture time or location. Keep handwritten captions.
+- [ ] Move the place-name lookup in `PrintMemory` to MapKit. The iOS SDK flags `CLGeocoder` as deprecated. Keep the permission check at the point of lookup and compare place names on existing prints before switching.
+- [ ] Replace the simulator-only `usesCPUOnly` settings in Tidy with Vision's compute device selection. Verify that the simulator still returns feature prints and aesthetic scores.
+
+### Local checks on December 12, 2026
+
+The latest run passed 103 tests across eight suites on a disposable iPhone 17 simulator with iOS 27.0. It repeated the camera and recovery checks below. Generated frames and a tone produced a square H.264 movie with AAC audio. The picture and sound tracks started and ended within 100 ms of each other. Tests also covered a failed encode, delayed samples from another clip, a temporarily missing original, and a caption surviving a retry and relaunch.
+
+35 focused Swift tests passed on macOS using disposable folders and synthetic photo and video bytes. The checks covered interrupted index writes, late originals, conflicting copies, camera settings recovered without losing edits, deletion during a partial import, and a retry after a failed session release. The harness simulated iOS releasing the folder.
+
+The unsigned iOS Release build passed with the recording and import changes. The app and both extensions reported 1.0 (202612111258). All three Info.plist files and privacy manifests passed `plutil -lint`. Xcode compiled the capture extension with `LOCKSCREEN` and `-application-extension`. A separate compiler check rejected access to `UIApplication.shared` from an extension. Camera Control, microphone timing, protected files and unlock timing still need a real iPhone.
+
+101 targeted tests passed on disposable iPhone 17 simulators running iOS 27.0. The first run covered 74 camera, library and import tests. The second covered 27 edit and drawer tests, including a photo arriving after the grid loaded and changes surviving relaunch. The simulator runs include the recovery cases checked on macOS.
+
+Swift type-checked the changed app files against the iOS SDK. Isolated checks with temporary files and fake hardware covered shutter timing, recovery after failed saves, independent edits, and batch retry bookkeeping. Tidy matched the previous grouping logic on 1,200 synthetic records. All 2,400 crop cases stayed within the original image. The full Xcode suite and on-device checks above remain open for this revision.
+
 ### Verification on December 11, 2026
 
 Apple approved version 1.0 (202612111256) for external testing. The update appeared on an iPhone through the [public TestFlight beta](https://testflight.apple.com/join/16udURQ9) after a delay.

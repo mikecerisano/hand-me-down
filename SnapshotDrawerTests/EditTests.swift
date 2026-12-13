@@ -17,6 +17,27 @@ import Testing
         #expect(edits.cropRect(in: landscape) == CGRect(x: 100, y: 0, width: 600, height: 600))
     }
 
+    @Test func roundedCropsStayInsideTheLastPixel() {
+        var edits = Edits()
+        edits.centreX = 1
+        edits.centreY = 1
+        edits.zoom = 2
+        #expect(edits.cropRect(in: CGSize(width: 5, height: 3)) == CGRect(x: 2, y: 1, width: 3, height: 2))
+        edits.zoom = 4
+        edits.aspect = 16.0 / 9
+        #expect(edits.cropRect(in: CGSize(width: 1, height: 1)) == CGRect(x: 0, y: 0, width: 1, height: 1))
+        #expect(edits.cropRect(in: .zero) == .zero)
+    }
+
+    @Test func invalidSavedAdjustmentsCannotReachTheRenderer() throws {
+        let json = #"{"brightness":1e80,"contrast":-6,"warmth":0.25,"aspect":0,"zoom":90,"quarterTurns":-1,"centreX":-3,"centreY":8}"#
+        let edits = try JSONDecoder().decode(Edits.self, from: Data(json.utf8))
+        #expect(edits.brightness == 1 && edits.contrast == -1 && edits.warmth == 0.25)
+        #expect(edits.aspect == nil && edits.zoom == 4 && edits.quarterTurns == 3)
+        #expect(edits.centreX == 0 && edits.centreY == 1)
+        #expect(edits.cropRect(in: landscape) == CGRect(x: 0, y: 450, width: 200, height: 150))
+    }
+
     /// The instant camera's pictures are square, but a shape someone chose in the editor wins.
     @Test func aChosenShapeBeatsTheInstantCamerasSquare() throws {
         var edits = Edits(); edits.aspect = 16.0 / 9
@@ -137,10 +158,11 @@ import Testing
         let library = PhotoLibrary(directory: dir)
         var record = try await library.add(original: Data([1]), fileExtension: "heic", capturedAt: .now,
                                            cameraID: "pink-compact", flashFired: false, dateStampOn: true)
+        let before = record
         record.lookID = "bw-rangefinder"
         var edits = Edits(); edits.brightness = 0.4; edits.quarterTurns = 3; edits.aspect = 1
         record.edits = edits
-        try await library.update(record)
+        try await library.update(record, from: before)
 
         let reopened = try #require(await PhotoLibrary(directory: dir).all().first)
         #expect(reopened.lookID == "bw-rangefinder")
@@ -155,9 +177,21 @@ import Testing
         let model = ScrapbookModel(library: library, defaults: UserDefaults(suiteName: "drawer-\(UUID().uuidString)")!)
         await model.reload()
         let before = Pixels(try #require(await model.thumbnail(for: record)))
+        await model.loadLarge(for: record)
+        var pending = record
+        pending.lookID = "bw-rangefinder"
+        #expect(model.shareImage(for: record) != nil)
+        #expect(model.shareImage(for: pending) == nil)
 
         await model.change(record.id) { $0.lookID = "bw-rangefinder" }
         let changed = try #require(model.records.first)
+        #expect(model.shareImage(for: changed) != nil)
+        #expect(model.shareImage(for: record) == nil)
+        var captioned = changed
+        captioned.caption = "Tonight"
+        #expect(model.shareImage(for: captioned) != nil)
+        model.releasePreviews(keeping: record.id)
+        #expect(model.shareImage(for: changed) != nil)
         #expect(changed.lookID == "bw-rangefinder")
         let after = Pixels(try #require(await model.thumbnail(for: changed)))
         let colour = after.rgb(after.width / 2, after.height - 20)
@@ -166,6 +200,15 @@ import Testing
 
         await model.change(record.id) { $0.lookID = $0.cameraID; $0.edits = nil }
         #expect(model.records.first?.edits == nil)
+        // A change arriving from another viewer leaves a cached image with the old key.
+        try await library.update(changed, from: record)
+        await model.reload()
+        #expect(model.shareImage(for: changed) == nil)
+        await model.loadLarge(for: changed)
+        #expect(model.shareImage(for: changed) != nil)
+        #expect(model.shareImage(for: record) == nil)
+        model.releasePreviews(keeping: nil)
+        #expect(model.large.isEmpty)
     }
 
     @MainActor @Test func aPhotoCanBePreviewedAsEveryCameraFoundAndWrittenOn() async throws {

@@ -49,6 +49,30 @@ import UIKit
         """
     ]
 
+    /// Light diffused through a translucent key, brightest just above the bulb.
+    static let backlight = lamp([
+        UIColor(red: 1, green: 0.88, blue: 0.48, alpha: 1),
+        UIColor(red: 1, green: 0.63, blue: 0.10, alpha: 1),
+        UIColor(red: 0.78, green: 0.35, blue: 0.04, alpha: 1)
+    ])
+    static let cherryLight = lamp([
+        UIColor(red: 1, green: 0.32, blue: 0.24, alpha: 1),
+        UIColor(red: 1, green: 0.08, blue: 0.12, alpha: 1),
+        UIColor(red: 0.68, green: 0.01, blue: 0.05, alpha: 1)
+    ])
+
+    private static func lamp(_ colors: [UIColor]) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64), format: format).image { renderer in
+            let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors.map(\.cgColor) as CFArray, locations: [0, 0.58, 1])!
+            let center = CGPoint(x: 32, y: 32)
+            renderer.cgContext.drawRadialGradient(gradient, startCenter: center, startRadius: 0,
+                                                  endCenter: center, endRadius: 40, options: .drawsAfterEndLocation)
+        }
+    }
+
     /// A normal map of a shallow dome, so a flat-topped part reflects like a gently curved one.
     static let dome: UIImage = {
         let size = 256
@@ -413,7 +437,8 @@ import UIKit
         m.diffuse.contents = isSpun ? turned : UIColor(white: 0.82, alpha: 1)
         m.diffuse.mipFilter = .linear
         m.metalness.contents = knob("metal", 0.85)
-        m.roughness.contents = Surface.worn(isSpun ? 0.27 : 0.31, spread: 0.04)
+        // A slightly wider reflection keeps the moving light from bleaching the dial markings.
+        m.roughness.contents = Surface.worn(isSpun ? 0.32 : 0.35, spread: 0.04)
         m.roughness.mipFilter = .linear
         // A very slight crown. With the softbox off to one side its reflection sits off-centre, toward the lamp.
         m.normal.contents = dome
@@ -571,7 +596,7 @@ import UIKit
         // glass, which wore it as a wandering glare, never see it.
         let glint = SCNLight()
         glint.type = .directional
-        glint.intensity = Studio.knob("glint", 300)
+        glint.intensity = Studio.knob("glint", 68)
         glint.categoryBitMask = 2
         let glintNode = SCNNode()
         glintNode.name = "glint"

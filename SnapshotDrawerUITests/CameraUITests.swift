@@ -27,6 +27,11 @@ import XCTest
         app.buttons["Flash"].tap()
         XCTAssertTrue(app.images["Flash on"].waitForExistence(timeout: 3))
 
+        XCTAssertEqual(app.buttons["Flash"].value as? String, "On")
+        app.buttons["Flash"].tap()
+        XCTAssertTrue(app.images["Flash on"].waitForNonExistence(timeout: 3))
+        XCTAssertEqual(app.buttons["Flash"].value as? String, "Off")
+
         app.buttons["T"].tap()
         XCTAssertTrue(app.staticTexts["x1.5"].waitForExistence(timeout: 3))
         app.buttons["W"].tap()
@@ -138,6 +143,17 @@ import XCTest
         XCTAssertTrue(app.staticTexts["Nothing here yet. Close the phone and take a picture."].waitForExistence(timeout: 15))
     }
 
+    func testEarlyCameraChangeBeforeNeighbourPreviewsAreWarm() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-hinge", "closed", "-library", UUID().uuidString,
+                               "-camera", "pink-compact", "-swapAfter", "0.7"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["ARGENTA 2.0"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.buttons["Shutter"].isHittable)
+        app.swipeRight()
+        XCTAssertTrue(app.staticTexts["PIXIE P80"].waitForExistence(timeout: 5))
+    }
+
     func testSwipingPicksUpTheNextCameraAndWrapsAround() {
         let app = launch(hinge: "closed", library: UUID().uuidString)
         XCTAssertTrue(app.staticTexts["PIXIE P80"].waitForExistence(timeout: 15))
@@ -224,6 +240,31 @@ import XCTest
         XCTAssertTrue(share.wait(for: \.isEnabled, toEqual: true, timeout: 10), "the returned print has its image")
     }
 
+    func testLastRowClearsSelectionBarAfterScrollingStops() throws {
+        guard let folder = ProcessInfo.processInfo.environment["BRING"] else { throw XCTSkip("no test photos") }
+        let app = XCUIApplication()
+        app.launchArguments = ["-hinge", "absent", "-padDrawer", "YES", "-sideways", "YES",
+                               "-library", "last-row-\(UUID())", "-bringIn", folder, "-selectFirst", "3", "-printWidth", "160"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["3 picked"].waitForExistence(timeout: 180))
+        // A small phone fits fewer prints per row. Scroll until the bottom print stops moving.
+        let prints = app.buttons.matching(identifier: "photo")
+        var previous: CGFloat?
+        for _ in 0..<10 {
+            app.swipeUp(velocity: .fast)
+            let edge = try XCTUnwrap(prints.allElementsBoundByIndex.last).frame.maxY
+            if let previous, abs(previous - edge) < 1, edge < app.frame.maxY { break }
+            previous = edge
+        }
+        saveScreenshot(named: "last-row")
+        let bottom = try XCTUnwrap(prints.allElementsBoundByIndex.max { $0.frame.maxY < $1.frame.maxY })
+        let share = app.buttons["Share selection"]
+        XCTAssertLessThan(bottom.frame.maxY, share.frame.minY, "The whole print clears the selection controls at rest")
+        XCTAssertTrue(bottom.isHittable)
+        bottom.tap()
+        XCTAssertTrue(app.staticTexts["4 picked"].waitForExistence(timeout: 3))
+    }
+
     func testOnlyMultiplePhotosOfferTheBoothAndTheStripCanBeShared() throws {
         guard let folder = ProcessInfo.processInfo.environment["BRING"] else { throw XCTSkip("no test photos") }
         let library = "strip-\(UUID())"
@@ -242,7 +283,7 @@ import XCTest
         let systemShare = app.otherElements["ActivityListView"].firstMatch
         XCTAssertTrue(systemShare.waitForExistence(timeout: 12), app.debugDescription)
         XCTAssertFalse(app.buttons["Make photo strip"].exists)
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.04)).tap()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.12)).tap()
         XCTAssertTrue(systemShare.waitForNonExistence(timeout: 5))
         let photos = app.buttons.matching(identifier: "photo")
         photos.element(boundBy: 1).tap()
@@ -258,7 +299,7 @@ import XCTest
         XCTAssertEqual(strip.value as? String, "Enlarged")
         output.tap()
         XCTAssertTrue(systemShare.waitForExistence(timeout: 15), app.debugDescription)
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.04)).tap()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.12)).tap()
         XCTAssertTrue(systemShare.waitForNonExistence(timeout: 5))
         app.buttons["DONE"].tap()
         XCTAssertTrue(app.staticTexts["2 picked"].waitForExistence(timeout: 5))

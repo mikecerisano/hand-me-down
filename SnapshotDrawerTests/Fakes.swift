@@ -54,10 +54,23 @@ actor FakeCamera: CameraCapturing {
     func setFront(_ wanted: Bool) { front = wanted; events.append(wanted ? "front" : "back") }
     func setZoom(_ factor: CGFloat) { events.append("zoom \(factor)") }
     func setSteady(_ on: Bool) { events.append(on ? "steady on" : "steady off") }
-    var audioDelay: Duration = .zero
-    func set(audioDelay: Duration) { self.audioDelay = audioDelay }
+    private var audioGate: AsyncStream<Void>?
+    private(set) var settingUpAudio = false
+
+    /// Pause microphone setup until the test releases it or the camera cancels startup.
+    func pauseAudioStart() -> AsyncStream<Void>.Continuation {
+        let (stream, gate) = AsyncStream<Void>.makeStream()
+        audioGate = stream
+        return gate
+    }
+
     func startAudio() async -> Bool {
-        if audioDelay > .zero { try? await Task.sleep(for: audioDelay) }
+        if let gate = audioGate {
+            settingUpAudio = true
+            for await _ in gate { break }
+            settingUpAudio = false
+            audioGate = nil
+        }
         events.append("audio on")
         return true
     }
@@ -81,19 +94,26 @@ actor FakeRecorder: MovieRecording {
     private(set) var started = false
     private(set) var finished = false
     var failOnStart = false
+    private var failOnFinish = false
     private var url: URL?
 
     func set(failOnStart: Bool) { self.failOnStart = failOnStart }
+    func set(failOnFinish: Bool) { self.failOnFinish = failOnFinish }
 
     func start(url: URL) throws {
         if failOnStart { throw FakeCaptureError() }
         started = true
+        finished = false
+        frames = 0
         self.url = url
     }
-    func append(_ image: CGImage, at time: CMTime) { frames += 1 }
-    func appendAudio(_ chunk: AudioChunk) {}
-    func finish() -> TimeInterval? {
+    func append(_ image: CGImage, at time: CMTime, to url: URL) {
+        if url == self.url { frames += 1 }
+    }
+    func appendAudio(_ chunk: AudioChunk, to url: URL) {}
+    func finish() throws -> TimeInterval? {
         finished = true
+        if failOnFinish { throw MovieError.cannotWrite }
         guard let url, frames > 0 else { return nil }
         try? Data([0, 1, 2]).write(to: url)
         return Double(frames) / 30

@@ -17,9 +17,18 @@ struct CameraFrame: @unchecked Sendable {
     let time: CMTime
 }
 
-/// A slice of sound from the microphone.
-struct AudioChunk: @unchecked Sendable {
-    let buffer: CMSampleBuffer
+/// A ready, immutable slice of microphone audio shared with the movie writer.
+typealias AudioChunk = CMReadySampleBuffer<CMSampleBuffer.DynamicContent>
+
+extension CMReadySampleBuffer where Content == CMSampleBuffer.DynamicContent {
+    init?(microphoneSample sample: CMSampleBuffer) {
+        guard CMSampleBufferDataIsReady(sample), CMSampleBufferGetNumSamples(sample) > 0,
+              let copy = try? CMSampleBuffer(copying: sample) else { return nil }
+        // The delegate borrows the original. Only this new header crosses queues.
+        // Core Media retains the read-only audio bytes for the lifetime of the copy.
+        nonisolated(unsafe) let owned = copy
+        self.init(unsafeBuffer: owned)
+    }
 }
 
 /// The camera hardware as the app sees it. The real one is `DeviceCamera`; tests use a fake.
