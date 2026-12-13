@@ -74,6 +74,17 @@ h1 { font-size: clamp(2.65rem, 5.6vw, 4.75rem); }
   color: var(--chalk);
   line-height: 1.42;
 }
+.free-note {
+  display: block;
+  position: relative;
+  width: fit-content;
+  margin-top: .58em;
+  color: var(--yellow);
+  font: 400 clamp(1.35rem, 2vw, 1.7rem)/1.12 var(--pen);
+  transform: rotate(-2deg);
+}
+.free-note svg { position: absolute; right: -.12em; bottom: -.15em; width: 2.3em; height: auto; }
+.intro small a:hover { color: var(--yellow); }
 .beta {
   width: fit-content;
   gap: 18px;
@@ -307,6 +318,7 @@ footer p { margin-top: 10px; font-size: 1rem; color: var(--chalk); max-width: 62
   .hero { grid-template-columns: 1fr; text-align: center; justify-items: center; gap: 44px; padding-block: 52px; }
   h1 { font-size: clamp(2rem, 11.25vw, 4rem); }
   .intro p { margin: 18px auto 24px; }
+  .free-note { margin-inline: auto; }
   .beta { margin: auto; }
   .duo { width: min(96%, 460px); }
   .gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 26px 20px; }
