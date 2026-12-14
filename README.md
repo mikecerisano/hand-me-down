@@ -73,5 +73,9 @@ No accounts, no analytics. Pictures stay on your phone unless you save or share 
 
 Every sound is a real recording of the real thing, all CC0: see [docs/CREDITS.md](docs/CREDITS.md).
 
-Copyright 2026 Michael Cerisano. All rights reserved. The source is published to read and learn from; it is
-not licensed for reuse or redistribution.
+Copyright © 2026 Michael Cerisano. The source code is licensed under the
+[GNU General Public License v3.0 only](LICENSE) (`GPL-3.0-only`). You can use,
+modify, and share the code under the terms of that license.
+
+The sounds and sample photos listed in [docs/CREDITS.md](docs/CREDITS.md)
+remain CC0.
