@@ -14,6 +14,62 @@ private func addOne(_ library: PhotoLibrary, bytes: [UInt8] = [1, 2, 3], at date
 }
 
 @Suite struct PhotoLibraryTests {
+    /// The pre-pack beta wrote these rows without Workshop data, finder
+    /// metering, shadows or highlights. Exercise a real index rewrite too.
+    @Test func prePackDrawerSurvivesWorkshopCaptureAndBatchEdits() async throws {
+        let root = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let originals = root.appending(path: "Originals")
+        try FileManager.default.createDirectory(at: originals, withIntermediateDirectories: true)
+        let count = ProcessInfo.processInfo.environment["HMD_STRESS"] == "1" ? 5000 : 12
+        let bytes = try Data(contentsOf: fixture("scene.heic"))
+        let ids = (0..<count).map { _ in UUID() }
+        var rows = [[String:Any]]()
+        for (i,id) in ids.enumerated() {
+            let file = id.uuidString + ".heic"
+            try bytes.write(to: originals.appending(path: file))
+            rows.append(["id":id.uuidString, "capturedAt":700000000+i, "cameraID":"pink-compact",
+                         "lookID":"bw-rangefinder", "flashFired":false, "dateStampOn":false,
+                         "originalFilename":file, "caption":"Frame \(i)", "printNumber":i+1,
+                         "edits":["zoom":1.25, "brightness":0.3, "centreX":0.35, "effect":-0.2]])
+        }
+        try JSONSerialization.data(withJSONObject: rows).write(to: root.appending(path:"index.json"))
+        let clock = ContinuousClock()
+        let start = clock.now
+        let library = PhotoLibrary(directory: root)
+        let old = try await library.checkedRecords()
+        let readTime = start.duration(to: clock.now)
+        #expect(old.map(\.id) == Array(ids.reversed()))
+        let selected = Set(ids.prefix(count / 2))
+        try await library.setStars(selected, to: true)
+        let recipe = try RecipeRevision(Data(contentsOf: fixture("gumdrop.json")))
+        let camera = "workshop." + recipe.id
+        let new = try await library.add(original: bytes, fileExtension: "heic", capturedAt: .now,
+                                        cameraID: camera, flashFired: false, dateStampOn: false, workshopData: recipe.data)
+        try await library.finishPendingSaves()
+        let reopened = PhotoLibrary(directory: root)
+        let records = try await reopened.checkedRecords()
+        let filters = DrawerCameraFilter.make(from: records)
+        Swift.print("Drawer upgrade", count, "initial read", readTime, "through reopen", start.duration(to: clock.now))
+        #expect(filters.map(\.count) == [count, 1])
+        #expect(records.first?.id == new.id)
+        #expect(records.first?.handmade?.name == "Gumdrop")
+        let restored = records.filter { $0.id != new.id }
+        #expect(Set(restored.filter { $0.starred == true }.map(\.id)) == selected)
+        #expect(restored.enumerated().allSatisfy { offset, r in
+            r.id == ids[count-1-offset] && r.originalFilename == r.id.uuidString + ".heic" &&
+            r.caption == "Frame \(count-1-offset)" && r.printNumber == count-offset &&
+            r.lookID == "bw-rangefinder" && r.edits?.zoom == 1.25 && r.edits?.centreX == 0.35 &&
+            r.edits?.brightness == 0.3 && r.edits?.effect == -0.2 && r.edits?.shadows == 0 &&
+            r.edits?.highlights == 0 && !r.shouldBalanceBacklight
+        })
+        for record in records {
+            let file = await reopened.originalURL(for: record)
+            if try Data(contentsOf: file) != bytes { Issue.record("Changed original"); break }
+        }
+    }
+
+
     @Test func addThenAllReturnsRecordNewestFirst() async throws {
         let library = PhotoLibrary(directory: tempDirectory())
         let early = Date(timeIntervalSince1970: 1_000_000)
