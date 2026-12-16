@@ -81,5 +81,9 @@ input[type=text],textarea,select{font-size:max(16px,1em)}
 }
 #booth .samplePart{position:absolute;transform:translate(-50%,-50%);min-width:28px;z-index:2}
 #booth button.samplePart:not(#trigger){padding:0;min-height:28px;background:transparent;border-radius:7px}
-#booth button.samplePart[aria-pressed=true]:not(#trigger){background:#ffd04e66;box-shadow:0 0 7px #ffa800a3}
+#booth button.samplePart:not(.flashSwitch)[aria-pressed=true]:not(#trigger){background:#ffd04e66;box-shadow:0 0 7px #ffa800a3}
 #booth button.samplePart:active:not(#trigger){background:#0003}
+
+#decision .row{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
+#decision button{min-height:44px}
+#decision p{overflow-wrap:anywhere}

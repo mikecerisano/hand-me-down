@@ -43,7 +43,7 @@ vm.runInContext(fs.readFileSync("Bridge/Mobile.js","utf8"),env);
  assert.equal(calls.length,0);
  await $("scene").onclick();
  assert($("proofCard").hidden);
- $("adjust").onclick();
+ $("exitCamera").onclick();
  assert.equal(draws,1);
  assert(!states.has("shooting"));
  console.log("Booth passed: saved camera, preview only, repeated taps, return to editor");

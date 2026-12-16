@@ -39,7 +39,13 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
     }
 
     private let workshopCapture: Bool
-    init(rotationAngle: CGFloat = 0, workshopCapture: Bool = false) {
+    private let followsHorizon: Bool
+    private var coordinator: AVCaptureDevice.RotationCoordinator?
+    private var horizonObservation: NSKeyValueObservation?
+    private var horizonTurn: CGFloat?
+
+    init(rotationAngle: CGFloat = 0, workshopCapture: Bool = false, followsHorizon: Bool = false) {
+        self.followsHorizon = workshopCapture && followsHorizon
         self.workshopCapture = workshopCapture
         self.rotationAngle = rotationAngle
         (frames, frameContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -158,11 +164,15 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
         try await onQueue {
             try self.configureIfNeeded()
             if !self.session.isRunning { self.session.startRunning() }
+            if self.followsHorizon { self.orientConnections() }
         }
     }
 
     func stop() async {
         try? await onQueue {
+            self.horizonObservation = nil
+            self.coordinator = nil
+            self.horizonTurn = nil
             if self.session.isRunning { self.session.stopRunning() }
         }
     }
@@ -193,12 +203,18 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
     }
 
     func setZoom(_ factor: CGFloat) async {
-        try? await onQueue {
-            guard let device = self.device else { return }
-            let limit = min(4, device.maxAvailableVideoZoomFactor)
+        _ = try? await applyZoom(factor)
+    }
+
+    func applyZoom(_ factor: CGFloat) async throws -> CGFloat {
+        try await onQueue {
+            guard let device = self.device else { throw DeviceCameraError.noCamera }
             try device.lockForConfiguration()
-            device.videoZoomFactor = min(limit, max(1, factor))
-            device.unlockForConfiguration()
+            defer { device.unlockForConfiguration() }
+            let minimum = max(1, device.minAvailableVideoZoomFactor)
+            let limit = min(4, device.maxAvailableVideoZoomFactor)
+            device.videoZoomFactor = min(limit, max(minimum, factor))
+            return device.videoZoomFactor
         }
     }
 
@@ -294,13 +310,45 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
         configured = true
     }
 
+    // The Duo's inner display and sensor do not share a portrait axis. Follow
+    // the actual lens relative to gravity. Keep some slack near 45° so a small
+    // movement cannot repeatedly swap the crop. Both outputs use the same turn.
+    static func quarterTurn(_ angle: CGFloat, previous: CGFloat?) -> CGFloat {
+        guard angle.isFinite else { return previous ?? 0 }
+        let degrees = angle.truncatingRemainder(dividingBy: 360) + 360
+        if let previous {
+            let delta = (degrees - previous + 540).truncatingRemainder(dividingBy: 360) - 180
+            if abs(delta) < 55 { return previous }
+        }
+        return ((degrees / 90).rounded() * 90).truncatingRemainder(dividingBy: 360)
+    }
+
+    private func followLens(_ lens: AVCaptureDevice) {
+        if coordinator?.device === lens { return }
+        horizonObservation = nil
+        let sensor = AVCaptureDevice.RotationCoordinator(device: lens, previewLayer: nil)
+        coordinator = sensor
+        horizonTurn = nil
+        horizonObservation = sensor.observe(\.videoRotationAngleForHorizonLevelCapture, options: [.new]) { [weak self] _, _ in
+            self?.queue.async { [weak self] in
+                guard let self, let sensor = self.coordinator else { return }
+                let angle = Self.quarterTurn(sensor.videoRotationAngleForHorizonLevelCapture, previous:self.horizonTurn)
+                if angle != self.horizonTurn { self.orientConnections() }
+            }
+        }
+    }
+
     /// Turns pictures upright for the way the phone is held, and mirrors the live view of the front camera
     /// so it behaves like a mirror. On the Duo both cameras need the same turn: adding a half turn for the
     /// front one, as other iPhones need, gave upside-down selfies.
     private func orientConnections() {
         var angle = rotationAngle
-        if workshopCapture, let turn, let device {
-            // A Duo camera can have a different native sensor axis from an ordinary phone.
+        if followsHorizon, let device {
+            followLens(device)
+            angle = Self.quarterTurn(coordinator?.videoRotationAngleForHorizonLevelCapture ?? rotationAngle,
+                                     previous: horizonTurn)
+            horizonTurn = angle
+        } else if workshopCapture, let turn, let device {
             // Ask again for each lens and use one angle for both the finder and the HEIC.
             let orientation: AVCaptureVideoOrientation = switch turn {
             case .landscapeRight: .landscapeRight

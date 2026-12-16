@@ -7,6 +7,7 @@ struct WorkshopShell {
     let revision: RecipeRevision
     let recipe: WorkshopRecipe
     let image: UIImage
+    let flashArt: UIImage?
     let finder: CGRect
     let shutter: CGRect
     struct Control: Identifiable {
@@ -42,10 +43,21 @@ struct WorkshopShell {
         }
         // Read hit regions from the same validated design that drew the body.
         let parts = try JSONDecoder().decode(Parts.self, from: revision.data).parts ?? []
+        // Legacy bodies with both pieces keep their artwork. Only the
+        // switch is interactive when present.
+        let hasSwitch = parts.contains { $0.kind == "Flash" }
+        let light = hasSwitch ? "Flash" : "Flashbulb"
+        if parts.contains(where: { $0.kind == light }) {
+            guard let encoded = payload["flashArt"], encoded.utf8.count < 200_000,
+                  let bytes = Data(base64Encoded: encoded), let art = UIImage(data: bytes),
+                  let size = WorkshopRecipe.dimensions[light],
+                  art.size == CGSize(width: 2*size.0, height: 2*size.1) else { throw ProofError.badFrame }
+            flashArt = art
+        } else { flashArt = nil }
         controls = parts.flatMap { part -> [Control] in
             let name = part.kind
             guard let dimensions = WorkshopRecipe.dimensions[name],
-                  ["Flash", "Flashbulb", "Flip", "Play", "Timer", "Grid", "Zoom", "Focus", "Dial", "Record"].contains(name)
+                  [light, "Flip", "Play", "Timer", "Grid", "Zoom", "Focus", "Record"].contains(name)
             else { return [] }
             let w = CGFloat(dimensions.0) * part.size / 100
             let h = CGFloat(dimensions.1) * part.size / 100
@@ -217,7 +229,7 @@ struct WorkshopCapture: View {
         #if targetEnvironment(simulator) && DEBUG
         let camera: any CameraCapturing = DemoCamera()
         #else
-        let camera: any CameraCapturing = DeviceCamera(workshopCapture:true)
+        let camera: any CameraCapturing = DeviceCamera(workshopCapture:true, followsHorizon:Device.hasHinge)
         #endif
         let access = await camera.access()
         let allowed = access == .undetermined ? await camera.requestAccess() : access
@@ -317,24 +329,30 @@ private extension WorkshopCapture {
         case "Play": "Open drawer"
         case "Wide": "Zoom out"
         case "Tele": "Zoom in"
-        case "Dial": "Cycle zoom"
         case "Flashbulb": "Flash"
         case "Focus": "Focus lock"
         case "Record": "Video unavailable"
         default: name
         }
+        let rocker = name == "Wide" || name == "Tele"
         return Button { activate(name) } label: {
-            RoundedRectangle(cornerRadius: 12 * scale)
-                .fill(selected ? Color.yellow.opacity(0.4) : Color.clear)
-                .shadow(color: .orange.opacity(selected ? 0.85 : 0), radius: 5)
-                .frame(width: control.bounds.width * scale, height: control.bounds.height * scale)
-                .frame(minWidth: 36, minHeight: 36)
-                .contentShape(Rectangle())
+            ZStack {
+                if selected, name == "Flash" || name == "Flashbulb", let art = shell.flashArt {
+                    Image(uiImage:art).resizable().accessibilityHidden(true)
+                } else {
+                    RoundedRectangle(cornerRadius: 12 * scale)
+                        .fill(selected ? Color.yellow.opacity(0.4) : Color.clear)
+                }
+            }
+            .frame(width: control.bounds.width * scale, height: control.bounds.height * scale)
+            .frame(minWidth: rocker ? nil : 36, minHeight: 36)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).accessibilityLabel(label)
+        .buttonStyle(.plain).buttonRepeatBehavior(rocker ? .enabled : .disabled)
+        .accessibilityLabel(label)
         .accessibilityIdentifier("workshop-" + name.lowercased())
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .disabled(!active || busy || saved || seconds > 0 || switching || preview == nil)
+        .disabled(!active || busy || saved || seconds > 0 || (!rocker && switching) || preview == nil)
         .position(x: control.bounds.midX * scale, y: control.bounds.midY * scale)
     }
 
@@ -357,12 +375,13 @@ private extension WorkshopCapture {
                 do {
                     switch name {
                     case "Flash", "Flashbulb":
+                        if flash { flash = false; status = "Flash off"; return }
                         if front { status = "Flash needs the rear camera"; return }
                         if let device = source as? DeviceCamera, !(await device.canFlash) {
                             status = "Flash unavailable on this camera"; return
                         }
-                        flash.toggle()
-                        status = flash ? "Flash on" : "Flash off"
+                        flash = true
+                        status = "Flash on"
                     case "Flip":
                         try await source.setFront(!front)
                         front.toggle()
@@ -371,11 +390,17 @@ private extension WorkshopCapture {
                         zoom = 1
                         await source.setZoom(zoom)
                         status = front ? "Front camera" : "Rear camera"
-                    case "Wide", "Tele", "Dial":
-                        let next = name == "Wide" ? zoom - 0.5 : zoom + 0.5
-                        zoom = name == "Dial" && zoom >= 4 ? 1 : min(4, max(1, next))
-                        await source.setZoom(zoom)
-                        status = String(format: "%.1f× zoom", Double(zoom))
+                    case "Wide", "Tele":
+                        let next = min(4, max(1, zoom + (name == "Wide" ? -0.5 : 0.5)))
+                        let prior = zoom
+                        if let device = source as? DeviceCamera {
+                            zoom = try await device.applyZoom(next)
+                        } else {
+                            await source.setZoom(next)
+                            zoom = next
+                        }
+                        let message = zoom != prior ? "zoom" : name == "Wide" ? "widest" : "maximum"
+                        status = String(format: "%.1f× ", Double(zoom)) + message
                     case "Focus":
                         if let device = source as? DeviceCamera {
                             focusLocked = try await device.toggleFocusLock()

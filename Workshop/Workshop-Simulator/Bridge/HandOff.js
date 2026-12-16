@@ -7,6 +7,14 @@ function nativeShell(p){
  if(!body.finderBox)throw Error("Missing finder");
  const data={recipe:JSON.stringify(p),body:body.toDataURL("image/png").split(",")[1],
   finder:JSON.stringify(body.finderBox),shutter:JSON.stringify([x-w,y-h,2*w,2*h])};
+ const flash=p.parts?.find(v=>v.kind==="Flash")||p.parts?.find(v=>v.kind==="Flashbulb");
+ if(flash){
+   const [w,h]=Layout.specs[flash.kind];
+   const sprite=document.createElement("canvas");
+   sprite.width=2*w;sprite.height=2*h;sprite.flashSprite=flash.kind;sprite.flashOn=true;
+   Surface(sprite,p,black);
+   data.flashArt=sprite.toDataURL("image/png").split(",")[1]
+ }
  body.width=body.height=1;
  return data
 }

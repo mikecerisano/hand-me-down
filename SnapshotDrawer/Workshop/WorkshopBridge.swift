@@ -1,6 +1,40 @@
 import ImageIO
+import SafariServices
 import SwiftUI
 import WebKit
+
+/// Build a draft only. No access token, automatic posting, or arbitrary URL
+/// supplied by the editor. The review tool reads the exact JSON code block.
+enum WorkshopReview {
+    static func draft(_ json: String) throws -> URL {
+        let revision = try RecipeRevision(Data(json.utf8))
+        let recipe = try WorkshopRecipe(json: revision.data)
+        guard let row = try JSONSerialization.jsonObject(with: revision.data) as? [String: Any],
+              let parts = row["parts"] as? [[String: Any]],
+              parts.filter({ ["Flash", "Flashbulb"].contains($0["kind"] as? String ?? "") }).count <= 1
+        else { throw ProofError.invalidRecipe }
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "github.com"
+        components.path = "/mikecerisano/hand-me-down/issues/new"
+        let text = String(decoding: revision.data, as: UTF8.self)
+        let body = """
+        Please consider this camera for the HandMeDown community collection.
+
+        ```json
+        \(text)
+        ```
+        """
+        components.queryItems = [
+            URLQueryItem(name: "title", value: "[Workshop] " + recipe.name),
+            URLQueryItem(name: "body", value: body)
+        ]
+        // GitHub decodes form queries, where a literal plus becomes a space.
+        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        guard let url = components.url, url.absoluteString.utf8.count <= 7000 else { throw ProofError.invalidRecipe }
+        return url
+    }
+}
 
 struct HandmadeCamera: Identifiable, Sendable {
     let id: String
@@ -200,6 +234,16 @@ struct WorkshopPanel: UIViewControllerRepresentable {
             }
             if action=="leave" || action=="drawer" {
                 replyHandler("ok",nil);route(recovery.exit(drawer:action=="drawer"));return
+            }
+            if action=="review" {
+                guard presentedViewController == nil, view.window != nil,
+                      let json = payload["recipe"], let url = try? WorkshopReview.draft(json)
+                else { replyHandler(nil,"Unable to prepare the review."); return }
+                let browser = SFSafariViewController(url: url)
+                browser.modalPresentationStyle = .fullScreen
+                present(browser, animated: true)
+                replyHandler("opened", nil)
+                return
             }
             if action=="live" {
                 guard presentedViewController == nil, let scene = view.window?.windowScene,

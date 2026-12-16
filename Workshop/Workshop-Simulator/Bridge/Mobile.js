@@ -6,7 +6,7 @@ backToBag.id="returnBag";document.querySelector("header").prepend(backToBag);
 const test=button(document.querySelector("header .actions"),"Try",()=>shootCamera());
 test.id="testCamera";$("addBag").before(test);
 const booth=item("section",document.body);booth.id="booth";booth.hidden=true;
-booth.innerHTML='<div class="rail"><button id="exitCamera">‹ Bag</button><strong id="cameraTitle"></strong><button id="liveCamera">Camera</button><button id="adjust">Edit</button></div><div id="mount"><figure id="proofCard" hidden tabindex="-1" aria-label="Your finished print"><canvas id="shot"></canvas><figcaption></figcaption></figure></div><div class="rail"><button id="scene">Scene</button><span id="shotMsg" role="status"></span><button id="drawerExit">Drawer ›</button></div>';
+booth.innerHTML='<div class="rail"><button id="exitCamera">‹ Edit</button><strong id="cameraTitle"></strong><button id="liveCamera">Camera</button><button id="reviewCamera">Submit</button></div><div id="mount"><figure id="proofCard" hidden tabindex="-1" aria-label="Your finished print"><canvas id="shot"></canvas><figcaption></figcaption></figure></div><div class="rail"><button id="scene">Scene</button><span id="shotMsg" role="status"></span><button id="drawerExit">Drawer ›</button></div>';
 const cameraStage=document.querySelector(".stage"),home=cameraStage.parentNode;
 let locked=false,chosenScene=0;
 const statusLine=t=>$("shotMsg").textContent=t;
@@ -32,6 +32,7 @@ function shootCamera(){
  $("trigger").focus({preventScroll:true})
 }
 function backToEditor(){
+ $("back").flashOn=false;
  for(const part of cameraStage.querySelectorAll(".samplePart"))part.remove();
  home.insertBefore(cameraStage,$("hint"));cameraStage.hidden=false;
  post("light");booth.hidden=true;document.body.classList.remove("shooting");
@@ -39,8 +40,8 @@ function backToEditor(){
  $("shot").width=$("shot").height=1;
  controls();refresh();test.focus({preventScroll:true})
 }
-$("adjust").onclick=backToEditor;
-$("exitCamera").onclick=()=>exitWorkshop("leave");
+$("exitCamera").onclick=backToEditor;
+$("reviewCamera").onclick=()=>requestReview(model);
 $("drawerExit").onclick=()=>exitWorkshop("drawer");
 const scenes=[sample,"assets/neon.jpg","assets/pub.jpg","assets/dogs.jpg"];
 $("scene").onclick=async()=>{
@@ -70,6 +71,7 @@ function drawSample(){
  ctx.drawImage(photo,w*(1-1/z)/2,h*(1-1/z)/2,w/z,h/z,0,0,w,h);
  ctx.restore();
  if(demo.Flash){ctx.fillStyle="#ffe3ab44";ctx.fillRect(0,0,w,h)}
+ $("back").flashOn=!!demo.Flash;
  if(!demo.Grid){Surface($("back"),model,shot);return}
  // Keep guide lines off the proof.
  const guide=document.createElement("canvas");
@@ -84,7 +86,8 @@ function sampleButtons(){
  demo={zoom:1};
  for(const part of model.parts||[]){
    const {kind,x,y,size}=part;
-   if(!["Flash","Flashbulb","Grid","Timer","Play","Dial","Zoom","Flip","Record","Focus"].includes(kind))continue;
+   if(kind==="Flashbulb"&&model.parts.some(p=>p.kind==="Flash"))continue;
+   if(!["Flash","Flashbulb","Grid","Timer","Play","Zoom","Flip","Record","Focus"].includes(kind))continue;
    const [w,h]=Layout.specs[kind].map(v=>v*size/100);
    for(const id of kind==="Zoom"?["Wide","Tele"]:[kind==="Flashbulb"?"Flash":kind]){
      const b=button(cameraStage,"",()=>{
@@ -92,8 +95,8 @@ function sampleButtons(){
        if(id==="Play")return $("trigger").click();
        if(id==="Record")return statusLine("Still photos only · Tap the shutter");
        if(id==="Focus")return statusLine("Use Camera for focus lock");
-       if(["Wide","Tele","Dial"].includes(id)){
-         demo.zoom=id==="Dial"&&demo.zoom===4?1:Math.max(1,Math.min(4,demo.zoom+(id==="Wide"?-.5:.5)));
+       if(id==="Wide"||id==="Tele"){
+         demo.zoom=Math.max(1,Math.min(4,demo.zoom+(id==="Wide"?-.5:.5)));
          statusLine(demo.zoom+"× zoom")
        }else{
          demo[id]=!demo[id];pressed(b,demo[id]);
@@ -102,7 +105,7 @@ function sampleButtons(){
        }
        drawSample()
      });
-     b.className="samplePart";
+     b.className="samplePart"+(id==="Flash"?" flashSwitch":"");
      b.setAttribute("aria-label","Sample "+id);
      Object.assign(b.style,{left:(x+(id==="Wide"?-w/2:id==="Tele"?w/2:0))/12+"%",
        top:y/7.9+"%",width:w/(kind==="Zoom"?12:6)+"%",height:h/3.95+"%"})

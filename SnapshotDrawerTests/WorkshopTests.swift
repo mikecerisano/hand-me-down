@@ -4,6 +4,33 @@ import Testing
 @testable import SnapshotDrawer
 
 @Suite struct WorkshopTests {
+    @Test func innerScreenUsesLensGravityInQuarterTurns() {
+        for (angle, expected) in [(0,0), (89,90), (181,180), (-91,270), (359,0), (450,90)] {
+            #expect(DeviceCamera.quarterTurn(CGFloat(angle), previous: nil) == CGFloat(expected))
+        }
+        #expect(DeviceCamera.quarterTurn(48, previous: 0) == 0)
+        #expect(DeviceCamera.quarterTurn(43, previous: 90) == 90)
+        #expect(DeviceCamera.quarterTurn(320, previous: 270) == 270)
+        #expect(DeviceCamera.quarterTurn(330, previous: 270) == 0)
+    }
+
+    @Test func reviewCarriesOnlyCanonicalRecipeAndRequiresManualSubmission() throws {
+        let original = try gumdrop()
+        let json = String(decoding: original.data, as: UTF8.self).replacingOccurrences(of: "Gumdrop", with: "R+D & #5")
+        let url = try WorkshopReview.draft(json)
+        #expect(url.scheme == "https")
+        #expect(url.host == "github.com")
+        #expect(url.path == "/mikecerisano/hand-me-down/issues/new")
+        #expect(!url.absoluteString.contains("+"))
+        let items = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        #expect(items.map(\.name) == ["title", "body"])
+        #expect(items.first?.value == "[Workshop] R+D & #5")
+        let body = try #require(items.last?.value)
+        let canonical = try RecipeRevision(Data(json.utf8))
+        #expect(body.contains("```json\n" + String(decoding: canonical.data, as: UTF8.self) + "\n```"))
+        #expect(throws: (any Error).self) { try WorkshopReview.draft("{\"image\":\"no\"}") }
+    }
+
     private func gumdrop() throws -> RecipeRevision {
         try RecipeRevision(Data(contentsOf: fixture("gumdrop.json")))
     }

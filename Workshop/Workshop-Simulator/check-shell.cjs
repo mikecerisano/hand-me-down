@@ -39,3 +39,12 @@ for(const candidate of cases){
  assert.deepEqual(JSON.parse(s.recipe),p);
 }
 console.log(cases.length,"shell and finder cases passed across",Layout.bodies.length,"body families")
+
+for (const [body,second] of [["Compact","Flashbulb"],["Toy","Flash"]]){
+ const parts=Layout.standard(body);
+ assert.equal(Layout.available(parts,second),false);
+ assert.equal(Layout.add(parts,second),null);
+ const without=parts.filter(p=>!["Flash","Flashbulb"].includes(p.kind));
+ assert(Layout.available(without,second));
+ assert(Layout.add(without,second));
+}

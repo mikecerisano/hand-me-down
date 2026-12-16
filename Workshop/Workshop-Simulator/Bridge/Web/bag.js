@@ -38,6 +38,26 @@
     $("decision").showModal();$("cancelChoice").focus()
   }
   $("cancelChoice").onclick=()=>$("decision").close();
+  function requestReview(p){
+    const status=text=>dialog.open?message(text):statusLine(text);
+    let recipe;
+    try{recipe=canonical(p)}catch(e){status(e.message);return}
+    if(!p.parts){status("Edit the parts and save this design before submitting.");return}
+    if(p.parts.filter(v=>["Flash","Flashbulb"].includes(v.kind)).length>1){
+      status("Remove the extra flash or bulb before submitting.");return
+    }
+    const credit=p.by?" and credit “"+p.by+"”":"";
+    decide("Submit "+p.name+" for review?",
+      "Open a GitHub draft with this camera’s name, settings"+credit+". Photos and location stay here. Sign in and create the issue to post it publicly under your GitHub account. Mike reviews each camera before it can join the collection.",
+      "Open GitHub draft",async()=>{
+        try{
+          if(!dialog.open&&!await keepDesign()){status("Save your design before submitting.");return}
+          await native.postMessage({action:"review",recipe});
+          status("Check GitHub for your submission. Only created issues reach review.")
+        }catch{status("Couldn’t open the draft. Save the recipe and try again.")}
+      })
+  }
+  if(native)window.requestReview=requestReview;
   function prepare(p){
     decide("Prepare "+p.name+"?","This saves a recipe file with the camera name, body, look and "+(p.by?"credit “"+p.by+"”.":"no creator credit.")+" It leaves out photos, location and account details. The public Workshop is not connected yet. Nothing will be posted.","Export recipe",async()=>{
       try{
@@ -96,7 +116,8 @@
         const b=button(actions,contains(p)?"In your bag":"Add to bag",()=>change("add",p));
         b.disabled=contains(p)
       }else{
-        button(actions,"Prepare submission",()=>prepare(p));
+        if(native)button(actions,"Submit for review",()=>requestReview(p));
+        else button(actions,"Prepare submission",()=>prepare(p));
         button(actions,"Remove",()=>decide("Remove "+p.name+"?","This removes only this copy from your bag. Saved recipes and prints stay on disk.","Remove",()=>change("remove",p)))
       }
       thumbnails.add(c,p,240)

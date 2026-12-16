@@ -85,6 +85,7 @@ final class WorkshopUITests: XCTestCase {
         photo("Sample controls")
         tap(control(app, "Sample Play"))
         XCTAssertTrue(control(app, "Preview only · Not saved").waitForExistence(timeout: 8))
+        tap(control(app, "‹ Edit"))
         tap(control(app, "‹ Bag"))
         let saved = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'shoot-'")).firstMatch
         XCTAssertTrue(saved.waitForExistence(timeout: 10))
@@ -93,6 +94,50 @@ final class WorkshopUITests: XCTestCase {
         photo("Camera-specific confirmation")
         tap(app.buttons["Remove camera"].firstMatch)
         XCTAssertTrue(saved.waitForNonExistence(timeout: 8))
+    }
+
+    func testRinkRatControlsAndReviewConsent() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-library", UUID().uuidString, "-padDrawer", "YES", "-hinge", "absent",
+                               "-bagFirst", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        tap(app.buttons["open-workshop"], timeout: 25)
+        tap(control(app, "Try"), timeout: 30)
+        XCTAssertFalse(control(app, "Sample Dial").exists)
+        tap(control(app, "Sample Tele"))
+        XCTAssertTrue(control(app, "1.5× zoom").waitForExistence(timeout: 5))
+        tap(control(app, "Sample Wide"))
+        XCTAssertTrue(control(app, "1× zoom").waitForExistence(timeout: 5))
+        tap(control(app, "Sample Flash"))
+        XCTAssertTrue(control(app, "Sample flash on").waitForExistence(timeout: 5))
+        photo("Sample switch on")
+        tap(control(app, "Sample Flash"))
+        XCTAssertTrue(control(app, "Sample flash off").waitForExistence(timeout: 5))
+        tap(control(app, "Submit"))
+        XCTAssertTrue(control(app, "Open GitHub draft").waitForExistence(timeout: 5))
+        photo("Review before leaving the app")
+        tap(control(app, "Cancel"))
+        tap(control(app, "‹ Edit"))
+        tap(control(app, "Try"))
+        tap(control(app, "Camera"))
+        let flash = app.buttons["workshop-flash"]
+        XCTAssertTrue(flash.waitForExistence(timeout: 16))
+        XCTAssertTrue(flash.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        XCTAssertFalse(app.buttons["workshop-dial"].exists)
+        tap(flash)
+        XCTAssertTrue(control(app, "Flash on").waitForExistence(timeout: 6))
+        XCTAssertTrue(flash.isSelected)
+        photo("Live switch on")
+        tap(flash)
+        XCTAssertTrue(control(app, "Flash off").waitForExistence(timeout: 6))
+        XCTAssertFalse(flash.isSelected)
+        tap(app.buttons["workshop-tele"])
+        XCTAssertTrue(control(app, "1.5× zoom").waitForExistence(timeout: 6))
+        tap(app.buttons["workshop-wide"])
+        XCTAssertTrue(control(app, "1.0× zoom").waitForExistence(timeout: 6))
+        photo("Live switch off")
     }
 
     func testNativeCapture() {

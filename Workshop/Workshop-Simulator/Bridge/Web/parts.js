@@ -127,7 +127,7 @@ const Parts=(()=>{
 
   const filters=item("div",desk,undefined,"filters");
   filters.setAttribute("role","group");filters.setAttribute("aria-label","Filter spare parts");
-  const groups={Controls:"Dial Zoom Flash Timer Flip Play Grid Record Focus",Film:"Rewind Wheel Meter Lever Counter Cassette ISO Date Tally Slot",Body:""};
+  const groups={Controls:"Zoom Flash Flashbulb Timer Flip Play Grid Record Focus",Film:"Rewind Wheel Meter Lever Counter Cassette ISO Date Tally Slot",Body:""};
   function filter(value){
     group=value;
     for(const b of filters.children)pressed(b,b.textContent===group);
@@ -136,7 +136,7 @@ const Parts=(()=>{
   for(const name of ["All",...Object.keys(groups)])button(filters,name,()=>filter(name));
   const drawer=item("div",desk,undefined,"grid drawer");
   for(const kind of Object.keys(Layout.specs)){
-   if(!Layout.repeated(kind)&&list.some(p=>p.kind===kind))continue;
+   if(!Layout.available(list,kind))continue;
    const b=button(drawer,"+ "+kind,()=>{
     const next=Layout.add(parts(),kind);
     if(!next){say(parts().length===24?"Remove a part first. A camera can have up to 24 pieces.":"Make space by shrinking or removing a part first.");$("room").textContent=$("msg").textContent;return}
@@ -155,7 +155,7 @@ const Parts=(()=>{
   }
   show(true);
   item("p",desk,"","note").id="room";
-  item("p",desk,"Tap Try to test your controls. Use Camera for live shots. Dials adjust zoom. REC and film hardware are decorative.","note");
+  item("p",desk,"Tap Try to test your controls. Use Camera for live shots. W zooms out and T zooms in. Choose one flash switch or bulb. The mode dial and REC are decorative.","note");
   outline()
  }
  function position(e){

@@ -172,7 +172,12 @@ const Surface=(()=>{
         paint(-116,-55,232,110,23,dark,"Rubber",4);
         block(-103,-43,206,86,15,grad(0,-43,0,86,["#72716b","#f9f1d9","#aba793","#fffceb","#81807a"]));
         for(let i=-15;i<=15;i++)block(i*6.4,-40,3,80,1,"#ffffff88");
-        block(-89,-36,175,6,3,"#ffffffb0");break;
+        block(-89,-36,175,6,3,"#ffffffb0");
+        if(canvas.flashOn){
+          block(-103,-43,206,86,15,grad(0,-43,0,86,["#ffae18","#fff8c9","#ffb21f"]));
+          text("ϟ ON",0,0,42,"#472506")
+        }
+        break;
       case "Tally":
         paint(-85,-27,170,54,14,dark,"Rubber",4);block(-73,-17,146,34,8,grad(0,-17,0,34,["#681813","#fe523e","#bb0c04"]));
         for(let i=-12;i<=12;i++)block(i*5.4,-15,2,30,1,"#fff8ee44");break;
@@ -204,9 +209,15 @@ const Surface=(()=>{
       case "Flash":
         block(-92,-43,184,88,42,"#ffffff40");
         block(-92,-45,184,86,42,grad(0,-45,0,86,["#090909","#313332"]));
-        text("ϟ",-49,-1,54,"#ffcf54");
+        if(canvas.flashOn){
+          block(-89,-42,178,80,40,grad(0,-42,0,80,["#df7103","#ffde50","#ffb417"]));
+          text("ON",41,-1,34,"#361c05")
+        }else text("ϟ",-49,-1,54,"#c7c6bc");
+        g.save();
+        if(canvas.flashOn)g.translate(-90,0);
         paint(6,-36,78,68,29,silver,"Aluminium",5);
-        for(let i=0;i<3;i++)block(28+i*14,-22,5,41,2,"#17151180");break;
+        for(let i=0;i<3;i++)block(28+i*14,-22,5,41,2,"#17151180");
+        g.restore();break;
       case "Speaker":vents(-27,-52,6);break;
       case "Counter":
         paint(-82,-47,164,94,18,dark,"Rubber",3);block(-74,-39,148,78,13,"#080809");
@@ -237,6 +248,12 @@ const Surface=(()=>{
         }
         g.stroke()
       }}
+    }
+    // The live camera uses this same drawing for the moving switch, at
+    // the part's exact size. No second full camera bitmap crosses the bridge.
+    if(canvas.flashSprite){
+      g.save();g.translate(canvas.width/2,canvas.height/2);
+      hardware(canvas.flashSprite);g.restore();return
     }
     if(typeof canvas.previewPart==="string"){
       const kind=canvas.previewPart,[w,h]=Layout.specs[kind];
@@ -345,7 +362,7 @@ const Surface=(()=>{
   return (canvas,p,photo)=>{
     const ctx=canvas.getContext("2d");
     ctx.save();
-    if(!canvas.previewPart&&canvas.width!==1200)ctx.scale(canvas.width/1200,canvas.height/790);
+    if(!canvas.previewPart&&!canvas.flashSprite&&canvas.width!==1200)ctx.scale(canvas.width/1200,canvas.height/790);
     try{return render(canvas,p,photo)}finally{ctx.restore()}
   };
 })();

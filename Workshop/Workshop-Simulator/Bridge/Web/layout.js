@@ -125,8 +125,12 @@ const Layout=(()=>{
   }
   return arrange(parts,i,{...old,x,y,size:clamp(size,min,max)})||parts
  }
+ // Older recipes may contain both pieces. Keep them readable, but only
+ // offer one flash mechanism when building or editing a camera.
+ const flashPart=k=>k==="Flash"||k==="Flashbulb";
+ const available=(parts,kind)=>repeated(kind)||!parts.some(p=>p.kind===kind||flashPart(kind)&&flashPart(p.kind));
  function add(parts,kind){
-  if(parts.length>=24||!repeated(kind)&&parts.some(p=>p.kind===kind))return null;
+  if(parts.length>=24||!available(parts,kind))return null;
   const min=specs[kind][2];
   for(let size=100;size>=min;size=Math.max(min,size-5)){
    const part=nearest({kind,x:1000,y:530,size},parts);
@@ -146,6 +150,6 @@ const Layout=(()=>{
   }
   return null
  }
- return {bodies,repeated,specs,presets,preset,standard,bounds,validate,move,add,reshape}
+ return {bodies,repeated,available,specs,presets,preset,standard,bounds,validate,move,add,reshape}
 })();
 if(typeof module!=="undefined")module.exports=Layout;
