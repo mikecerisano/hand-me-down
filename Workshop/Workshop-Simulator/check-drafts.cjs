@@ -9,6 +9,31 @@ const env=vm.createContext({
   async post(action,data){await new Promise(done=>setTimeout(done,3));events.push(action+":"+(data?.recipe||""));if(reject)throw Error("storage")}
 });
 vm.runInContext(fs.readFileSync("Bridge/HandOff.js","utf8"),env);
+async function finalEditDuringCompletion(){
+ // Use the same promise realm for both the bridge and editor, as in WebKit.
+ const context=vm.createContext({clearTimeout,queueMicrotask,window:{addEventListener(){}},document:{addEventListener(){}}});
+ vm.runInContext(fs.readFileSync("Bridge/HandOff.js","utf8"),context);
+ const results=await vm.runInContext(`(async()=>{
+   const writes=[];
+   let value="start",finish;
+   globalThis.json=()=>value;
+   globalThis.post=(_,data)=>{
+     writes.push(data.recipe);
+     if(data.recipe.startsWith("first"))return new Promise(done=>finish=done)
+   };
+   armDesign();
+   for(let i=0;i<4;i++){
+     value="first"+i;
+     const first=keepDesign();
+     finish();
+     for(let n=0;n<i;n++)await Promise.resolve();
+     value="last"+i;
+     await Promise.all([first,keepDesign()])
+   }
+   return writes
+ })()`,context);
+ assert.deepEqual(Array.from(results),[0,1,2,3].flatMap(i=>["first"+i,"last"+i]))
+}
 async function imports(){
  const nodes={},writes=[];
  const document={
@@ -79,6 +104,7 @@ async function imports(){
  assert.deepEqual(sizes.slice(4),[400,1000]);
 }
 (async()=>{
+ await finalEditDuringCompletion();
  await imports();
  env.armDesign();
  await env.keepDesign();
@@ -121,5 +147,14 @@ async function imports(){
  design="colour";listeners.input({type:"input",target:{type:"color"}});
  await env.exitWorkshop("leave");
  assert.deepEqual(events.slice(-2),["draft:colour","leave:"]);
+ reject=true;design="discard";
+ await env.exitWorkshop("leave");
+ assert.equal(events.at(-1),"confirm");
+ reject=false;
+ listeners.click();
+ await buttons.okChoice.onclick();
+ listeners.pagehide();
+ await new Promise(done=>setTimeout(done,10));
+ assert.deepEqual(events.slice(-2),["confirm","leave:"]);
  console.log("Draft checks passed: delayed imports, recovery, ordered writes, exit waits, failure prompts, retry succeeds")
 })().catch(e=>{console.error(e);process.exitCode=1});

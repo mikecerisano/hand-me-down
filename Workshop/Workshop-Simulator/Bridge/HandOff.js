@@ -53,6 +53,9 @@ function changedDesign(event){
  clearTimeout(designTimer);
  designTimer=setTimeout(()=>keepDesign(true),sliding?150:0)
 }
+// A bridge that throws synchronously must also let the writer register
+// its promise before handling a failure.
+async function writeDraft(recipe){await post("draft",{recipe})}
 function keepDesign(quiet=false){
  clearTimeout(designTimer);
  if(!watchDesign)return pendingDesign||Promise.resolve(true);
@@ -64,17 +67,23 @@ function keepDesign(quiet=false){
  nextDesign=recipe;
  if(!pendingDesign&&recipe!==lastDesign){
    pendingDesign=(async()=>{
-     while(nextDesign!==lastDesign){
-       const writing=nextDesign;
-       try{await post("draft",{recipe:writing});lastDesign=writing}
-       catch{
-         if(writing!==nextDesign)continue;
-         say("Couldn’t save a draft. Use Save recipe to keep your changes.");
-         return false
+     try{
+       while(nextDesign!==lastDesign){
+         const writing=nextDesign;
+         try{await writeDraft(writing);lastDesign=writing}
+         catch{
+           if(writing!==nextDesign)continue;
+           say("Couldn’t save a draft. Use Save recipe to keep your changes.");
+           return false
+         }
        }
+       return true
+     }finally{
+       // Clear ownership in the same turn as the last comparison. A later
+       // microtask may already be trying to flush another edit.
+       pendingDesign=null
      }
-     return true
-   })().finally(()=>{pendingDesign=null})
+   })()
  }
  return pendingDesign||Promise.resolve(true)
 }
@@ -96,7 +105,16 @@ async function exitWorkshop(action){
    $("decisionTitle").textContent="Leave without saving?";
    $("decisionCopy").textContent="Your latest changes couldn't be saved. You can keep editing or leave them behind.";
    $("okChoice").textContent="Leave without saving";
-   $("okChoice").onclick=()=>{dialog.close();post(action)};
+   $("okChoice").onclick=async()=>{
+     if(exiting)return;
+     exiting=true;
+     const watching=watchDesign;
+     watchDesign=false;
+     clearTimeout(designTimer);
+     dialog.close();
+     try{await post(action)}
+     catch{watchDesign=watching;exiting=false;say("Couldn’t leave Workshop. Try again.")}
+   };
    dialog.showModal();$("cancelChoice").focus();
  }finally{exiting=false}
 }
