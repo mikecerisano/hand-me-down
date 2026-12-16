@@ -107,6 +107,7 @@ import Testing
         for i in 0..<w*h { pixels[i*4+3] = 255 }
         let fresh = try WorkshopPrint(rgba: pixels, width: w, height: h)
         row["format"] = "handmedown-workshop-6"
+        row["grain"] = 72
         row["grainSize"] = 10
         row["roughness"] = 20
         row["palette"] = "Silver"
@@ -116,6 +117,9 @@ import Testing
             let recipe = try WorkshopRecipe(json: JSONSerialization.data(withJSONObject: row))
             let texture = WorkshopPrint.Texture(width: w, height: h, recipe: recipe)
             let expected = fresh.render(recipe)
+            #expect(texture.matches(width: w, height: h, recipe: recipe))
+            #expect(!texture.matches(width: w - 1, height: h, recipe: recipe))
+            #expect(previous?.matches(width: w, height: h, recipe: recipe) != true)
             for cached in [previous,texture] {
                 let frame = try WorkshopPrint(rgba: pixels, width: w, height: h, texture: cached)
                 #expect(frame.render(recipe) == expected)

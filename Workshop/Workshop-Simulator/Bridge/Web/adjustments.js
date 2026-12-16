@@ -117,7 +117,7 @@ function grainControls(){
       slider.closest(".adjustment").hidden=key!=="grain"&&!model.grainStyle;
       slider.value=model[key]??0;slider.sync()
     }
-    note.textContent=model.grainStyle?tips[model.grainStyle]+" Tap the print for a close-up.":"Classic keeps the original Workshop texture. Pick a different style to adjust size and roughness."
+    note.textContent=model.grainStyle?tips[model.grainStyle]+" Tap the print for a close-up. Choose Classic to share with older builds.":"Classic keeps the original Workshop texture. Pick a different style to adjust size and roughness."
   }
   sync()
 }

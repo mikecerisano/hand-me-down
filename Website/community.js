@@ -97,7 +97,9 @@
         headers:{'Content-Type':'application/json'},
         body:JSON.stringify({action:'activity',id,kind:'downloads'})}).catch(()=>{});
     });
-    add(text,'p','Older betas can’t open camera links. Download the recipe and choose Workshop → Transfer → Receive in the app.','instructions');
+    add(text,'p',p.grainStyle
+      ? 'Update to the latest HandMeDown beta to use this grain in the app.'
+      : 'Older betas can’t open camera links. Download the recipe and choose Workshop → Transfer → Receive in the app.','instructions');
     action(text,'Report this camera',async button=>{
       if(!confirm('Flag this camera for another review?'))return;
       await api({action:'report',id});

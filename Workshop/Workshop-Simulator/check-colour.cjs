@@ -17,7 +17,10 @@ if(app){
  cases.push(recipe.withGrain({...wide,palette:'Silver'},'Digital',-100,-100));
 }
 const tests=cases.map((p,idx)=>{
- const w=64,h=idx===1?27:64;
+ // Small samples clamp the grain lattice to a single pixel. Exercise
+ // interpolation and colour noise at the actual print width too.
+ const full=app && ['Super 8','Digital'].includes(p.grainStyle) && p.palette==='Colour';
+ const w=full?1000:64,h=full?24:idx===1?27:64;
  const raw=Buffer.alloc(w*h*4);
  for(let i=0;i<w*h;i++){
    const k=i*4,x=i%w,y=i/w|0;

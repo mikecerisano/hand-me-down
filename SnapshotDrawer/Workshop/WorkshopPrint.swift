@@ -116,6 +116,12 @@ struct WorkshopPrint: Sendable {
 
         let stock: Stock?
 
+        func matches(width: Int, height: Int, recipe: WorkshopRecipe) -> Bool {
+            guard self.width == width, self.height == height else { return false }
+            guard recipe.grainStyle != nil, recipe.grain > 0 else { return stock == nil }
+            return stock?.matches(recipe) == true
+        }
+
         init(width w: Int, height h: Int, recipe: WorkshopRecipe? = nil) {
             precondition((1...1000).contains(w) && (1...1000).contains(h))
             width = w
