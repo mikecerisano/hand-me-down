@@ -269,8 +269,9 @@ struct FinderLight: Codable, Equatable, Sendable {
         guard levels.count == 5, still.levels.count == 5 else { return 1 }
         var powers = [Float]()
         for (target, source) in zip(levels, still.levels) {
-            guard abs(Int(target) - Int(source)) < 72 else { return 1 }
+            // Clipped tails cannot tell us whether the midtones changed scenes.
             guard (18...225).contains(source), (8...240).contains(target) else { continue }
+            guard abs(Int(target) - Int(source)) < 72 else { return 1 }
             powers.append(log(Float(target) / 255) / log(Float(source) / 255))
         }
         guard powers.count >= 3 else { return 1 }

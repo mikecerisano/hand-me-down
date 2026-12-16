@@ -12,6 +12,41 @@ private func finished(_ id: String, stamped: Bool = false, seed: UInt64 = 7) thr
 private let allIDs = CameraCatalog.all.map(\.id)
 
 @Suite struct AllLooksTests {
+    /// Use the same exposure, framing and seed on both paths. Compare patches
+    /// rather than individual pixels because grain changes with resolution.
+    @Test func finderAndFinishedPrintKeepTheSameFramingAndColour() throws {
+        let url = fixture("scene.heic")
+        let scene = try renderer.develop(originalAt: url)
+        let live = LookRenderer.apply(nil, to: scene, balanceBacklight: true)
+        let request = RenderRequest(flashFired: false, seed: 7, balanceBacklight: true)
+        for camera in CameraCatalog.all {
+            try autoreleasepool {
+                let finder = Pixels(renderer.preview(frame: live, look: camera.look,
+                    lcdSize: CGSize(width: 640, height: 480), request: request))
+                let print = Pixels(try renderer.finished(originalAt: url, look: camera.look, request: request))
+                let ratio = Double(finder.width * print.height) / Double(finder.height * print.width)
+                #expect(abs(ratio - 1) < 0.015, "Framing changed on \(camera.name)")
+                func patch(_ image: Pixels, _ x: Int, _ y: Int) -> [Double] {
+                    let w = image.width, h = image.height
+                    let mean = image.mean(xRange: ((x-1)*w/12)..<((x+1)*w/12),
+                                          yRange: ((y-1)*h/12)..<((y+1)*h/12))
+                    return [mean.r, mean.g, mean.b]
+                }
+                var differences = [Double]()
+                for y in [2,6,10] {
+                    for x in [2,6,10] {
+                        let a = patch(finder, x, y), b = patch(print, x, y)
+                        differences += zip(a,b).map { abs($0 - $1) }
+                    }
+                }
+                let mean = differences.reduce(0,+) / Double(differences.count)
+                Swift.print("Finder match", camera.id, "mean", mean, "peak", differences.max() ?? 0, "aspect ratio", ratio)
+                #expect(mean < 5, "Colour shifted on \(camera.name)")
+            }
+        }
+    }
+
+
     @Test(arguments: CameraCatalog.included.filter(\.hasFlash).map(\.id))
     func flashLiftsDimFacesAndKeepsBrightTonesSeparate(id: String) {
         let look = LookRegistry.look(id: id)

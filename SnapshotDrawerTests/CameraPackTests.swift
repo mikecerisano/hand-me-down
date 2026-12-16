@@ -687,6 +687,10 @@ extension CameraPackTests {
         let different = try reading(0.86)
         #expect(display.power(matching: different) == 1)
         #expect(display.power(matching: FinderLight(levels: [])) == 1)
+        let window = FinderLight(levels: [30, 60, 90, 120, 180])
+        let clipped = FinderLight(levels: [45, 78, 110, 140, 255])
+        #expect(window.power(matching: clipped) > 1.05)
+        #expect(window.power(matching: FinderLight(levels: [45, 78, 170, 190, 255])) == 1)
         for camera in PackCamera.allCases {
             var req = RenderRequest(flashFired: false, seed: 12, finderLight: display)
             let mode = req.development(for: camera.spec.look)
