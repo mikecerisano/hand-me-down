@@ -60,3 +60,26 @@ body.shooting{display:block;overflow:hidden}
  #booth .rail button:not(#trigger){padding:6px 9px;font-size:14px}
  #booth #cameraTitle{font-size:16px}
 }
+
+/* The editor lives inside the keyboard-safe WKWebView. Only its panels scroll. */
+html,body{overflow:clip;overscroll-behavior:none}
+body:not(.shooting){position:fixed;inset:0;display:flex;flex-direction:column;height:100%;max-height:100%}
+body>header{position:relative;flex:none;z-index:5;margin-block:0;background:#faf7ee}
+body>main{flex:1 1 0;min-height:0;overflow:clip;margin-bottom:0}
+main .desk{min-height:0;overflow-y:auto;overscroll-behavior:contain}
+input[type=text],textarea,select{font-size:max(16px,1em)}
+@media(min-width:821px) and (min-height:541px),(min-width:961px){
+ body>main{grid-template-rows:minmax(0,1fr);align-items:stretch}
+ main .desk,main .bench{max-height:none;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+ main .bench{position:relative;top:0}
+ body>footer{flex:none;max-height:14%;overflow:auto;margin-block:5px}
+}
+@media(max-height:425px){
+ body>footer{display:none}
+ body:has(input:focus,textarea:focus) .desk{grid-column:1/-1}
+ body:has(input:focus,textarea:focus) .bench{display:none!important}
+}
+#booth .samplePart{position:absolute;transform:translate(-50%,-50%);min-width:28px;z-index:2}
+#booth button.samplePart:not(#trigger){padding:0;min-height:28px;background:transparent;border-radius:7px}
+#booth button.samplePart[aria-pressed=true]:not(#trigger){background:#ffd04e66;box-shadow:0 0 7px #ffa800a3}
+#booth button.samplePart:active:not(#trigger){background:#0003}

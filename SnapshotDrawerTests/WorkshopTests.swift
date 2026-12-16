@@ -27,6 +27,25 @@ import Testing
         let drafts = try await reopened.savedDrafts()
         #expect(cameras.map(\.id) == [recipe.id])
         #expect(drafts.map(\.id) == [slot])
+        let filtered = try await reopened.savedDrafts(excluding: Set(cameras.map(\.id)))
+        #expect(filtered.isEmpty)
+        let camera = try #require(cameras.first)
+        try await reopened.removeCamera(camera)
+        #expect(try await reopened.cameras().isEmpty)
+        #expect(try await reopened.savedDrafts().count == 1)
+    }
+
+    @Test func sampleShutterCannotCreateLibraryRecords() async throws {
+        let folder = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let shelf = WorkshopShelf(root: folder)
+        let library = PhotoLibrary(directory: folder)
+        let recipe = try gumdrop()
+        let request = ["action": "capture", "recipe": String(decoding: recipe.data, as: UTF8.self)]
+        await #expect(throws: ProofError.self) {
+            _ = try await shelf.perform(request, slot: UUID(), library: library)
+        }
+        #expect(try await library.checkedRecords().isEmpty)
     }
 
     @Test func removedCameraCanStillRenderEditAndExportAfterRelaunch() async throws {

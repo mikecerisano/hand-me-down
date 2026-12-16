@@ -8,7 +8,6 @@ struct WorkshopRecovery {
     private(set) var exited = false
     private(set) var reloaded = false
     var lastRecipe: String?
-    var sampleSaved: Bool?
     var leavingForDrawer = false
 
     mutating func lostPage() { terminated = true }
@@ -21,7 +20,6 @@ struct WorkshopRecovery {
 
     mutating func resume(busy: Bool) -> Destination {
         guard terminated, !busy, !exited, !leavingForDrawer else {return .wait}
-        if sampleSaved == true {return exit(drawer:true)}
         guard !reloaded else {return exit(drawer:false)}
         terminated = false
         reloaded = true

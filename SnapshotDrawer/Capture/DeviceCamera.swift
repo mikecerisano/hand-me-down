@@ -175,6 +175,23 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
         get async { (try? await onQueue { self.bayerRAWFormat != nil }) ?? false }
     }
 
+    var canFlash: Bool {
+        get async { (try? await onQueue { self.photoOutput.supportedFlashModes.contains(.on) }) ?? false }
+    }
+
+    func toggleFocusLock() async throws -> Bool {
+        try await onQueue {
+            guard let lens = self.device else { throw DeviceCameraError.noCamera }
+            let locking = lens.focusMode != .locked
+            let next: AVCaptureDevice.FocusMode = locking ? .locked : .continuousAutoFocus
+            guard lens.isFocusModeSupported(next) else { throw DeviceCameraError.cannotConfigure }
+            try lens.lockForConfiguration()
+            defer { lens.unlockForConfiguration() }
+            lens.focusMode = next
+            return locking
+        }
+    }
+
     func setZoom(_ factor: CGFloat) async {
         try? await onQueue {
             guard let device = self.device else { return }
@@ -282,7 +299,18 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
     /// front one, as other iPhones need, gave upside-down selfies.
     private func orientConnections() {
         var angle = rotationAngle
-        if let turn {
+        if workshopCapture, let turn, let device {
+            // A Duo camera can have a different native sensor axis from an ordinary phone.
+            // Ask again for each lens and use one angle for both the finder and the HEIC.
+            let orientation: AVCaptureVideoOrientation = switch turn {
+            case .landscapeRight: .landscapeRight
+            case .landscapeLeft: .landscapeLeft
+            case .portrait: .portrait
+            case .upsideDown: .portraitUpsideDown
+            }
+            angle = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
+                .videoRotationAngleRelative(toDeviceOrientation: orientation)
+        } else if let turn {
             // The back camera's sensor is level when the screen is held landscape-right; the front one faces the other way.
             switch turn {
             case .landscapeRight: angle = front ? 180 : 0

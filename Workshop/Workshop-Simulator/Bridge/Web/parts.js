@@ -155,7 +155,7 @@ const Parts=(()=>{
   }
   show(true);
   item("p",desk,"","note").id="room";
-  item("p",desk,"Try the shutter in Camera view. The other buttons are for styling.","note");
+  item("p",desk,"Tap Try to test your controls. Use Camera for live shots. Dials adjust zoom. REC and film hardware are decorative.","note");
   outline()
  }
  function position(e){

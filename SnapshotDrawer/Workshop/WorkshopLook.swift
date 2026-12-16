@@ -51,11 +51,18 @@ struct WorkshopLook: Look {
     func frame(_ image: CIImage, _ request: RenderRequest) -> CIImage { image }
 
     func treatment(_ image: CIImage, _ request: RenderRequest) -> CIImage {
+        guard let output = processed(image) else { return image }
+        let box = image.extent.integral
+        return CIImage(cgImage:output).transformed(by:CGAffineTransform(translationX:box.minX,y:box.minY))
+    }
+
+    // The finder already consumes CGImage. Avoid a second Core Image round trip per frame.
+    func processed(_ image: CIImage) -> CGImage? {
         let box = image.extent.integral
         guard box.width > 0, box.height > 0, max(box.width,box.height) <= 1002,
               let space = CGColorSpace(name: CGColorSpace.sRGB),
               let source = LookRenderer.context.createCGImage(image, from: box, format: .RGBA8, colorSpace: space)
-        else { return image }
+        else { return nil }
         let w = source.width, h = source.height
         var raw = [UInt8](repeating:0, count:w*h*4)
         let drawn = raw.withUnsafeMutableBytes { ptr in
@@ -68,8 +75,8 @@ struct WorkshopLook: Look {
               let provider = CGDataProvider(data: Data(engine.render(recipe, preparedCurve:liveCurve)) as CFData),
               let output = CGImage(width:w,height:h,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:w*4,space:space,
                                    bitmapInfo:CGBitmapInfo(rawValue:CGImageAlphaInfo.noneSkipLast.rawValue),
-                                   provider:provider,decode:nil,shouldInterpolate:false,intent:.defaultIntent) else {return image}
-        return CIImage(cgImage:output).transformed(by:CGAffineTransform(translationX:box.minX,y:box.minY))
+                                   provider:provider,decode:nil,shouldInterpolate:false,intent:.defaultIntent) else {return nil}
+        return output
     }
 }
 

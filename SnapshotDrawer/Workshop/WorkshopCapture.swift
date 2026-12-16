@@ -9,6 +9,11 @@ struct WorkshopShell {
     let image: UIImage
     let finder: CGRect
     let shutter: CGRect
+    struct Control: Identifiable {
+        let id: String
+        let bounds: CGRect
+    }
+    let controls: [Control]
 
     init(_ payload: [String:String]) throws {
         let revision = try RecipeRevision(Data((payload["recipe"] ?? "").utf8))
@@ -31,6 +36,26 @@ struct WorkshopShell {
         }
         finder = try rect("finder")
         shutter = try rect("shutter")
+        struct Parts: Decodable {
+            struct Part: Decodable { let kind: String; let x, y, size: CGFloat }
+            let parts: [Part]?
+        }
+        // Read hit regions from the same validated design that drew the body.
+        let parts = try JSONDecoder().decode(Parts.self, from: revision.data).parts ?? []
+        controls = parts.flatMap { part -> [Control] in
+            let name = part.kind
+            guard let dimensions = WorkshopRecipe.dimensions[name],
+                  ["Flash", "Flashbulb", "Flip", "Play", "Timer", "Grid", "Zoom", "Focus", "Dial", "Record"].contains(name)
+            else { return [] }
+            let w = CGFloat(dimensions.0) * part.size / 100
+            let h = CGFloat(dimensions.1) * part.size / 100
+            let box = CGRect(x: part.x-w, y: part.y-h, width: 2*w, height: 2*h)
+            if name == "Zoom" {
+                let halves = box.divided(atDistance: w, from: .minXEdge)
+                return [Control(id: "Wide", bounds: halves.slice), Control(id: "Tele", bounds: halves.remainder)]
+            }
+            return [Control(id: name, bounds: box)]
+        }
     }
 }
 
@@ -44,10 +69,8 @@ private actor WorkshopFinder {
         // The recipe is fixed for this session. Calculate 65,537 entries only once.
         if look.liveCurve == nil {look.liveCurve = WorkshopPrint.tone(look.recipe)}
         let crop = LookRenderer.apply(edits, to:frame.image)
-        let small = LookRenderer.resize(crop,longEdge:360)
-        let request = RenderRequest(flashFired:false,dateStamp:nil,seed:0,isLive:true)
-        let shot = look.treatment(small,request)
-        return LookRenderer.context.createCGImage(shot, from:shot.extent.integral)
+        let small = LookRenderer.resize(crop, longEdge: 300)
+        return look.processed(small)
     }
 }
 
@@ -84,6 +107,15 @@ struct WorkshopCapture: View {
     @State private var error: String?
     @State private var status = "Starting camera…"
     @State private var saved = false
+    @State private var switching = false
+    @State private var flash = false
+    @State private var grid = false
+    @State private var focusLocked = false
+    @State private var front = false
+    @State private var zoom: CGFloat = 1
+    @State private var timer = false
+    @State private var seconds = 0
+    @State private var countdown: Task<Void, Never>?
     @State private var sequence = CaptureSequence()
 
     private var framing: Edits {
@@ -100,7 +132,7 @@ struct WorkshopCapture: View {
                 Text(shell.recipe.name).font(.headline).lineLimit(1)
                 Spacer()
                 Button("Drawer") {leave(true)}.frame(minWidth:64,minHeight:44)
-            }.disabled(busy)
+            }.disabled(busy || switching)
             GeometryReader { box in
                 let scale = min(box.size.width/1200,box.size.height/790)
                 ZStack {
@@ -113,11 +145,26 @@ struct WorkshopCapture: View {
                     .frame(width:shell.finder.width*scale,height:shell.finder.height*scale)
                     .clipShape(RoundedRectangle(cornerRadius:8*scale))
                     .position(x:shell.finder.midX*scale,y:shell.finder.midY*scale)
-                    Button(action:take) {
+                    if grid {
+                        Path { path in
+                            let rect = shell.finder.applying(CGAffineTransform(scaleX: scale, y: scale))
+                            for n in [CGFloat(1)/3, CGFloat(2)/3] {
+                                let x = rect.minX + n * rect.width, y = rect.minY + n * rect.height
+                                path.move(to: CGPoint(x:x,y:rect.minY))
+                                path.addLine(to: CGPoint(x:x,y:rect.maxY))
+                                path.move(to: CGPoint(x:rect.minX,y:y))
+                                path.addLine(to: CGPoint(x:rect.maxX,y:y))
+                            }
+                        }.stroke(.white.opacity(0.65), lineWidth: 1).allowsHitTesting(false)
+                    }
+                    ForEach(shell.controls) { control in
+                        part(control, scale: scale)
+                    }
+                    Button(action:pressShutter) {
                         Color.clear.frame(width:max(44,shell.shutter.width*scale),height:max(44,shell.shutter.height*scale))
                             .contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityLabel("Take photo").accessibilityIdentifier("workshop-shutter")
-                        .disabled(preview == nil || busy || saved || !active || error != nil)
+                        .disabled(preview == nil || switching || busy || saved || !active || error != nil)
                         .position(x:shell.shutter.midX*scale,y:shell.shutter.midY*scale)
                 }
                 .frame(width:1200*scale,height:790*scale)
@@ -144,10 +191,12 @@ struct WorkshopCapture: View {
             if let source {Task {await source.turned(to:next)}}
         })
         .onAppear { active = scene.activationState == .foregroundActive }
+        .onDisappear { cancelTimer() }
         .onReceive(NotificationCenter.default.publisher(for: UIScene.didActivateNotification, object: scene)) { _ in
             active = true
         }
         .onReceive(NotificationCenter.default.publisher(for: UIScene.willDeactivateNotification, object: scene)) { _ in
+            cancelTimer()
             active = false
         }
         .task(id: Run(active:active && !saved, retry:retry)) {
@@ -180,6 +229,10 @@ struct WorkshopCapture: View {
             await camera.turned(to:turn)
             try Task.checkCancellation()
             try await camera.start()
+            try Task.checkCancellation()
+            if front { try await camera.setFront(true) }
+            await camera.setZoom(zoom)
+            focusLocked = false
             // Session interruptions can stop callbacks without closing the stream.
             let clock = ContinuousClock()
             var lastFrame = clock.now
@@ -197,7 +250,8 @@ struct WorkshopCapture: View {
             defer {watchdog.cancel()}
             for await frame in camera.frames {
                 try Task.checkCancellation()
-                if !busy, let image=await renderer.render(frame), !Task.isCancelled {
+                let next = clock.now.advanced(by: .milliseconds(33))
+                if !busy, !switching, let image = await renderer.render(frame), !Task.isCancelled, !switching {
                     if preview == nil {
                         #if targetEnvironment(simulator)
                         status="Simulated camera"
@@ -209,7 +263,7 @@ struct WorkshopCapture: View {
                     if error != nil {error=nil}
                     preview=image
                 }
-                try await Task.sleep(for:.milliseconds(55))
+                if clock.now < next { try await clock.sleep(until: next) }
             }
             if !Task.isCancelled && !saved {error="Camera stopped."}
         } catch {
@@ -222,7 +276,7 @@ struct WorkshopCapture: View {
     }
 
     private func take() {
-        guard let source, !busy, !saved, active, preview != nil else {return}
+        guard let source, !busy, !switching, !saved, active, preview != nil, error == nil else {return}
         busy=true
         status="Developing…"
         let when=Date(), revision=shell.revision
@@ -230,7 +284,7 @@ struct WorkshopCapture: View {
         sequence.capture {
             defer {busy=false;protection.end()}
             do {
-                let original=try await source.capture(flash:false)
+                let original=try await source.capture(flash:flash)
                 let record=try await library.add(original:original.data,fileExtension:original.fileExtension,
                     capturedAt:when,cameraID:"workshop."+revision.id,flashFired:original.flashFired,
                     dateStampOn:false,workshopData:revision.data)
@@ -244,6 +298,117 @@ struct WorkshopCapture: View {
             } catch {
                 status="Couldn’t save. Tap the shutter to retry."
             }
+        }
+    }
+}
+
+private extension WorkshopCapture {
+    func part(_ control: WorkshopShell.Control, scale: CGFloat) -> some View {
+        let name = control.id
+        let selected = switch name {
+        case "Flash", "Flashbulb": flash
+        case "Grid": grid
+        case "Timer": timer
+        case "Flip": front
+        case "Focus": focusLocked
+        default: false
+        }
+        let label = switch name {
+        case "Play": "Open drawer"
+        case "Wide": "Zoom out"
+        case "Tele": "Zoom in"
+        case "Dial": "Cycle zoom"
+        case "Flashbulb": "Flash"
+        case "Focus": "Focus lock"
+        case "Record": "Video unavailable"
+        default: name
+        }
+        return Button { activate(name) } label: {
+            RoundedRectangle(cornerRadius: 12 * scale)
+                .fill(selected ? Color.yellow.opacity(0.4) : Color.clear)
+                .shadow(color: .orange.opacity(selected ? 0.85 : 0), radius: 5)
+                .frame(width: control.bounds.width * scale, height: control.bounds.height * scale)
+                .frame(minWidth: 36, minHeight: 36)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityLabel(label)
+        .accessibilityIdentifier("workshop-" + name.lowercased())
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .disabled(!active || busy || saved || seconds > 0 || switching || preview == nil)
+        .position(x: control.bounds.midX * scale, y: control.bounds.midY * scale)
+    }
+
+    func activate(_ name: String) {
+        guard let source, !switching, !busy, active, seconds == 0 else { return }
+        switch name {
+        case "Play": leave(true)
+        case "Grid":
+            grid.toggle()
+            status = grid ? "Grid on" : "Grid off"
+        case "Timer":
+            timer.toggle()
+            status = timer ? "3 second timer" : "Timer off"
+        case "Record":
+            status = "Workshop cameras take still photos. Use the shutter."
+        default:
+            switching = true
+            Task {
+                defer { switching = false }
+                do {
+                    switch name {
+                    case "Flash", "Flashbulb":
+                        if front { status = "Flash needs the rear camera"; return }
+                        if let device = source as? DeviceCamera, !(await device.canFlash) {
+                            status = "Flash unavailable on this camera"; return
+                        }
+                        flash.toggle()
+                        status = flash ? "Flash on" : "Flash off"
+                    case "Flip":
+                        try await source.setFront(!front)
+                        front.toggle()
+                        flash = false
+                        focusLocked = false
+                        zoom = 1
+                        await source.setZoom(zoom)
+                        status = front ? "Front camera" : "Rear camera"
+                    case "Wide", "Tele", "Dial":
+                        let next = name == "Wide" ? zoom - 0.5 : zoom + 0.5
+                        zoom = name == "Dial" && zoom >= 4 ? 1 : min(4, max(1, next))
+                        await source.setZoom(zoom)
+                        status = String(format: "%.1f× zoom", Double(zoom))
+                    case "Focus":
+                        if let device = source as? DeviceCamera {
+                            focusLocked = try await device.toggleFocusLock()
+                        } else { focusLocked.toggle() }
+                        status = focusLocked ? "Focus locked" : "Autofocus"
+                    default: break
+                    }
+                } catch { status = "That control is unavailable on this camera." }
+            }
+        }
+    }
+
+    func cancelTimer() {
+        countdown?.cancel()
+        countdown = nil
+        seconds = 0
+    }
+
+    func pressShutter() {
+        if seconds > 0 { cancelTimer(); status = "Timer cancelled"; return }
+        guard timer else { take(); return }
+        seconds = 3
+        countdown = Task {
+            for remaining in (1...3).reversed() {
+                guard !Task.isCancelled, active else { return }
+                seconds = remaining
+                status = "Photo in \(remaining) · Tap shutter to cancel"
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            seconds = 0
+            countdown = nil
+            take()
         }
     }
 }

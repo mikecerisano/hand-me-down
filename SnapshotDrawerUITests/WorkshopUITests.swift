@@ -42,10 +42,12 @@ final class WorkshopUITests: XCTestCase {
         tap(add)
         let shutter = app.buttons.matching(NSPredicate(format:"label BEGINSWITH 'Take sample photo'")).firstMatch
         tap(shutter)
-        XCTAssertTrue(control(app,"In your drawer").waitForExistence(timeout:14))
+        XCTAssertTrue(control(app,"Preview only · Not saved").waitForExistence(timeout:14))
+        photo("Temporary sample")
         tap(control(app,"Drawer ›"))
         XCTAssertTrue(app.webViews.firstMatch.waitForNonExistence(timeout:10))
-        photo("Drawer")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label BEGINSWITH 'Nothing here yet'")).firstMatch.waitForExistence(timeout:10))
+        photo("Empty drawer")
     }
 
     func testDraftSurvivesRelaunch() {
@@ -69,6 +71,30 @@ final class WorkshopUITests: XCTestCase {
         photo("Resumed draft")
     }
 
+    func testSampleControlsAndRemoveSavedCamera() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-library", UUID().uuidString, "-padDrawer", "YES", "-hinge", "absent",
+                               "-bagFirst", "YES", "-workshopTest", "shoot"]
+        app.launch()
+        defer { app.terminate() }
+        tap(control(app, "Sample Flip"), timeout: 30)
+        XCTAssertTrue(control(app, "Mirror sample on").waitForExistence(timeout: 5))
+        tap(control(app, "Sample Flash"))
+        XCTAssertTrue(control(app, "Sample flash on").waitForExistence(timeout: 5))
+        photo("Sample controls")
+        tap(control(app, "Sample Play"))
+        XCTAssertTrue(control(app, "Preview only · Not saved").waitForExistence(timeout: 8))
+        tap(control(app, "‹ Bag"))
+        let saved = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'shoot-'")).firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["resume-design"].firstMatch.exists)
+        tap(app.buttons["Remove camera Gumdrop"])
+        photo("Camera-specific confirmation")
+        tap(app.buttons["Remove camera"].firstMatch)
+        XCTAssertTrue(saved.waitForNonExistence(timeout: 8))
+    }
+
     func testNativeCapture() {
         continueAfterFailure=false
         let app=XCUIApplication()
@@ -79,12 +105,22 @@ final class WorkshopUITests: XCTestCase {
         XCTAssertTrue(shutter.waitForExistence(timeout:32))
         XCTAssertTrue(shutter.wait(for:\.isEnabled,toEqual:true,timeout:12))
         photo("Native finder")
+        let flip = app.buttons["workshop-flip"]
+        tap(flip)
+        XCTAssertTrue(control(app,"Front camera").waitForExistence(timeout:8))
+        tap(flip)
+        XCTAssertTrue(control(app,"Rear camera").waitForExistence(timeout:8))
+        let bulb = app.buttons["workshop-flashbulb"]
+        tap(bulb)
+        XCTAssertTrue(control(app,"Flash on").waitForExistence(timeout:8))
+        tap(bulb)
+        XCTAssertTrue(control(app,"Flash off").waitForExistence(timeout:8))
         tap(shutter)
         XCTAssertTrue(control(app,"In your drawer").waitForExistence(timeout:15))
         photo("Native print")
         tap(app.buttons["Again"])
         XCTAssertTrue(shutter.wait(for:\.isEnabled,toEqual:true,timeout:12))
-        tap(app.buttons["Drawer"])
+        tap(app.buttons["workshop-play"])
         XCTAssertTrue(shutter.waitForNonExistence(timeout:12))
         photo("Native drawer")
     }
@@ -101,17 +137,38 @@ final class WorkshopUITests: XCTestCase {
         tap(app.buttons["open-workshop"], timeout: 25)
         tap(control(app, "Lens"), timeout: 25)
         tap(control(app, "Blue"))
-        photo("Inner screen lens")
+        let add = app.buttons["Add to bag"].firstMatch
+        let startY = add.frame.midY
+        let web = app.webViews.firstMatch
+        for _ in 0..<2 {
+            web.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.88)).press(forDuration: 0.05,
+                thenDragTo: web.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.25)))
+        }
+        XCTAssertTrue(add.isHittable)
+        XCTAssertEqual(add.frame.midY, startY, accuracy: 2)
+        photo("Inner screen lens after scroll")
         tap(app.buttons["Add to bag"].firstMatch)
         tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Take sample photo'")).firstMatch)
         tap(control(app, "Drawer ›"))
         XCTAssertTrue(app.webViews.firstMatch.waitForNonExistence(timeout: 12))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label BEGINSWITH 'Nothing here yet'")).firstMatch.waitForExistence(timeout:10))
         photo("Inner screen drawer")
         app.terminate()
         app.launch()
         let handmade = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'shoot-'")).firstMatch
         XCTAssertTrue(handmade.waitForExistence(timeout: 20))
+        XCTAssertFalse(app.buttons["resume-design"].firstMatch.exists)
         photo("Bag with handmade camera")
+        let remove = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Remove camera '")).firstMatch
+        tap(remove)
+        XCTAssertTrue(app.buttons["Keep camera"].waitForExistence(timeout: 5) || app.buttons["Remove camera"].exists)
+        photo("Remove saved design")
+        if app.buttons["Keep camera"].exists {
+            tap(app.buttons["Keep camera"])
+        } else {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.9)).tap()
+        }
+        XCTAssertTrue(handmade.exists)
 
         // The saved design can push the shelf offscreen. Exercise both edge drop targets.
         let camera = app.buttons["bag-disposable"]
