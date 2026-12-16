@@ -130,6 +130,7 @@ actor WorkshopShelf {
 
 struct WorkshopPanel: UIViewControllerRepresentable {
     let library: PhotoLibrary
+    let trial: HingeRouting
     var camera: HandmadeCamera?
     let slot:UUID
     var resume: Bool
@@ -137,6 +138,7 @@ struct WorkshopPanel: UIViewControllerRepresentable {
     func makeUIViewController(context:Context) -> Controller { Controller(owner:self) }
     func updateUIViewController(_ uiViewController:Controller,context:Context) {}
     static func dismantleUIViewController(_ c:Controller,coordinator:()) {
+        c.owner.trial.end(c.owner.slot)
         c.web.configuration.userContentController.removeScriptMessageHandler(forName:"workshop",contentWorld:.page)
         c.web.stopLoading()
     }
@@ -228,10 +230,6 @@ struct WorkshopPanel: UIViewControllerRepresentable {
                                    replyHandler:@escaping @MainActor (Any?,String?)->Void) {
             guard !recovery.exited, !recovery.terminated, message.frameInfo.isMainFrame, message.webView===web,
                let payload=message.body as? [String:String], let action=payload["action"],pending<3 else{replyHandler(nil,"Unavailable");return}
-            if action=="light" || action=="dark" {
-                view.backgroundColor = action=="dark" ? UIColor(red:0.065,green:0.16,blue:0.13,alpha:1) : UIColor(red:0.98,green:0.97,blue:0.93,alpha:1)
-                replyHandler("ok",nil);return
-            }
             if action=="leave" || action=="drawer" {
                 replyHandler("ok",nil);route(recovery.exit(drawer:action=="drawer"));return
             }
@@ -248,13 +246,17 @@ struct WorkshopPanel: UIViewControllerRepresentable {
             if action=="live" {
                 guard presentedViewController == nil, let scene = view.window?.windowScene,
                       let shell = try? WorkshopShell(payload) else {replyHandler(nil,"Camera unavailable");return}
-                let screen = WorkshopCapture(shell:shell,library:owner.library,scene:scene) { [weak self] drawer in
+                owner.trial.begin(owner.slot)
+                let screen = WorkshopCapture(shell:shell,library:owner.library,scene:scene,trial:owner.trial) { [weak self] destination in
                     guard let self, !self.recovery.exited, !self.recovery.leavingForDrawer else {return}
-                    self.recovery.leavingForDrawer = drawer
+                    self.recovery.leavingForDrawer = destination == .drawer
                     self.dismiss(animated:true) { [weak self] in
                         guard let self else {return}
-                        if drawer {self.route(self.recovery.exit(drawer:true))}
-                        else {self.restoreIfNeeded()}
+                        self.owner.trial.end(self.owner.slot)
+                        if destination == .drawer {self.route(self.recovery.exit(drawer:true));return}
+                        if self.recovery.terminated {self.restoreIfNeeded();return}
+                        self.web.callAsyncJavaScript("finishLive(review)", arguments:["review":destination == .review],
+                                                     in:nil, in:.page, completionHandler:nil)
                     }
                 }
                 let host = UIHostingController(rootView:screen)

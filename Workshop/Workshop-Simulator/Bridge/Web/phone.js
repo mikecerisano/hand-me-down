@@ -53,7 +53,7 @@ const Phone=(()=>{
   if(e.key==="Escape"&&!document.querySelector("dialog[open]"))toggle(false)
  });
  get("back").addEventListener("click",()=>{
-  if(!document.body.classList.contains("shooting")&&small.matches&&panel==="Body"&&!model.format.endsWith("-2")){
+  if(small.matches&&panel==="Body"&&!model.format.endsWith("-2")){
    get("tabs").children[1].click();toggle(true)
   }
  });

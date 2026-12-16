@@ -21,6 +21,12 @@ final class WorkshopUITests: XCTestCase {
         add(attachment)
     }
 
+    private func expectLive(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let shutter = app.buttons["workshop-shutter"]
+        XCTAssertTrue(shutter.waitForExistence(timeout: 30), file: file, line: line)
+        XCTAssertTrue(shutter.wait(for: \.isEnabled, toEqual: true, timeout: 12), file: file, line: line)
+    }
+
     func testHandmade() throws {
         continueAfterFailure=false
         let app = XCUIApplication()
@@ -40,11 +46,10 @@ final class WorkshopUITests: XCTestCase {
         tap(control(app,"Blue"))
         photo("Lens")
         tap(add)
-        let shutter = app.buttons.matching(NSPredicate(format:"label BEGINSWITH 'Take sample photo'")).firstMatch
-        tap(shutter)
-        XCTAssertTrue(control(app,"Preview only · Not saved").waitForExistence(timeout:14))
-        photo("Temporary sample")
-        tap(control(app,"Drawer ›"))
+        tap(control(app, "Try"))
+        expectLive(app)
+        photo("Live camera")
+        tap(app.buttons["Drawer"])
         XCTAssertTrue(app.webViews.firstMatch.waitForNonExistence(timeout:10))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label BEGINSWITH 'Nothing here yet'")).firstMatch.waitForExistence(timeout:10))
         photo("Empty drawer")
@@ -71,25 +76,23 @@ final class WorkshopUITests: XCTestCase {
         photo("Resumed draft")
     }
 
-    func testSampleControlsAndRemoveSavedCamera() {
+    func testSavedCameraOpensLiveAndReturnsToEdit() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-library", UUID().uuidString, "-padDrawer", "YES", "-hinge", "absent",
                                "-bagFirst", "YES", "-workshopTest", "shoot"]
         app.launch()
         defer { app.terminate() }
-        tap(control(app, "Sample Flip"), timeout: 30)
-        XCTAssertTrue(control(app, "Mirror sample on").waitForExistence(timeout: 5))
-        tap(control(app, "Sample Flash"))
-        XCTAssertTrue(control(app, "Sample flash on").waitForExistence(timeout: 5))
-        photo("Sample controls")
-        tap(control(app, "Sample Play"))
-        XCTAssertTrue(control(app, "Preview only · Not saved").waitForExistence(timeout: 8))
-        tap(control(app, "‹ Edit"))
+        expectLive(app)
+        tap(app.buttons["workshop-edit"])
         tap(control(app, "‹ Bag"))
         let saved = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'shoot-'")).firstMatch
         XCTAssertTrue(saved.waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["resume-design"].firstMatch.exists)
+        tap(saved)
+        expectLive(app)
+        tap(app.buttons["workshop-edit"])
+        tap(control(app, "‹ Bag"))
         tap(app.buttons["Remove camera Gumdrop"])
         photo("Camera-specific confirmation")
         tap(app.buttons["Remove camera"].firstMatch)
@@ -105,23 +108,12 @@ final class WorkshopUITests: XCTestCase {
         defer { app.terminate() }
         tap(app.buttons["open-workshop"], timeout: 25)
         tap(control(app, "Try"), timeout: 30)
-        XCTAssertFalse(control(app, "Sample Dial").exists)
-        tap(control(app, "Sample Tele"))
-        XCTAssertTrue(control(app, "1.5× zoom").waitForExistence(timeout: 5))
-        tap(control(app, "Sample Wide"))
-        XCTAssertTrue(control(app, "1× zoom").waitForExistence(timeout: 5))
-        tap(control(app, "Sample Flash"))
-        XCTAssertTrue(control(app, "Sample flash on").waitForExistence(timeout: 5))
-        photo("Sample switch on")
-        tap(control(app, "Sample Flash"))
-        XCTAssertTrue(control(app, "Sample flash off").waitForExistence(timeout: 5))
-        tap(control(app, "Submit"))
-        XCTAssertTrue(control(app, "Open GitHub draft").waitForExistence(timeout: 5))
+        expectLive(app)
+        tap(app.buttons["Submit"])
+        XCTAssertTrue(control(app, "Open GitHub draft").waitForExistence(timeout: 8))
         photo("Review before leaving the app")
         tap(control(app, "Cancel"))
-        tap(control(app, "‹ Edit"))
         tap(control(app, "Try"))
-        tap(control(app, "Camera"))
         let flash = app.buttons["workshop-flash"]
         XCTAssertTrue(flash.waitForExistence(timeout: 16))
         XCTAssertTrue(flash.wait(for: \.isEnabled, toEqual: true, timeout: 10))
@@ -143,7 +135,7 @@ final class WorkshopUITests: XCTestCase {
     func testNativeCapture() {
         continueAfterFailure=false
         let app=XCUIApplication()
-        app.launchArguments=["-library","live-fixture","-padDrawer","YES","-hinge","absent","-bagFirst","YES","-workshopTest","live"]
+        app.launchArguments=["-library",UUID().uuidString,"-padDrawer","YES","-hinge","absent","-bagFirst","YES","-workshopTest","live"]
         app.launch()
         defer {app.terminate()}
         let shutter=app.buttons["workshop-shutter"]
@@ -193,8 +185,9 @@ final class WorkshopUITests: XCTestCase {
         XCTAssertEqual(add.frame.midY, startY, accuracy: 2)
         photo("Inner screen lens after scroll")
         tap(app.buttons["Add to bag"].firstMatch)
-        tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Take sample photo'")).firstMatch)
-        tap(control(app, "Drawer ›"))
+        tap(control(app,"Try"))
+        expectLive(app)
+        tap(app.buttons["Drawer"])
         XCTAssertTrue(app.webViews.firstMatch.waitForNonExistence(timeout: 12))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label BEGINSWITH 'Nothing here yet'")).firstMatch.waitForExistence(timeout:10))
         photo("Inner screen drawer")
@@ -243,10 +236,8 @@ final class WorkshopUITests: XCTestCase {
         defer { hinge.angle = 0 }
         let bag = app.buttons.matching(NSPredicate(format:"label BEGINSWITH 'Camera bag:'")).firstMatch
         tap(bag, timeout: 18)
-        tap(app.buttons["open-workshop"])
-        tap(control(app,"Lens"),timeout: 25)
-        tap(control(app,"White"))
-        photo("Duo inner editor")
+        tryCameraAcrossFold(app) { hinge.angle = $0 ? 0 : .pi }
+        // Once out of Try, folding normally should still launch the regular bag.
         hinge.angle = 0
         XCTAssertTrue(shutter.waitForExistence(timeout: 18))
         XCTAssertTrue(app.webViews.firstMatch.waitForNonExistence(timeout: 10))
@@ -258,6 +249,53 @@ final class WorkshopUITests: XCTestCase {
         XCTAssertTrue(white.waitForExistence(timeout: 8))
         XCTAssertTrue(white.isSelected || (white.value as? String) == "1")
         photo("Duo reopened draft")
+    }
+
+    func testWorkshopCoverWithSimulatedHinge() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-library", UUID().uuidString, "-hinge", "open", "-bagFirst", "YES",
+                               "-testTrialHinge", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        tryCameraAcrossFold(app) { _ in self.tap(app.buttons["simulate-hinge"]) }
+    }
+
+    private func tryCameraAcrossFold(_ app: XCUIApplication, setClosed: (Bool) -> Void) {
+        let shutter = app.buttons["Shutter"]
+        tap(app.buttons["open-workshop"], timeout: 25)
+        tap(control(app,"Lens"),timeout: 25)
+        tap(control(app,"White"))
+        photo("Duo inner editor")
+        tap(control(app, "Try"))
+        expectLive(app)
+        let flash = app.buttons["workshop-flash"]
+        tap(flash)
+        XCTAssertTrue(flash.isSelected)
+        let badge = app.staticTexts["workshop-cover"]
+        XCTAssertFalse(badge.exists)
+        setClosed(true)
+        XCTAssertTrue(badge.waitForExistence(timeout: 18))
+        expectLive(app)
+        XCTAssertFalse(shutter.exists)
+        XCTAssertFalse(app.buttons["workshop-edit"].exists)
+        photo("Single Workshop camera on cover")
+        app.swipeLeft()
+        app.swipeRight()
+        XCTAssertTrue(badge.exists)
+        XCTAssertTrue(flash.isSelected)
+        XCTAssertFalse(shutter.exists)
+        tap(app.buttons["workshop-shutter"])
+        XCTAssertTrue(control(app, "In your drawer").waitForExistence(timeout: 18))
+        tap(app.buttons["Again"])
+        expectLive(app)
+        setClosed(false)
+        let lens = control(app, "White")
+        XCTAssertTrue(lens.waitForExistence(timeout: 18))
+        XCTAssertTrue(lens.isSelected || (lens.value as? String) == "1")
+        XCTAssertFalse(badge.exists)
+        XCTAssertFalse(app.buttons["workshop-shutter"].exists)
+        photo("Duo returned to current lens")
     }
 
     func testEditorSurvivesRotation() {

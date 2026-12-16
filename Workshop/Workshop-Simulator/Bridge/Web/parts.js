@@ -23,7 +23,7 @@ const Parts=(()=>{
   name.onblur=()=>{editing=false}
  }
  function mode(){
-  $("camera").textContent=active()?"Try camera":"Camera";
+  $("camera").textContent=active()?"Done editing":"Camera";
   pressed($("camera"),!proof&&!active());
   selection.hidden=!active();back.classList.toggle("editing",active());
   if(active()){
@@ -155,7 +155,7 @@ const Parts=(()=>{
   }
   show(true);
   item("p",desk,"","note").id="room";
-  item("p",desk,"Tap Try to test your controls. Use Camera for live shots. W zooms out and T zooms in. Choose one flash switch or bulb. The mode dial and REC are decorative.","note");
+  item("p",desk,"Tap Try to take photos with your camera. W zooms out and T zooms in. Choose one flash switch or bulb. The mode dial and REC are decorative.","note");
   outline()
  }
  function position(e){

@@ -1,12 +1,46 @@
 import SwiftUI
 import UIKit
 
+/// Keep the drawer (and its presented editor) alive while a single camera
+/// is being tried. Each window owns its session. Only a real close followed
+/// by an open should send the photographer back to the editor.
+@MainActor @Observable final class HingeRouting {
+    enum Phase { case idle, inside, cover, returning }
+    private(set) var reading = DebugOverrides.hinge
+    private(set) var phase = Phase.idle
+    private var owner: UUID?
+
+    func begin(_ slot: UUID) {
+        owner = slot
+        phase = .inside
+    }
+
+    func hingeChanged(_ reading: HingeReading) {
+        // A presenting view can lose its hinge during the screen handoff.
+        // A Duo in Try remains a Duo until its screen reports the new angle.
+        if phase != .idle, reading == .absent, self.reading != .absent { return }
+        self.reading = reading
+        switch (phase, reading) {
+        case (.inside, .closed), (.returning, .closed): phase = .cover
+        case (.cover, .fullyOpen), (.cover, .partiallyOpen): phase = .returning
+        default: break
+        }
+    }
+
+    func end(_ slot: UUID) {
+        guard slot == owner else { return }
+        phase = .idle
+        owner = nil
+    }
+}
+
 /// Switches between the camera (closed) and the scrapbook (open) from the hinge.
 struct RootView<Camera: View, Scrapbook: View>: View {
     @ViewBuilder var camera: () -> Camera
     @ViewBuilder var scrapbook: () -> Scrapbook
 
-    @State private var reading: HingeReading? = DebugOverrides.hinge
+    @State private var trial = HingeRouting()
+    private var reading: HingeReading? { trial.reading }
     /// On an iPad: whether the drawer is out. It opens on the camera.
     @State private var padDrawer = DebugOverrides.drawerOut || {
         #if DEBUG
@@ -25,7 +59,12 @@ struct RootView<Camera: View, Scrapbook: View>: View {
                 // phone to change over failed for everyone who keeps rotation locked.
                 let plain = reading == .absent
                 let pad = Device.isPad && plain
-                switch reading.map({ plain ? (padDrawer ? AppMode.scrapbook : .camera) : appMode(for: $0, sideways: sideways) }) {
+                let mode = reading.map { state -> AppMode in
+                    if plain { return padDrawer ? .scrapbook : .camera }
+                    if trial.phase != .idle { return .scrapbook }
+                    return appMode(for: state, sideways: sideways)
+                }
+                switch mode {
                 case .camera:
                     if pad {
                         // The camera at the Duo cover's shape, as large as the iPad allows, and under it the way to the drawer.
@@ -67,6 +106,7 @@ struct RootView<Camera: View, Scrapbook: View>: View {
                     }
                 case .scrapbook:
                     scrapbook()
+                        .environment(trial)
                         .environment(\.backToCamera, plain ? { withAnimation(.easeInOut(duration: 0.3)) { padDrawer = false } } : nil)
                         .transition(.opacity)
                 case nil: EmptyView()
@@ -93,18 +133,18 @@ struct RootView<Camera: View, Scrapbook: View>: View {
         }
         .background {
             if DebugOverrides.hinge == nil, #available(iOS 27.1, *) {
-                HingeReader { reading = $0 }
+                HingeReader(onReading: trial.hingeChanged)
             }
         }
         .task {
             // Hinges are read on iOS 27.1 and later. Before that there is no hinge to read.
             guard #available(iOS 27.1, *) else {
-                if reading == nil { reading = .absent }
+                if reading == nil { trial.hingeChanged(.absent) }
                 return
             }
             // A device with no hinge may never report; give it a moment, then say so.
             try? await Task.sleep(for: .seconds(1))
-            if reading == nil { reading = .absent }
+            if reading == nil { trial.hingeChanged(.absent) }
         }
     }
 }

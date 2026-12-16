@@ -23,8 +23,7 @@
       if(dialog.open)draw();
       if(action==="add"){
         // The person may be editing another camera by the time the write returns.
-        if(dialog.open||dirty||canonical(p)!==canonical(model))message(p.name+" is in your bag.");
-        else shootCamera()
+        message(p.name+" is in your bag.")
       }
       if(action==="remove")message("Removed from your bag.")
     }catch{message("Couldn’t update the bag. You can still save your recipe as a file.")}
@@ -39,7 +38,7 @@
   }
   $("cancelChoice").onclick=()=>$("decision").close();
   function requestReview(p){
-    const status=text=>dialog.open?message(text):statusLine(text);
+    const status=message;
     let recipe;
     try{
       p=Recipe.withLayout(Recipe.check(p));
@@ -77,9 +76,10 @@
     })
   }
   function use(p){
-    if(blocked())return;
+    if(blocked())return false;
     dialog.close();panel="Body";proof=false;set(Recipe.check(p));
-    if(!matchMedia("(max-width:820px)").matches)say("Loaded "+p.name+". Undo restores your previous camera.")
+    if(!matchMedia("(max-width:820px)").matches)say("Loaded "+p.name+". Undo restores your previous camera.");
+    return true
   }
   function draw(){
     notice.textContent="";
@@ -114,7 +114,7 @@
       item("h3",card,p.name);if(p.by)item("p",card,"By "+p.by);
       item("p",card,[p.body,p.frame,p.palette,...(id&&!browsing&&entries.some(e=>e.recipe!==p&&e.recipe.name===p.name)?[id.slice(0,6)]:[])].join(" · "));
       const actions=item("div",card);
-      button(actions,browsing?"Try":"Use",()=>use(p));
+      button(actions,native?"Try":"Use",()=>{if(use(p)&&native)shootCamera()});
       if(browsing){
         const b=button(actions,contains(p)?"In your bag":"Add to bag",()=>change("add",p));
         b.disabled=contains(p)

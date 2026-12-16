@@ -20,16 +20,24 @@ function nativeShell(p){
  body.width=body.height=1;
  return data
 }
-$("liveCamera").onclick=async()=>{
- if(locked)return;
- waitBusy(true);
+// Try goes straight to the native finder. Keep the editor mounted so
+// returning from the camera preserves the active panel, undo and photo.
+async function shootCamera(){
+ if(locked||exiting||blocked())return;
+ if(model.format.endsWith("-2"))return $("proofs").click();
+ let p;
+ try{p=Recipe.check(model)}catch(e){say(e.message);return}
+ locked=true;
+ recipeTicket++;
+ const main=document.querySelector("main"),header=document.querySelector("header");
+ const wasInert=main.inert;
+ main.inert=header.inert=true;
  try{
-   if(!await keepDesign()){statusLine("Save your design before opening the camera.");return}
-   await post("live",nativeShell(Recipe.check(model)))
- }
- catch{statusLine("Couldn’t open the camera.")}
- finally{waitBusy(false)}
-};
+   if(!await keepDesign()){say("Save your design before opening the camera.");return}
+   await post("live",nativeShell(p))
+ }catch{say("Couldn’t open the camera. Tap Try to try again.")}
+ finally{locked=false;main.inert=header.inert=wasInert}
+}
 let lastDesign="",watchDesign=false,pendingDesign=null,nextDesign=null;
 function armDesign(){
  try{lastDesign=json()}catch{}
@@ -77,7 +85,6 @@ async function exitWorkshop(action){
      await post(action);
      return
    }
-   if(!booth.hidden)backToEditor();
    const dialog=$("decision");
    $("decisionTitle").textContent="Leave without saving?";
    $("decisionCopy").textContent="Your latest changes couldn't be saved. You can keep editing or leave them behind.";

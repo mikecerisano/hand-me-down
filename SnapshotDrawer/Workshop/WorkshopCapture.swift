@@ -112,10 +112,13 @@ final class WorkshopSaveTime {
 }
 
 struct WorkshopCapture: View {
+    enum Destination { case edit, review, drawer }
     let shell: WorkshopShell
     let library: PhotoLibrary
     let scene: UIWindowScene
-    let leave: (Bool) -> Void
+    let trial: HingeRouting
+    let leave: (Destination) -> Void
+    @State private var leaving = false
     // This UIHostingController is presented by UIKit. It has its own SwiftUI
     // environment, so follow the presenting window's actual activation state.
     @State private var active = false
@@ -139,6 +142,12 @@ struct WorkshopCapture: View {
     @State private var countdown: Task<Void, Never>?
     @State private var sequence = CaptureSequence()
 
+    private var onCover: Bool { trial.phase == .cover }
+    private var canShoot: Bool {
+        preview != nil && !switching && !busy && !saved && active && error == nil &&
+            !leaving && trial.phase != .returning
+    }
+
     private var framing: Edits {
         var e = Edits()
         e.aspect = shell.recipe.aspect
@@ -147,13 +156,30 @@ struct WorkshopCapture: View {
 
     var body: some View {
         VStack(spacing:6) {
-            HStack {
-                Button("Back") {leave(false)}.frame(minWidth:50,minHeight:44)
-                Spacer()
-                Text(shell.recipe.name).font(.headline).lineLimit(1)
-                Spacer()
-                Button("Drawer") {leave(true)}.frame(minWidth:64,minHeight:44)
-            }.disabled(busy || switching)
+            if onCover {
+                HStack(spacing: 12) {
+                    Text("WORKSHOP").modifier(Taped(tape: .red, size: 12, lean: -1))
+                        .accessibilityIdentifier("workshop-cover")
+                    Text(shell.recipe.name).font(.subheadline.bold()).lineLimit(1)
+                    Spacer()
+                    Text("Open to edit").font(.footnote)
+                }.padding(.horizontal, 10)
+            } else {
+                HStack {
+                    Button { close(.edit) } label: {
+                        Label("Edit", systemImage:"chevron.left").frame(minWidth:50,minHeight:44)
+                    }.accessibilityIdentifier("workshop-edit")
+                    Spacer()
+                    Text(shell.recipe.name).font(.headline).lineLimit(1)
+                    Spacer()
+                    Button { close(.review) } label: {
+                        Text("Submit").frame(minWidth:60,minHeight:44)
+                    }.accessibilityHint("Review the camera recipe before opening GitHub.")
+                    Button { close(.drawer) } label: {
+                        Text("Drawer").frame(minWidth:64,minHeight:44)
+                    }
+                }.disabled(busy || switching)
+            }
             GeometryReader { box in
                 let scale = min(box.size.width/1200,box.size.height/790)
                 ZStack {
@@ -185,7 +211,7 @@ struct WorkshopCapture: View {
                         Color.clear.frame(width:max(44,shell.shutter.width*scale),height:max(44,shell.shutter.height*scale))
                             .contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityLabel("Take photo").accessibilityIdentifier("workshop-shutter")
-                        .disabled(preview == nil || switching || busy || saved || !active || error != nil)
+                        .disabled(!canShoot)
                         .position(x:shell.shutter.midX*scale,y:shell.shutter.midY*scale)
                 }
                 .frame(width:1200*scale,height:790*scale)
@@ -203,16 +229,49 @@ struct WorkshopCapture: View {
                 Text(error ?? status).lineLimit(3).minimumScaleFactor(0.75)
                 if error != nil {Button("Retry"){retry += 1}.frame(minHeight:44)}
                 if saved {Button("Again"){printImage=nil;saved=false;status="Starting camera…"}.frame(minHeight:44)}
-            }.frame(minHeight:44)
+            }.frame(minHeight: onCover && !saved && error == nil ? 22 : 44)
         }
         .padding(.horizontal,12).foregroundStyle(.white).tint(.yellow)
+        .disabled(leaving || trial.phase == .returning)
+        .background(CaptureButtonBridge { down in
+            if down && canShoot { pressShutter() }
+        })
         .background(Color(red:0.06,green:0.16,blue:0.13).ignoresSafeArea())
+        .background {
+            // A full-screen presentation can detach the presenting view.
+            // Keep listening on the camera itself while the editor is covered.
+            if DebugOverrides.hinge == nil, Device.hasHinge, #available(iOS 27.1, *) {
+                HingeReader(onReading: trial.hingeChanged)
+            }
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        // Some Duo runtimes report a hinge but reject XCUIDevice hinge writes.
+        .overlay(alignment: .bottomTrailing) {
+            if DebugOverrides.hinge == .fullyOpen && UserDefaults.standard.bool(forKey: "testTrialHinge") {
+                Button(onCover ? "Unfold" : "Fold") {
+                    trial.hingeChanged(onCover ? .fullyOpen : .closed)
+                }.frame(minHeight: 44).accessibilityIdentifier("simulate-hinge")
+            }
+        }
+        #endif
         .background(TurnReader { next in
             turn=next
             if let source {Task {await source.turned(to:next)}}
         })
         .onAppear { active = scene.activationState == .foregroundActive }
-        .onDisappear { cancelTimer() }
+        .onChange(of: onCover, initial: true) { wasCover, cover in
+            if cover { OrientationLock.set(OrientationLock.camera) }
+            else if wasCover { OrientationLock.set(OrientationLock.free) }
+        }
+        // Never tear down a capture or a lens change in flight. Reevaluate
+        // when it completes, including a quick second fold during a save.
+        .onChange(of: trial.phase == .returning && !busy && !switching, initial: true) { _, ready in
+            if ready { close(.edit) }
+        }
+        .onDisappear {
+            cancelTimer()
+            if onCover { OrientationLock.set(OrientationLock.free) }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIScene.didActivateNotification, object: scene)) { _ in
             active = true
         }
@@ -243,7 +302,7 @@ struct WorkshopCapture: View {
         let access = await camera.access()
         let allowed = access == .undetermined ? await camera.requestAccess() : access
         guard !Task.isCancelled else {return}
-        guard allowed == .allowed else {error="Allow camera access in Settings or go back to samples.";return}
+        guard allowed == .allowed else {error="Allow Camera in Settings to try your design.";return}
         source=camera
         let renderer=WorkshopFinder(WorkshopLook(id:"workshop."+shell.revision.id,recipe:shell.recipe),edits:framing)
         do {
@@ -324,6 +383,13 @@ struct WorkshopCapture: View {
 }
 
 private extension WorkshopCapture {
+    func close(_ destination: Destination) {
+        guard !busy, !switching, !leaving else { return }
+        leaving = true
+        cancelTimer()
+        leave(destination)
+    }
+
     func part(_ control: WorkshopShell.Control, scale: CGFloat) -> some View {
         let name = control.id
         let selected = switch name {
@@ -335,7 +401,7 @@ private extension WorkshopCapture {
         default: false
         }
         let label = switch name {
-        case "Play": "Open drawer"
+        case "Play": onCover ? "How to open the drawer" : "Open drawer"
         case "Wide": "Zoom out"
         case "Tele": "Zoom in"
         case "Flashbulb": "Flash"
@@ -368,7 +434,9 @@ private extension WorkshopCapture {
     func activate(_ name: String) {
         guard let source, !switching, !busy, active, seconds == 0 else { return }
         switch name {
-        case "Play": leave(true)
+        case "Play":
+            if onCover { status = "Open the phone to edit, then return to the drawer." }
+            else { close(.drawer) }
         case "Grid":
             grid.toggle()
             status = grid ? "Grid on" : "Grid off"

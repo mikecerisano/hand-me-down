@@ -1,71 +1,57 @@
-// Fast control-flow checks with stubbed views and transport. No photo processing.
+// Exercise the real editor-to-camera handoff without hardware or personal photos.
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const vm = require("node:vm");
+const fs = require("node:fs"), vm = require("node:vm");
 const Recipe = require("./Bridge/Web/recipe.js");
 const recovered = fs.readFileSync("../../SnapshotDrawerTests/Fixtures/gumdrop.json","utf8");
-const widgets=new Map();
-function $(id){
-  if(!widgets.has(id))widgets.set(id,{
-    parentNode:{insertBefore(){}},append(){},prepend(){},before(){},focus(){},setAttribute(){},
-    getContext(){return { drawImage(){},save(){},restore(){} }},querySelector:$,querySelectorAll:()=>[]
-  });
-  return widgets.get(id);
-}
-const states = new Set(), calls = [], buttons=new Map();
-let draws=0;
-const env = {
-  $,Recipe,console,pressed(){},armDesign(){},keepDesign(){return true},clearTimeout,setTimeout,requestAnimationFrame:queueMicrotask,btoa,
-  model:null,Surface(){},Layout:require("./Bridge/Web/layout.js"),item:()=>$("booth"),
-  button:(_,label,tap)=>({focus(){},setAttribute(k,v){if(k==="aria-label")buttons.set(v,tap)},style:{}}),
-  window:{webkit:{messageHandlers:{workshop:{async postMessage(data){
-    if(data.action!=="capture")return;
-    calls.push(data);
 
-  }}}}},
-  document:{querySelector:$,body:{classList:{add:v=>states.add(v),remove:v=>states.delete(v)}},fonts:{ready:Promise.resolve()}},
-  Phone:{top(){}},blocked:()=>false,settleTimer:undefined,controls:()=>{draws++},refresh(){},
-  sample:"pier",source:null,chooseImage(){env.source={w:1,h:1,pixels:{data:Uint8Array.of(9,5,0,255)}}},
-  json:()=>JSON.stringify(env.model)
-};
-vm.createContext(env);
-vm.runInContext(fs.readFileSync("Bridge/Mobile.js","utf8"),env);
+function editor(){
+  const widgets=new Map(), calls=[];
+  function $(id){
+    if(!widgets.has(id))widgets.set(id,{prepend(){},before(){},querySelector:$});
+    return widgets.get(id)
+  }
+  const env=vm.createContext({
+    $,Recipe,calls,model:null,recipeTicket:0,blocked:()=>false,
+    document:{addEventListener(){},querySelector:$,fonts:{ready:Promise.resolve()}},
+    window:{addEventListener(){},webkit:{messageHandlers:{workshop:{
+      async postMessage(data){
+        calls.push(data.action);
+        if(data.action==="draft"&&env.reject)throw Error("write failed");
+        assert.deepEqual(JSON.parse(data.recipe),env.model)
+      }
+    }}}},
+    button:(_,label,onclick)=>({onclick,focus(){calls.push("focus "+label)}}),
+    requestReview(){calls.push("consent")},say(){},controls(){},
+    sample:"pier",source:null,chooseImage(){calls.push("editor sample");env.source={}},
+    json:()=>JSON.stringify(env.model)
+  });
+  for(const file of ["HandOff","Mobile"])vm.runInContext(fs.readFileSync("Bridge/"+file+".js","utf8"),env);
+  env.nativeShell=p=>({recipe:JSON.stringify(p)});
+  return env
+}
+
 (async()=>{
- await env.bootMobile(recovered,"");
- assert.equal(draws,0);
- assert.equal($("cameraTitle").textContent,"Gumdrop");
- assert.equal($("opening").hidden,true);
- assert(states.has("shooting"));
- await Promise.all([$("trigger").onclick(),$("trigger").onclick()]);
- assert.equal(calls.length,0);
- assert(!$("proofCard").hidden);
- assert.match($("shotMsg").textContent,/Not saved/);
- await $("trigger").onclick();
- assert.equal(calls.length,0);
- await $("scene").onclick();
- assert($("proofCard").hidden);
- $("exitCamera").onclick();
- assert.equal(draws,1);
- assert(!states.has("shooting"));
- $("shot").getContext=()=>({drawImage(){},save(){},restore(){},fillRect(){}});
- for(const example of Recipe.examples){
-   buttons.clear();
-   env.model=example;
-   env.shootCamera();
-   buttons.get("Sample Flash")();
-   assert.equal($("back").flashOn,true);
-   buttons.get("Sample Flash")();
-   assert.equal($("back").flashOn,false);
-   if(example.body==="Compact"){
-     buttons.get("Sample Tele")();
-     assert.equal($("shotMsg").textContent,"1.5× zoom");
-     buttons.get("Sample Wide")();
-     assert.equal($("shotMsg").textContent,"1× zoom")
-   }else{
-     assert(buttons.has("Sample Timer"));
-     assert(buttons.has("Sample Flip"))
-   }
-   $("exitCamera").onclick()
- }
- console.log("Booth passed: saved camera, preview only, repeated taps, return to editor, classic controls");
+  const saved=editor();
+  await saved.bootMobile(recovered,"");
+  assert.deepEqual(saved.calls,["live","editor sample"]);
+  saved.finishLive(false);
+  assert.equal(saved.calls.at(-1),"focus Try");
+  const draft=editor();
+  await draft.bootMobile(recovered,"",true);
+  assert.deepEqual(draft.calls,["editor sample"]);
+  draft.model={...draft.model,name:"Second try"};
+  await Promise.all([draft.shootCamera(),draft.shootCamera()]);
+  assert.deepEqual(draft.calls,["editor sample","draft","live"]);
+  draft.finishLive(true);
+  assert.deepEqual(draft.calls.slice(-2),["focus Try","consent"]);
+  draft.reject=true;
+  draft.model={...draft.model,name:"Unsaved"};
+  await draft.shootCamera();
+  assert.equal(draft.calls.at(-1),"draft");
+  assert.equal(draft.$("main").inert,false);
+  draft.reject=false;
+  await draft.shootCamera();
+  assert.deepEqual(draft.calls.slice(-2),["draft","live"]);
+  assert(!draft.calls.includes("capture"));
+  console.log("Live Try checks passed for saved designs, drafts, double taps, consent and retry")
 })().catch(e=>{console.error(e);process.exitCode=1});

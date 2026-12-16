@@ -4,6 +4,32 @@ import Testing
 @testable import SnapshotDrawer
 
 @Suite struct WorkshopTests {
+    @MainActor @Test func onlyALiveTrialClaimsTheCover() {
+        let trial = HingeRouting()
+        let slot = UUID()
+        trial.hingeChanged(.closed)
+        #expect(trial.phase == .idle)
+        trial.begin(slot)
+        trial.hingeChanged(.partiallyOpen)
+        trial.hingeChanged(.fullyOpen)
+        #expect(trial.phase == .inside)
+        trial.hingeChanged(.closed)
+        trial.hingeChanged(.closed)
+        trial.hingeChanged(.absent)
+        #expect(trial.reading == .closed)
+        #expect(trial.phase == .cover)
+        trial.hingeChanged(.partiallyOpen)
+        #expect(trial.phase == .returning)
+        trial.hingeChanged(.closed)
+        trial.end(UUID())
+        #expect(trial.phase == .cover)
+        trial.hingeChanged(.fullyOpen)
+        #expect(trial.phase == .returning)
+        trial.end(slot)
+        trial.hingeChanged(.closed)
+        #expect(trial.phase == .idle)
+    }
+
     @Test func innerScreenUsesLensGravityInQuarterTurns() {
         for (angle, expected) in [(0,0), (89,90), (181,180), (-91,270), (359,0), (450,90)] {
             #expect(DeviceCamera.quarterTurn(CGFloat(angle), previous: nil) == CGFloat(expected))

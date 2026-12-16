@@ -63,7 +63,7 @@ function refresh(drag=false){
   $("print").style.setProperty("--print-ratio",source.w/source.h);
   const signature=JSON.stringify([original,model.format.endsWith("-2"),model.palette,
     ...Object.keys(Recipe.knobs).map(k=>model[k]),model.flare,model.streak,model.span]);
-  if(drag&&proof&&!original&&!model.format.endsWith("-2")){
+  if(drag&&!original){
     const draft=source.draft??=developSource(image,model.frame,400);
     // Meter the real lights once. A small highlight must not vanish during a drag.
     if(model.streak&&!draft.lights){
@@ -72,6 +72,7 @@ function refresh(drag=false){
     }
     develop($("photo"),draft,model,false);
     source.draftShown=true;
+    if(!proof)Surface($("back"),model,$("photo"));
     if(panel==="Lens"&&$("halation")===document.activeElement)Parts.loupe();
     return
   }
@@ -86,8 +87,6 @@ function refresh(drag=false){
     Parts.outline();
     Object.assign($("trigger").style,{left:x/12+"%",top:y/7.9+"%",width:w/6+"%",height:2*h/7.9+"%"})
   }
-  // The saved camera doesn't need editor swatches or lens loupes.
-  if(document.body.classList.contains("shooting"))return;
   if(panel==="Lens")Parts.loupe();
   for(const {canvas,key,v,ex} of swatchCanvas){
     if(ex){
@@ -131,7 +130,7 @@ async function chooseImage(url){
         input=c
       }
     }
-    image=input;source=null;original=false;chosenScene=0;
+    image=input;source=null;original=false;
     dispatchEvent(new Event("workshopimage"));
     $("cat").hidden=url===sample;$("privacy").textContent=url===sample?"Pier sample · AI-generated. Your photos stay on this device.":"Your photo stays on this device. Recipes only contain settings.";
     refresh()
@@ -378,7 +377,7 @@ $("recipeFile").onchange=async function(){
     return
   }
   if(stamp!==recipeTicket||blocked())return;
-  if(previous!==model||before!==JSON.stringify(model)||document.body.classList.contains("shooting")){
+  if(previous!==model||before!==JSON.stringify(model)){
     say("Camera changed while the file was opening. Open the recipe again to use it.");
     return
   }

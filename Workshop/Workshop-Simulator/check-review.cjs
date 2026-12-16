@@ -20,7 +20,7 @@ const native={postMessage:async data=>{
  return "opened"
 }};
 const context={$,window:{webkit:{messageHandlers:{workshop:native}}},Recipe,
- statusLine:s=>message=s,keepDesign:async()=>stored};
+ say:s=>message=s,keepDesign:async()=>stored};
 vm.runInNewContext(fs.readFileSync("Bridge/Web/bag.js","utf8"),context);
 const review=context.window.requestReview;
 (async()=>{

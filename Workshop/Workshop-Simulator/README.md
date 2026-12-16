@@ -4,11 +4,15 @@ This is a separate development snapshot. The original app and its extensions sta
 
 Read the [readiness review](Checks/Readiness.md) first. Use Xcode with the matching simulators, XcodeGen, Python 3 and Node.js. Run the scripts from this directory. Build with `bash build.sh`. For simulator tests, `bash ui.sh phone` also builds the app. The scripts create dedicated lab devices and only start them from Shutdown. To defer launches on a shared computer, set WORKSHOP_HOLD_FILE to a local marker path.
 
-## Try it
+## Try it in the main app
 
-1. Open **+ Workshop** under Handmade in the bag. Move a part, then try a flare under Lens.
-2. Choose **Add to bag** or **Try**. Tap the shutter on the sample screen to develop a print from a sample scene. Choose **Camera** for native capture. The simulator uses a moving synthetic scene.
-3. **Drawer** returns to your prints. Reopen a saved camera or resume an unfinished draft from the bag. Local tests use a scratch drawer and do not require personal images.
+1. Open **+ Workshop** in the bag. Move a part or choose a flare under Lens. The sample image stays in the editor.
+2. **Try** opens the live camera. Tap the shutter to save a photo in the drawer. The simulator supplies a moving synthetic scene.
+3. On Duo, close the phone while trying the camera. Check the **Workshop** badge, swipe both ways and take a picture. Reopen to return to the same design and panel. Closing outside Try should still bring up your regular cameras.
+4. **Edit** returns to the builder. **Add to bag** saves a camera without starting capture. Open a saved camera to shoot with it or resume a draft to keep editing.
+5. **Submit** opens a confirmation. Cancel here during local testing. The following step opens a GitHub draft and only the author can post it.
+
+Use the root Xcode scheme for these steps. The lab snapshot and its recorded results below predate the current native controls.
 
 ## Simulator evidence
 

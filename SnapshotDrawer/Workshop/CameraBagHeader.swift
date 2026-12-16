@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct CameraBagHeader: View {
+    @Environment(HingeRouting.self) private var trial
     let model: ScrapbookModel
     var close:()->Void
     @State private var saved: [HandmadeCamera]=[]
@@ -19,7 +20,7 @@ struct CameraBagHeader: View {
         Button("+ WORKSHOP") { session = Session(camera: nil) }
             .buttonStyle(LabelTape(tape: .black, size: 13, lean: -0.7, minimumHitHeight: 44))
             .accessibilityIdentifier("open-workshop")
-            .accessibilityHint("Build a camera and try it on a sample scene.")
+            .accessibilityHint("Design a camera, preview a sample, then try it live.")
     }
     private var done: some View {
         Button("DONE") { close() }
@@ -97,7 +98,7 @@ struct CameraBagHeader: View {
         .foregroundStyle(Color(red:0.25,green:0.16,blue:0.09))
         .task { await load(first:true) }
         .fullScreenCover(item:$session,onDismiss:{Task{await load(first:false)}}) { current in
-            let panel = WorkshopPanel(library:model.library,camera:current.camera,slot:current.id,resume:current.resume){drawer in
+            let panel = WorkshopPanel(library:model.library,trial:trial,camera:current.camera,slot:current.id,resume:current.resume){drawer in
                 session=nil
                 if drawer{close()}
             }

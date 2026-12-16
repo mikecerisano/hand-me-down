@@ -3,7 +3,7 @@ const events=[],buttons={},listeners={};
 let design="start",reject=false;
 const env=vm.createContext({
   $:id=>buttons[id]??={showModal(){events.push("confirm")},focus(){},close(){}},
-  say(){},clearTimeout,setTimeout,locked:false,blocked:()=>false,booth:{hidden:true},
+  say(){},clearTimeout,setTimeout,locked:false,blocked:()=>false,
   window:{addEventListener(){}},queueMicrotask,document:{addEventListener(k,fn){listeners[k]=fn}},
   json(){return design},
   async post(action,data){await new Promise(done=>setTimeout(done,3));events.push(action+":"+(data?.recipe||""));if(reject)throw Error("storage")}
@@ -12,7 +12,7 @@ vm.runInContext(fs.readFileSync("Bridge/HandOff.js","utf8"),env);
 async function imports(){
  const nodes={},writes=[];
  const document={
-   getElementById:id=>nodes[id]??={append(){}},
+   getElementById:id=>nodes[id]??={append(){},setAttribute(){},style:{setProperty(){}}},
    addEventListener(){},createElement:()=>({}),body:{classList:{contains:()=>false}}
  };
  const context=vm.createContext({
@@ -22,7 +22,7 @@ async function imports(){
    setTimeout,clearTimeout
  });
  for(const file of ["Web/editor","HandOff"])vm.runInContext(fs.readFileSync("Bridge/"+file+".js","utf8"),context);
- vm.runInContext("controls=refresh=say=()=>{};armDesign()",context);
+ vm.runInContext("const actualRefresh=refresh;controls=refresh=say=()=>{};armDesign()",context);
  const original=JSON.parse(context.json());
  function open(){
    let resolve;
@@ -43,7 +43,20 @@ async function imports(){
  assert.deepEqual(writes,["Newest"]);
  await open()({format:"handmedown-return-1",recipe:original,reason:"Please adjust the credit."});
  assert.deepEqual(writes,["Newest",original.name]);
- assert.equal(nodes.feedback.hidden,false)
+ assert.equal(nodes.feedback.hidden,false);
+ // Editing a lens with the body visible should only redraw the small
+ // finder while dragging. Restore detail and variants on release.
+ const sizes=[];
+ Object.assign(context,{
+   Parts:{mode(){},outline(){}},Phone:{sync(){}},
+   developSource:(_,frame,w=1000)=>({frame,w,h:w*.75}),
+   develop:(_,s)=>sizes.push(s.w),
+   Surface:()=>[0,0,1,1],Glass:{lights:()=>[]}
+ });
+ vm.runInContext("refresh=actualRefresh;image={};swatchCanvas=[{canvas:{},key:'grain',v:0}];refresh(true);refresh(true)",context);
+ assert.deepEqual(sizes,[400,400]);
+ context.finishDrag();
+ assert.deepEqual(sizes,[400,400,1000,180]);
 }
 (async()=>{
  await imports();
