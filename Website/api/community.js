@@ -82,7 +82,7 @@ async function count(req,b){
 }
 // Build 1265 rejects the entire feed on an unfamiliar recipe. Only capable
 // clients opt in to v6, using a separate CDN cache key.
-async function gallery(textured){
+async function gallery(textured,strict=false){
   const {data}=await read();
   const rows=data.items.filter(i=>i.state==='approved'&&(textured||i.recipe.format!=='handmedown-workshop-6'))
     .sort((a,b)=>(b.approvedAt??b.created)-(a.approvedAt??a.created));
@@ -96,7 +96,10 @@ async function gallery(textured){
           sum.downloads+=row.downloads;
           totals.set(row.id,sum);
         }
-      }catch{console.warn('Activity totals temporarily unavailable')}
+      }catch(e){
+        if(strict)throw e;
+        console.warn('Activity totals temporarily unavailable')
+      }
     }));
   }
   return {items:rows.map(({id,recipe})=>{
@@ -104,12 +107,59 @@ async function gallery(textured){
     return {id,recipe,adds,downloads};
   })};
 }
+// Independent, bounded daily counters. No request metadata, receipt, camera
+// identifier, timestamp or visitor key belongs in a website count.
+const traffic=Array.from({length:4},(_,n)=>'website/daily-v1-'+n+'.json');
+const pages=['home','workshop','gallery','starter','community','support','privacy'];
+const today=()=>Math.floor(Date.now()/86400000);
+function recordPage(req,b){
+  const origin=req.headers.origin;
+  const local=origin==='http://127.0.0.1:18746'&&req.headers.host==='127.0.0.1:18746';
+  if(!local&&origin!=='https://handmedown.camera')error(403,'Use the public website.');
+  if(req.headers['sec-fetch-site']==='cross-site')error(403,'Use the public website.');
+  if(Object.keys(b).sort().join()!=='action,event,page'||!pages.includes(b.page)||
+     !['visit','view','testflight'].includes(b.event)||
+     (b.event==='testflight'&&!['home','support'].includes(b.page)))error(400,'Unknown website count.');
+  const day=today();
+  return change(data=>{
+    data.items=data.items.filter(row=>row.day>day-30);
+    let row=data.items.find(r=>r.day===day&&r.page===b.page);
+    if(!row)data.items.push(row={day,page:b.page,visits:0,views:0,clicks:0});
+    if(b.event==='testflight')row.clicks++;
+    else {
+      row.views++;
+      if(b.event==='visit')row.visits++;
+    }
+    return {value:{counted:true}};
+  },traffic[randomBytes(1)[0]%traffic.length]);
+}
+async function websiteTotals(){
+  const day=today(), totals=new Map();
+  const buckets=await Promise.all(traffic.map(key=>read(key)));
+  for(const {data} of buckets)for(const row of data.items){
+    if(row.day<=day-30||row.day>day||!pages.includes(row.page))continue;
+    const key=row.day+'-'+row.page;
+    const sum=totals.get(key)||{day:row.day,page:row.page,visits:0,views:0,clicks:0};
+    for(const field of ['visits','views','clicks'])sum[field]+=row[field];
+    totals.set(key,sum);
+  }
+  return {day,rows:[...totals.values()]};
+}
+async function stats(){
+  // Never present a storage outage as a day with no visitors or bag adds.
+  const [site,cameras]=await Promise.allSettled([websiteTotals(),gallery(true,true)]);
+  return {
+    site:site.status==='fulfilled'?site.value:null,
+    cameras:cameras.status==='fulfilled'?cameras.value.items.map(({id,adds,downloads})=>({id,adds,downloads})):null
+  };
+}
 const receipt = r=>({id:r.id,state:r.state,reason:r.reason || '',name:r.recipe.name});
 function moderate(b,req) {
   const auth=req.headers.authorization||'';
   const expected=process.env.WORKSHOP_ADMIN_HASH;
   if(!/^[0-9a-f]{64}$/.test(expected||'') || !auth.startsWith('Bearer ') ||
      !timingSafeEqual(Buffer.from(expected),Buffer.from(sha(auth.slice(7))))) error(401,'Sign in to review cameras.');
+  if(b.action==='stats')return stats();
   if(b.action==='queue')return read().then(({data})=>({items:data.items.map(({id,recipe,state,created,reason,reported})=>({id,recipe,state,created,reason,reported}))}));
   return change(data=>{
     const item=data.items.find(i=>i.id===b.id);
@@ -144,6 +194,7 @@ async function handle(req){
   const b=req.body;
   if(!b||typeof b!=='object'||Buffer.byteLength(JSON.stringify(b))>10000)invalid();
   if(!process.env.WORKSHOP_ADMIN_HASH)error(503,'Workshop is not accepting cameras.');
+  if(b.action==='website')return recordPage(req,b);
   if(b.action==='activity')return count(req,b);
   if(b.action==='report')return change(data=>{
     const r=data.items.find(i=>i.state==='approved'&&i.id===b.id);

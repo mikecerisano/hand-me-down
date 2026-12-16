@@ -126,3 +126,54 @@ nav a[aria-current="page"] { text-decoration: underline; }
 }
 .makerPages { display:flex; justify-content:center; align-items:center; gap:12px; margin-top:1.5em }
 .makerPages span { font-variant-numeric:tabular-nums }
+
+/* The review queue and stats share one authenticated desk. */
+.deskTools,.statsHead,.dateLine { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px }
+.deskTools { border-block:1px solid #123a3038; padding-block:8px }
+.deskTools button:last-child,.statsHead button:last-child { margin-right:0 }
+.deskTools div+div button { background:none; color:var(--ink); padding-inline:5px; font-size:1rem }
+#stats { max-width:54rem; font-variant-numeric:tabular-nums; padding-bottom:1rem }
+.statsHead { margin-top:2.1em }
+.statsHead h2 { font-size:clamp(1.7rem,4vw,2.4rem); letter-spacing:-.04em; line-height:1.08 }
+#stats .statsHead button { background:none; color:inherit; font-size:1rem; padding:10px 4px }
+#stats .statsHead button[aria-pressed=true] { text-decoration:underline; text-underline-offset:5px; color:#993723 }
+.statsSummary { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin:1.1rem 0 0; border-top:2px solid var(--mat); padding-top:1rem }
+.statsSummary dt { font-size:clamp(.9rem,2vw,1.08rem); color:var(--muted) }
+.statsSummary dd { margin:0; font-size:clamp(1.75rem,4vw,3rem); line-height:1.15; font-weight:720; letter-spacing:-.04em; overflow-wrap:anywhere }
+#stats .statNote { max-width:74ch; font-size:.98rem; line-height:1.45 }
+#stats table { border-collapse:collapse; text-align:right; width:100%; margin:1.25em 0 0; font-size:clamp(.9rem,2vw,1.08rem) }
+#stats th,#stats td { padding:.55em .2em; border-bottom:1px solid #123a3036 }
+#stats thead th { border-bottom:2px solid var(--mat) }
+#stats th:first-child { text-align:left }
+#stats tbody th { font-weight:500 }
+#stats summary { cursor:pointer; font-weight:650; padding:.55em 0 }
+#stats summary::before { content:'+'; display:inline-block; width:1.2em }
+#stats details[open] summary::before { content:'−' }
+#stats details table { margin-top:0 }
+.trafficPlot { height:124px; display:flex; justify-content:space-around; border-block:1px solid #123a3036; margin-top:1.5rem; background:repeating-linear-gradient(to top,transparent 0 30px,#123a3010 30px 31px) }
+.trafficPlot div { display:flex; width:min(8%,60px); margin:0 .4%; align-items:flex-end; justify-content:center; gap:2% }
+.trafficPlot i { width:48%; border-radius:3px 3px 0 0; background:var(--mat) }
+.dateLine { font-size:.92rem; color:var(--muted); margin:.4em 0 1em }
+.legend { display:flex; gap:.85em }
+.legend span:before,#stats .statsHead:not(:first-child) button:before { display:inline-block; content:''; width:.65em; height:.65em; margin-right:.3em; background:var(--mat) }
+.cameraRanks { list-style:none; padding:0; margin:1.5rem 0; border-top:2px solid var(--mat) }
+.cameraRanks li { display:grid; grid-template-columns:2rem 90px 1fr 42%; gap:14px; align-items:center; padding:14px 0; border-bottom:1px solid #123a3036 }
+.cameraRanks li>span { font:1.3rem var(--pen); color:var(--muted) }
+.statsCamera canvas { display:block; width:100%; height:auto; transform:rotate(-2deg); filter:drop-shadow(0 3px 3px #123a3036) }
+.cameraRanks li:nth-child(even) canvas { transform:rotate(2deg) }
+.cameraRanks a,.cameraRanks small { display:block; overflow-wrap:anywhere; line-height:1.22 }
+.cameraRanks a { font-weight:680; text-decoration:none }
+.cameraRanks a:hover { text-decoration:underline }
+.cameraRanks small { color:var(--muted); margin-top:.2em }
+.statsBar { display:grid; grid-template-columns:1fr minmax(2em,auto); align-items:center; text-align:right; font-size:1rem }
+.statsBar i { height:10px; background:var(--mat); border-radius:2px }
+.trafficPlot i+i,.legend span+span:before,.statsBar+.statsBar i,#stats .statsHead:not(:first-child) button+button:before { background:#cf532a }
+@media(max-width:620px) {
+ .deskTools button { padding-inline:9px; font-size:1rem }
+ .statsSummary div { display:flex; flex-direction:column; justify-content:space-between }
+ .dateLine { font-size:.82rem }
+ .legend { order:1; width:100%; justify-content:center }
+ .cameraRanks li { grid-template-columns:1.3rem 14vw 1fr 30%; gap:7px; font-size:.98rem }
+ .cameraRanks li>span,.statsBar { font-size:.93rem }
+ .statsCamera { font-size:.78rem; overflow-wrap:anywhere }
+}

@@ -277,8 +277,38 @@
     gallery().catch(()=>status('Can’t load community cameras right now. Try refreshing.'));
     return;
   }
+  let statsRequest=0,disposeStats;
+  function switchView(stats){
+    statsRequest++;
+    if(!$('stats'))return;
+    disposeStats?.();disposeStats=undefined;
+    $('moderation').hidden=stats;
+    $('stats').hidden=!stats;
+    $('stats').replaceChildren();
+    $('activity').setAttribute('aria-pressed',String(stats));
+    $('moderate').setAttribute('aria-pressed',String(!stats));
+    status('');
+  }
+  async function showStats(){
+    switchView(true);
+    const request=statsRequest;
+    status('Loading activity…');
+    try{
+      const result=await api({action:'stats'});
+      if(!access||request!==statsRequest)return;
+      status('');
+      disposeStats=renderStats($('stats'),result,rows,preview);
+    }catch{
+      if(request===statsRequest)status('Stats are unavailable. Try Refresh.');
+    }
+  }
+  if($('activity')){
+    $('activity').onclick=showStats;
+    $('moderate').onclick=()=>{switchView(false);show()};
+  }
   function logout(){
     generation++;session++;feedback.clear();
+    switchView(false);
     access='';rows=[];clearQueue();$('desk').hidden=true;$('signin').hidden=false;status('');
   }
   $('signin').onsubmit=async event=>{
@@ -286,7 +316,10 @@
     access=$('secret').value.trim();$('secret').value='';
     try{await load()}catch(e){logout();status(e.message)}
   };
-  $('refresh').onclick=()=>load().catch(e=>status(e.message));
+  $('refresh').onclick=()=>{
+    if($('stats')&&!$('stats').hidden)return showStats();
+    load().catch(e=>status(e.message));
+  };
   $('logout').onclick=logout;
   addEventListener('pagehide',logout);
 })();

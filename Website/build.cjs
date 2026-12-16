@@ -47,7 +47,8 @@ for (const part of ['gumdrop','dial','screw','meter','play']) {
   copy(path.join(pocket,'Site/hand-me-down'),'workbench/'+part+'.webp');
 }
 write('site.css',read('site.css',docs)+'\n'+read('extras.css'));
-for (const file of ['site.js','fallback.js','community.js']) copy(__dirname,file);
+for (const file of ['site.js','fallback.js','community.js','stats.js','visits.js']) copy(__dirname,file);
+const counter='<script defer src="/visits.js"></script>';
 const nav = `<header class="mat"><nav class="wrap" aria-label="Main">
 <a class="brand" href="/" aria-label="HandMeDown home"><picture>
 <source media="(prefers-color-scheme: dark)" srcset="/icon/handmedown-dark.png">
@@ -83,6 +84,7 @@ function page(route,title,summary,content,image) {
 ${metadata(route,title,summary,image)}${schema}
 <link rel="preload" as="font" type="font/woff2" crossorigin href="/fonts/bricolage-grotesque-latin-wght-normal.woff2">
 <link rel="stylesheet" href="/site.css">
+${route==='/admin/'?'':counter}
 ${home?'<script src="/fallback.js"></script><script defer src="/site.js"></script>':''}</head>
 <body>${nav}${home?'':'</header><main class="wrap inner">'}${content}</main>${footer}</body></html>`);
 }
@@ -128,8 +130,11 @@ fs.unlinkSync(path.join(out,'shared/index.html'));
 page('/admin/','Review desk · HandMeDown','Private Workshop review desk.',
   `<h1>Review desk</h1><form id="signin"><label for="secret">Workshop password</label>
   <input id="secret" type="password" autocomplete="current-password" required><button>Sign in</button></form>
-  ${status}<section id="desk" hidden><button id="refresh">Refresh</button><button id="logout">Sign out</button>
-  <div id="filters"></div><div id="queue"></div></section>${scripts}`);
+  ${status}<section id="desk" hidden>
+  <div class="deskTools"><div><button id="moderate" aria-pressed="true">Review</button><button id="activity" aria-pressed="false">Stats</button></div>
+  <div><button id="refresh">Refresh</button><button id="logout">Sign out</button></div></div>
+  <div id="stats" hidden></div>
+  <div id="moderation"><div id="filters"></div><div id="queue"></div></div></section><script src="/stats.js"></script>${scripts}`);
 let editor=read('index.html',web).replace('<script src="editor.js">','<script src="adjustments.js"></script><script src="editor.js">').replace('<script src="bag.js">','<script src="gallery.js"></script><script src="bag.js">').replace("connect-src 'none'","connect-src 'self'").replace('HandMeDown by Mike Cerisano. ','');
 editor=replaceOnce(editor,'<button id="catalog">Workshop</button>','<button id="catalog">Gallery</button><button id="reviews">Reviews</button>');
 editor=replaceOnce(editor,'<title>Camera Workshop · HandMeDown</title>',metadata('/workshop/','Camera Workshop · HandMeDown','Design a camera body, tune its film and send the recipe to your phone.'));
@@ -164,7 +169,7 @@ for(const {1:file} of editor.matchAll(/<script src="(\w+\.js)">/g)) {
 }
 for (const file of new Set(assets.match(/assets\/[a-z0-9.-]+\.(?:woff2|png|jpg)/g))) copy(web,file,'workshop/'+file);
 copy(__dirname,'review.js','workshop/review.js');
-write('workshop/index.html',replaceOnce(editor,'</body>', '<script src="review.js"></script></body>'));
+write('workshop/index.html',replaceOnce(editor,'</body>', '<script src="review.js"></script>'+counter+'</body>'));
 write('robots.txt','User-agent: *\nAllow: /\nSitemap: '+base+'/sitemap.xml\n');
 write('sitemap.xml','<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'+urls.map(url=>'<url><loc>'+url+'</loc></url>').join('\n')+'\n</urlset>\n');
 console.log(urls.length,'pages,',samples.length,'reviewed recipes. Render the previews before deploying.');

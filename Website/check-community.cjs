@@ -197,6 +197,13 @@ const origin='http://127.0.0.1:18746';
     const result=await Promise.all([1,2].map(()=>post({action:'activity',id,kind})));
     assert.equal(result.filter(item=>item.counted).length,1);
   }
+  await admin.click('#activity');
+  await admin.waitForSelector('#stats .cameraRanks li a');
+  assert.equal(await admin.$eval('.cameraRanks a',a=>a.textContent),'Review revised');
+  assert.deepEqual(await admin.$$eval('.cameraRanks li:first-child .statsBar span',xs=>xs.map(x=>x.textContent)),['1','1']);
+  await admin.click('#stats .statsHead:nth-of-type(2) button:last-child');
+  assert.equal(await admin.$$eval('.cameraRanks li',xs=>xs.length),2);
+  await admin.click('#moderate');
   console.log('Opening approved camera');
   const gallery=await tab('/community/',390);
   await gallery.waitForSelector('#makers a');
