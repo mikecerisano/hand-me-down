@@ -80,9 +80,11 @@ async function count(req,b){
     return {value:{counted:true}};
   },activity[lane]);
 }
-async function gallery(){
+// Build 1265 rejects the entire feed on an unfamiliar recipe. Only capable
+// clients opt in to v6, using a separate CDN cache key.
+async function gallery(textured){
   const {data}=await read();
-  const rows=data.items.filter(i=>i.state==='approved')
+  const rows=data.items.filter(i=>i.state==='approved'&&(textured||i.recipe.format!=='handmedown-workshop-6'))
     .sort((a,b)=>(b.approvedAt??b.created)-(a.approvedAt??a.created));
   const totals=new Map();
   if(rows.length){
@@ -136,7 +138,7 @@ function throttle(req,data,now){
   data.rates.push({at:now,bucket});
 }
 async function handle(req){
-  if(req.method==='GET')return gallery();
+  if(req.method==='GET')return gallery(new URL(req.url,'https://handmedown.camera').searchParams.get('format')==='6');
   if(req.method!=='POST')error(405,'Use GET or POST.');
   if(req.headers['content-type']?.split(';')[0]!=='application/json')invalid();
   const b=req.body;

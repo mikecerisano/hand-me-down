@@ -1,6 +1,6 @@
 import Foundation
 
-/// CPU colour reference for a Workshop 3 print. Supply a framed, opaque sRGB image,
+/// CPU colour reference for a Workshop print. Supply a framed, opaque sRGB image,
 /// row-major RGBA8, top left first. Reuse the prepared source across recipe changes.
 struct WorkshopPrint: Sendable {
     private static let n = 65536
@@ -22,16 +22,105 @@ struct WorkshopPrint: Sendable {
     private let pixels: [UInt8]
     private let texture: Texture
 
-    /// Fixed film texture depends only on pixel dimensions. A finder owns one
-    /// of these for its current crop. Never cache a person's camera pixels.
+    // Keep these samples and rounding points in sync with Bridge/Web/look.js.
+    // Store only synthetic texture, never the frame from the viewfinder.
+    struct Stock: Sendable {
+        let style: WorkshopRecipe.GrainStyle
+        let size, roughness: Double
+        let grain, red, blue: [Float]
+        let colour: Bool
+
+        func matches(_ p: WorkshopRecipe) -> Bool {
+            style == p.grainStyle && size == p.grainSize && roughness == p.roughness && colour == (p.palette == "Colour")
+        }
+
+        init?(_ p: WorkshopRecipe, width w: Int, height h: Int) {
+            guard let style = p.grainStyle, p.grain > 0 else { return nil }
+            self.style = style
+            size = p.grainSize
+            roughness = p.roughness
+            colour = p.palette == "Colour"
+            let profile: (Double, Double, Double, Double) = switch style {
+            case .medium: (1.02, 0.77, 0.65, 0.05)
+            case .film35: (1.55, 0.54, 0.94, 0.16)
+            case .film16: (2.35, 0.43, 1.01, 0.22)
+            case .super8: (3.65, 0.43, 1.08, 0.29)
+            case .pushed: (2.15, 0.44, 1.15, 0.69)
+            case .silver: (1.34, 0.29, 1.05, 0.75)
+            case .digital: (1.12, 0.85, 0.88, 0.19)
+            }
+            let (spacing, fine, strength, tail) = profile
+            let scale = Double(max(w,h))/1000
+            let pitch = spacing * exp2(size/100)
+            let step = pitch * scale
+            var coarse = Self.field(w,h,step,47811)
+            let micro = Self.field(w,h,step*0.43,34837)
+            let rough = tail + roughness*0.005
+            let aperture = step*(1+0.4*(1-scale))
+            let a = (1-fine)*min(1,aperture), b = fine*min(1,aperture*0.5)
+            let printRMS = hypot((1-fine)*min(1,pitch),fine*min(1,pitch*0.5))
+            let shape = 1.85*printRMS/hypot(a,b)
+            let gain = 0.82*strength/sqrt((1-fine)*(1-fine)+fine*fine)
+            for i in coarse.indices {
+                let n = (Double(coarse[i])*a + Double(micro[i])*b)*gain
+                coarse[i] = Float(n*(1+rough*(min(1.6,abs(n)*shape)-0.68)))
+            }
+            grain = coarse
+            let tint = style == .digital && colour
+            red = tint ? Self.field(w,h,step*2.8,28171) : []
+            blue = tint ? Self.field(w,h,step*3.4,90313) : []
+        }
+
+        // Two lattice rows at a time. Normalise the interpolation so variance
+        // remains uniform between sites, particularly visible on smooth skies.
+        private static func field(_ w: Int, _ h: Int, _ spacing: Double, _ seed: UInt32) -> [Float] {
+            let step = max(1,spacing), cols = Int(ceil(Double(w)/step))+1
+            var state = seed
+            func noise() -> Double {
+                state = state &* 1664525 &+ 1013904223
+                return Double(state)/4294967296-0.5
+            }
+            func fill(_ row: inout [Float]) {
+                for j in row.indices { row[j] = Float(noise()+noise()+noise()) }
+            }
+            let offsets = (0..<w).map { Int(Double($0)/step) }
+            let weights = (0..<w).map { Double($0)/step - Double(offsets[$0]) }
+            var a = [Float](repeating: 0, count: cols), b = a
+            var out = [Float](repeating: 0, count: w*h)
+            fill(&a)
+            fill(&b)
+            var line = 0
+            for y in 0..<h {
+                if Int(Double(y)/step) > line {
+                    swap(&a,&b)
+                    fill(&b)
+                    line += 1
+                }
+                let v = Double(y)/step - Double(line)
+                let vy = 1/sqrt(v*v+(1-v)*(1-v))
+                for x in 0..<w {
+                    let j = offsets[x], u = weights[x]
+                    let top = Double(a[j])*(1-u) + Double(a[j+1])*u
+                    let bottom = Double(b[j])*(1-u) + Double(b[j+1])*u
+                    out[y*w+x] = Float((top*(1-v)+bottom*v)*vy/sqrt(u*u+(1-u)*(1-u)))
+                }
+            }
+            return out
+        }
+    }
+
+    /// The finder owns one fixed texture for its recipe and current crop.
     struct Texture: Sendable {
         let width, height: Int
         let grain, edge: [Float]
 
-        init(width w: Int, height h: Int) {
+        let stock: Stock?
+
+        init(width w: Int, height h: Int, recipe: WorkshopRecipe? = nil) {
             precondition((1...1000).contains(w) && (1...1000).contains(h))
             width = w
             height = h
+            stock = recipe.flatMap { Stock($0, width: w, height: h) }
             var radial = [Float](repeating: 0, count: w*h)
             var random = radial, texture = radial
             var seed: UInt32 = 20261215
@@ -151,7 +240,13 @@ struct WorkshopPrint: Sendable {
         let boost = max(0,p.halation-100)/100
         let spill = boost*boost
         let (tight, wide) = diffusion(enabled: p.halation != 0 || p.bloom != 0)
-        let edge = texture.edge, grain = texture.grain
+        let stock: Stock?
+        if let cached = texture.stock, cached.matches(p) { stock = cached }
+        else { stock = Stock(p, width: width, height: height) }
+        let edge = texture.edge, grain = stock?.grain ?? texture.grain
+        let redNoise = stock?.red ?? [], blueNoise = stock?.blue ?? []
+        let colourNoise = min(1,Double(max(width,height))*0.003)*p.grain*0.0011
+        let pushed = p.grainStyle == .pushed, digital = p.grainStyle == .digital
         let sepia = p.palette == "Sepia"
         for i in edge.indices {
             let j = 4*i
@@ -175,12 +270,23 @@ struct WorkshopPrint: Sendable {
                 amount = min(amount,(1-mid)/hi)
             }
             let grey = Self.display(mid)
-            let delta = Double(grain[i])*p.grain*0.00128*4*grey*(1-grey)
+            let shadow = pushed ? 1.55-1.1*grey : digital ? 1.8-1.6*grey : 1
+            let delta = Double(grain[i])*p.grain*0.00128*4*grey*(1-grey)*shadow
             let red = Self.display(mid+amount*u), green = Self.display(mid+amount*v), blue = Self.display(mid+amount*z)
             let room = min(red,green,blue,1-red,1-green,1-blue)
             let change = max(-room, min(delta, room))
             let power = rays.isEmpty ? 0 : Double(rays[i])*p.streak*0.011
             let flare = power/(1+power)
+            if !redNoise.isEmpty {
+                let s = colourNoise*(1-grey)*min(1,grey*8)
+                let r = Double(redNoise[i])*s, b = Double(blueNoise[i])*s
+                let rr = Self.unit(red+change+r), gg = Self.unit(green+change-0.30*r-0.10*b)
+                let bb = Self.unit(blue+change+b)
+                output[j] = Self.byte(rr+(1-rr)*flare*fr)
+                output[j+1] = Self.byte(gg+(1-gg)*flare*fg)
+                output[j+2] = Self.byte(bb+(1-bb)*flare*fb)
+                continue
+            }
             output[j] = Self.byte(red+change+(1-red-change)*flare*fr)
             output[j+1] = Self.byte(green+change+(1-green-change)*flare*fg)
             output[j+2] = Self.byte(blue+change+(1-blue-change)*flare*fb)

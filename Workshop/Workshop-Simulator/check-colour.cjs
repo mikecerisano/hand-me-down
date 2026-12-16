@@ -9,6 +9,13 @@ const wide=app?{...sample,frame:'2.39:1',streak:90}:JSON.parse(fs.readFileSync('
 const cases=[sample,wide,{...sample,streak:100,span:100,flare:'Amber',halation:200,shadows:100,highlights:-100},
  {...sample,streak:0,exposure:-20,contrast:100,bloom:0,halation:0,grain:0}];
 if(app)cases.push({...sample,palette:'Sepia',bloom:0}, {...sample,palette:'Silver',halation:0,grain:100});
+if(app){
+ const recipe=require('./Bridge/Web/recipe.js');
+ for(const style of recipe.grains){
+   cases.push(recipe.check(recipe.withGrain({...sample,name:style,grain:92},style,85,45)));
+ }
+ cases.push(recipe.withGrain({...wide,palette:'Silver'},'Digital',-100,-100));
+}
 const tests=cases.map((p,idx)=>{
  const w=64,h=idx===1?27:64;
  const raw=Buffer.alloc(w*h*4);
@@ -28,12 +35,12 @@ for (w,h,encoded,bytes,expected) in cases {
  let cached=WorkshopPrint.tone(recipe)
  let result=print.render(recipe,preparedCurve:cached)
  precondition(result==print.render(recipe))
- ${app?`let texture=WorkshopPrint.Texture(width:w,height:h)
+ ${app?`let texture=WorkshopPrint.Texture(width:w,height:h,recipe:recipe)
  let finder=try WorkshopPrint(rgba:Array(Data(base64Encoded:bytes)!),width:w,height:h,texture:texture)
  precondition(result==finder.render(recipe,preparedCurve:cached))`:''}
  let diff=zip(result,Data(base64Encoded:expected)!).map { abs(Int($0)-Int($1)) }
  Swift.print(recipe.name,w,h,"peak",diff.max()!,"of 255","changed channels",diff.filter{$0 != 0}.count)
  precondition(diff.max()!<=1)
 }`;
-const out=cp.spawnSync('/usr/bin/nice',['-n','18','xcrun','swift','-swift-version','6','-'],{input:swift,encoding:'utf8',timeout:9000});
+const out=cp.spawnSync('/usr/bin/nice',['-n','18','xcrun','swift','-swift-version','6','-'],{input:swift,encoding:'utf8',timeout:30000});
 console.log(out.stdout.trim());if(out.status!==0){console.error(out.stderr.slice(0,600));process.exit(1)}

@@ -96,7 +96,7 @@ private actor WorkshopFinder {
         guard (1...1000).contains(size.width), (1...1000).contains(size.height) else { return nil }
         let w = Int(size.width), h = Int(size.height)
         if texture?.width != w || texture?.height != h {
-            texture = WorkshopPrint.Texture(width: w, height: h)
+            texture = WorkshopPrint.Texture(width: w, height: h, recipe: look.recipe)
         }
         return look.processed(small, texture: texture)
     }

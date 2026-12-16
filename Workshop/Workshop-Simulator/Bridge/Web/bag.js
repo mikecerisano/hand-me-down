@@ -81,7 +81,7 @@
         method:"POST",headers:{"Content-Type":"application/json"},
         body:JSON.stringify(action==="submit"?{action,recipe:JSON.parse(fields.recipe),consent:true,token:fields.token}:{action,...fields})
       };
-      const response=await fetch("/api/community/",{...options,credentials:"omit",signal:AbortSignal.timeout(15000)});
+      const response=await fetch(action==="community"?"/api/community/?format=6":"/api/community/",{...options,credentials:"omit",signal:AbortSignal.timeout(15000)});
       result=await response.json();
       if(!response.ok&&!result?.error)throw Error("Gallery request failed")
     }
@@ -219,7 +219,7 @@
         format:"handmedown-workshop-5",flare:p.flare??"Blue",streak:p.streak??0,span:p.span??55
       });
       else if(next.flare)next.streak=0;
-      const recipe=Recipe.check(next);
+      const recipe=Recipe.check(Recipe.withGrain(next,p.grainStyle,p.grainSize,p.roughness));
       dialog.close();panel="Film";proof=true;set(recipe);
       say("Applied the look from "+p.name+".")
     }catch(e){message(e.message)}
@@ -288,7 +288,7 @@
         c.dataset.print="yes";cover.classList.add("printCover")
       }
       item("h3",card,p.name);if(p.by)item("p",card,"By "+p.by);
-      item("p",card,[p.body,p.frame,p.palette,...(id&&!browsing&&entries.some(e=>e.recipe!==p&&e.recipe.name===p.name)?[id.slice(0,6)]:[])].join(" · "));
+      item("p",card,[p.body,p.frame,p.palette,...(p.grainStyle&&p.grain?[p.grainStyle+" grain"]:[]),...(id&&!browsing&&entries.some(e=>e.recipe!==p&&e.recipe.name===p.name)?[id.slice(0,6)]:[])].join(" · "));
       if(browsing&&id.startsWith("c-"))item("p",card,CameraGallery.caption(row));
       const actions=item("div",card);
       button(actions,native?"Try":"Use camera",async()=>{if(await use(p)&&native)shootCamera()});

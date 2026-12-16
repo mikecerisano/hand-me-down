@@ -13,7 +13,7 @@
    if(image)develop(photo,developSource(image,p.frame,300),p,false);
    Surface(c,p,photo);
    $("parcelName").textContent=p.name;
-   $("parcelInfo").textContent=[p.by?"By "+p.by:"",p.body,p.frame,p.palette].filter(Boolean).join(" · ");
+   $("parcelInfo").textContent=[p.by?"By "+p.by:"",p.body,p.frame,p.palette,p.grainStyle&&"Workshop 6 · "+p.grainStyle+" grain"].filter(Boolean).join(" · ");
    $("parcel").hidden=false
  }
  function receive(raw){

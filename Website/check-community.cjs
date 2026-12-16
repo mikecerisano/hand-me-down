@@ -39,7 +39,7 @@ const origin='http://127.0.0.1:18746';
   items.unshift({id:'c-'+'a'.repeat(20),recipe:{format:'future'}},null);
   full.on('pageerror',e=>errors.push(e.message));
   await full.setRequestInterception(true);
-  full.on('request',r=>r.url()===origin+'/api/community/'?
+  full.on('request',r=>r.url()===origin+'/api/community/?format=6'?
     r.respond({contentType:'application/json',body:JSON.stringify({items})}):r.continue());
   await full.goto(origin+'/community/');
   await full.waitForSelector('#makers a');
@@ -83,12 +83,28 @@ const origin='http://127.0.0.1:18746';
   assert.equal(await maker.evaluate(()=>model.exposure),1);
   await maker.click('[aria-controls=fine-grain]');
   assert(await maker.$eval('#fine-exposure',e=>e.hidden));
+  const classic=await maker.evaluate(()=>json());
+  await maker.click('.grainTypes [data-style="Super 8"]');
+  await maker.click('[aria-controls=fine-grainSize]');
+  await maker.click('#fine-grainSize button:nth-child(3)');
+  assert.equal(await maker.evaluate(()=>JSON.parse(json()).grainSize),1);
+  await maker.click('#stepBack');
+  assert.equal(await maker.evaluate(()=>model.grainSize),0);
+  await maker.click('#stepBack');
+  assert.equal(await maker.evaluate(()=>json()),classic);
+  await maker.click('.grainTypes [data-style="Digital"]');
+  await maker.click('.grainTypes [data-style="Classic"]');
+  assert.equal(await maker.evaluate(()=>JSON.parse(json()).grainStyle),undefined);
+  assert(await maker.$eval('#roughness',el=>!el.offsetWidth));
   await maker.close();
   const creator=await tab('/workshop/',390);
   await creator.waitForFunction(()=>image&&source);
   async function submit(name){
     console.log('Submitting',name);
-    await creator.evaluate(name=>window.requestReview({...approvedSamples[0].recipe,name,by:"Test artist"}),name);
+    await creator.evaluate(name=>{
+      const p={...approvedSamples[0].recipe,name,by:"Test artist"};
+      window.requestReview(name==="Review revised"?Recipe.withGrain(p,"16mm",8,12):p)
+    },name);
     const sent=creator.waitForResponse(r=>r.url().endsWith('/api/community/')&&r.request().method()==='POST');
     await creator.click('#okChoice');
     const response=await sent;
@@ -97,7 +113,7 @@ const origin='http://127.0.0.1:18746';
     assert.equal(result.state,'pending');
     return result.id;
   }
-  const catalogue=async()=>await(await fetch(origin+'/api/community/')).json();
+  const catalogue=async()=>await(await fetch(origin+'/api/community/?format=6')).json();
   const fake=await fetch(origin+'/api/community/',{method:'POST',headers:{'Content-Type':'application/json'},body:'{"action":"queue"}'});
   assert.equal(fake.status,401);
   const receipts=()=>creator.evaluate(()=>JSON.parse(localStorage.getItem('hmd.workshop.receipts.v1')||'[]'));
@@ -174,6 +190,9 @@ const origin='http://127.0.0.1:18746';
   await admin.click(first+' .buttons button:first-child');
   await admin.waitForSelector(first,{hidden:true});
   assert.deepEqual((await catalogue()).items.map(r=>r.id),[second,id]);
+  const legacy=await (await fetch(origin+'/api/community/')).json();
+  assert.deepEqual(legacy.items.map(r=>r.id),[second]);
+  assert.equal((await catalogue()).items[1].recipe.grainStyle,'16mm');
   for(const kind of ['downloads','adds']){
     const result=await Promise.all([1,2].map(()=>post({action:'activity',id,kind})));
     assert.equal(result.filter(item=>item.counted).length,1);
@@ -218,13 +237,24 @@ const origin='http://127.0.0.1:18746';
   await gallery.waitForFunction(()=>document.body.innerText.includes('flagged for review'));
   await Promise.all([gallery.waitForNavigation(),gallery.click('.make')]);
   await gallery.waitForSelector('#handoff[open].fromLink');
+  assert.match(await gallery.$eval('#parcelInfo',el=>el.textContent),/16mm grain/);
   await gallery.click('#loadTransfer');
+  assert.equal(await gallery.evaluate(()=>model.roughness),12);
   assert.equal(await gallery.evaluate(()=>model.name),'Review revised');
   await gallery.evaluate(()=>document.getElementById('bagOpen').click());
   console.log('Loading gallery in editor');
   await gallery.click('#catalog');
   await gallery.waitForSelector('.galleryOrder option[value=popular]');
   await gallery.select('.galleryOrder select','popular');
+  await gallery.waitForFunction(()=>document.querySelector('#shelf h3')?.innerText==='Review revised');
+  // Borrow a classic look, then bring the new grain back independently of hardware.
+  await gallery.click('#shelf article:nth-of-type(2) div button:nth-child(3)');
+  assert.equal(await gallery.evaluate(()=>JSON.parse(json()).grainStyle),undefined);
+  await gallery.evaluate(()=>window.openGallery());
+  await gallery.waitForFunction(()=>document.querySelector('#shelf h3')?.innerText==='Review revised');
+  await gallery.click('#shelf article div button:nth-child(3)');
+  assert.equal(await gallery.evaluate(()=>JSON.parse(json()).grainStyle),'16mm');
+  await gallery.evaluate(()=>window.openGallery());
   await gallery.waitForFunction(()=>document.querySelector('#shelf h3')?.innerText==='Review revised');
   await gallery.click('#shelf article div button:nth-child(2)');
   await gallery.click('#mine');

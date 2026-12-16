@@ -6,7 +6,7 @@ const Parts=(()=>{
  const upgrade=()=>{if(!model.parts)model={...model,format:"handmedown-workshop-4",parts:parts(),by:""}};
  function latest(){
   upgrade();
-  if(!model.format.endsWith("-5"))model={...model,format:"handmedown-workshop-5",flare:"Blue",streak:0,span:55}
+  if(!model.flare)model={...model,format:"handmedown-workshop-5",flare:"Blue",streak:0,span:55}
  }
  let index=1,gesture=null,group='All',paint=0;
  const pointers=new Map();

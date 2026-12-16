@@ -75,6 +75,56 @@ import Testing
         #expect(trial.phase == .idle)
     }
 
+    @Test func customGrainRequiresCompleteVersionedSettings() throws {
+        let source = try gumdrop()
+        var row = try #require(JSONSerialization.jsonObject(with: source.data) as? [String:Any])
+        func revision() throws -> RecipeRevision {
+            try RecipeRevision(JSONSerialization.data(withJSONObject: row))
+        }
+        row["grainStyle"] = "Super 8"
+        #expect(throws: WorkshopRecipe.Failure.self) { try revision() }
+        row["format"] = "handmedown-workshop-6"
+        #expect(throws: WorkshopRecipe.Failure.self) { try revision() }
+        row["grainSize"] = -100
+        row["roughness"] = 100
+        let custom = try revision()
+        #expect(custom.id != source.id)
+        #expect(try RecipeRevision(custom.data).id == custom.id)
+        for invalid in [true,101,2.5,"0"] as [Any] {
+            row["grainSize"] = invalid
+            #expect(throws: WorkshopRecipe.Failure.self) { try revision() }
+        }
+        row["grainSize"] = 0
+        row["grainStyle"] = "Unknown"
+        #expect(throws: WorkshopRecipe.Failure.self) { try revision() }
+    }
+
+    @Test func finderGrainDoesNotLeakBetweenRecipes() throws {
+        let source = try gumdrop()
+        var row = try #require(JSONSerialization.jsonObject(with: source.data) as? [String:Any])
+        let w = 300, h = 12
+        var pixels = [UInt8](repeating: 120, count: 4*w*h)
+        for i in 0..<w*h { pixels[i*4+3] = 255 }
+        let fresh = try WorkshopPrint(rgba: pixels, width: w, height: h)
+        row["format"] = "handmedown-workshop-6"
+        row["grainSize"] = 10
+        row["roughness"] = 20
+        row["palette"] = "Silver"
+        var previous: WorkshopPrint.Texture?
+        for style in WorkshopRecipe.GrainStyle.allCases {
+            row["grainStyle"] = style.rawValue
+            let recipe = try WorkshopRecipe(json: JSONSerialization.data(withJSONObject: row))
+            let texture = WorkshopPrint.Texture(width: w, height: h, recipe: recipe)
+            let expected = fresh.render(recipe)
+            for cached in [previous,texture] {
+                let frame = try WorkshopPrint(rgba: pixels, width: w, height: h, texture: cached)
+                #expect(frame.render(recipe) == expected)
+            }
+            #expect((0..<w*h).allSatisfy { expected[4*$0] == expected[4*$0+1] && expected[4*$0+1] == expected[4*$0+2] })
+            previous = texture
+        }
+    }
+
     @Test func finderTextureStaysIndependentOfTheSceneAndCrop() throws {
         let recipe = try WorkshopRecipe(json: gumdrop().data)
         let curve = WorkshopPrint.tone(recipe)

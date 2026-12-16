@@ -91,8 +91,69 @@ const PrintEngine=(()=>{
     curveKey=key;lastCurve=table;return table
   }
 
+  // Apparent clump spacing at a 1000px print, fine fraction, density, tail weight.
+  // Style studies, not measurements of a particular emulsion.
+  const profiles={
+    "Medium format":[1.02,.77,.65,.05],"35mm":[1.55,.54,.94,.16],
+    "16mm":[2.35,.43,1.01,.22],"Super 8":[3.65,.43,1.08,.29],
+    Pushed:[2.15,.44,1.15,.69],Silver:[1.34,.29,1.05,.75],Digital:[1.12,.85,.88,.19]
+  };
+  // Interpolate two rows of independent noise. Normalise the weights so a
+  // smooth sky doesn't acquire a checkerboard of high/low variance.
+  function field(w,h,spacing,seed){
+    const step=Math.max(1,spacing),cols=Math.ceil(w/step)+1;
+    const out=new Float32Array(w*h),offset=new Int32Array(w),weights=new Float64Array(w);
+    function noise(){seed=(Math.imul(1664525,seed)+1013904223)>>>0;return seed/4294967296-.5}
+    function fill(row){for(let j=0;j<cols;j++)row[j]=noise()+noise()+noise()}
+    for(let x=0;x<w;x++){
+      offset[x]=Math.floor(x/step);
+      weights[x]=x/step-offset[x]
+    }
+    let a=new Float32Array(cols),b=new Float32Array(cols),line=0;
+    fill(a);fill(b);
+    for(let y=0,i=0;y<h;y++){
+      if(Math.floor(y/step)>line){const t=a;a=b;b=t;fill(b);line++}
+      const v=y/step-line,vy=1/Math.sqrt(v*v+(1-v)*(1-v));
+      for(let x=0;x<w;x++,i++){
+        const j=offset[x],u=weights[x];
+        const top=a[j]*(1-u)+a[j+1]*u,bottom=b[j]*(1-u)+b[j+1]*u;
+        out[i]=(top*(1-v)+bottom*v)*vy/Math.sqrt(u*u+(1-u)*(1-u))
+      }
+    }
+    return out
+  }
+  function texture(w,h,p,scale=Math.max(w,h)/1000){
+    const [size,fine,strength,tail]=profiles[p.grainStyle];
+    const pitch=size*2**(p.grainSize/100),step=pitch*scale;
+    const coarse=field(w,h,step,47811),micro=field(w,h,step*.43,34837);
+    const rough=tail+p.roughness*.005;
+    // Estimate box-filter attenuation relative to the print. Shape the
+    // distribution before attenuation so small finders retain the same tails.
+    const aperture=step*(1+.4*(1-scale));
+    const a=(1-fine)*Math.min(1,aperture),b=fine*Math.min(1,aperture*.5);
+    const gain=.82*strength/Math.sqrt((1-fine)**2+fine**2);
+    const printRMS=Math.hypot((1-fine)*Math.min(1,pitch),fine*Math.min(1,pitch*.5));
+    const shape=1.85*printRMS/Math.hypot(a,b);
+    for(let i=0;i<coarse.length;i++){
+      const n=(coarse[i]*a+micro[i]*b)*gain;
+      coarse[i]=n*(1+rough*(Math.min(1.6,Math.abs(n)*shape)-.68))
+    }
+    const tint=p.grainStyle==="Digital"&&p.palette==="Colour";
+    return {grain:coarse,red:tint?field(w,h,step*2.8,28171):null,blue:tint?field(w,h,step*3.4,90313):null}
+  }
+
   function render(base,p,a,rect){
-    const {tight,wide,grain,edge}=base.maps??=prepare(base);
+    const {tight,wide,edge}=base.maps??=prepare(base);
+    // Only one custom texture per source, independent of the amount slider.
+    const style=p.grainStyle, digital=style==="Digital", pushed=style==="Pushed";
+    let maps=base.maps;
+    if(style&&p.grain>0){
+      const key=[style,p.grainSize,p.roughness,p.palette].join("/");
+      if(maps.stock?.key!==key)maps.stock={key,...texture(base.w,base.h,p)};
+      maps=maps.stock
+    }
+    const {grain,red,blue}=maps;
+    const colourNoise=Math.min(1,Math.max(base.w,base.h)*.003)*p.grain*.0011;
     const d=base.pixels.data,curve=tone(p),mono=p.palette!=="Colour",sepia=p.palette==="Sepia";
     const temp=mono?0:p.warmth*.006,magenta=mono?0:p.tint*.005;
     const rw=2**(temp+magenta*.4),gw=2**(-magenta),bw=2**(-temp+magenta*.4);
@@ -129,7 +190,8 @@ const PrintEngine=(()=>{
         amount=Math.min(amount,(1-mid)/hi)
       }
       const grey=srgb[Math.round(mid*N)];
-      const delta=grain[i]*p.grain*.00128*4*grey*(1-grey);
+      const shadow=pushed?1.55-1.1*grey:digital?1.8-1.6*grey:1;
+      const delta=grain[i]*p.grain*.00128*4*grey*(1-grey)*shadow;
       // Limit the whole grain sample, preserving channel differences at bright edges.
       const R=srgb[Math.round(clamp(mid+amount*u)*N)];
       const G=srgb[Math.round(clamp(mid+amount*v)*N)];
@@ -138,12 +200,20 @@ const PrintEngine=(()=>{
       const flare=power/(1+power);
       const room=Math.min(R,G,B,1-R,1-G,1-B);
       const n=Math.max(-room,Math.min(delta,room));
+      if(red){
+        const s=colourNoise*(1-grey)*Math.min(1,grey*8);
+        const r=red[i]*s,b=blue[i]*s;
+        const rr=clamp(R+n+r),gg=clamp(G+n-.30*r-.10*b),bb=clamp(B+n+b);
+        a[out++]=255*(rr+(1-rr)*flare*fr);a[out++]=255*(gg+(1-gg)*flare*fg);
+        a[out++]=255*(bb+(1-bb)*flare*fb);a[out++]=255;
+        continue
+      }
       a[out++]=255*(R+n+(1-R-n)*flare*fr);a[out++]=255*(G+n+(1-G-n)*flare*fg);
       a[out++]=255*(B+n+(1-B-n)*flare*fb);a[out++]=255
     }
     return a
   }
-  return {decode,encode,render,tone}
+  return {decode,encode,render,tone,texture}
 })();
 
 function develop(out,base,p,before){

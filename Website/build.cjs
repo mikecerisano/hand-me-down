@@ -143,7 +143,7 @@ write('workshop/style.css',css+'\n'+read('editor.css'));
 let assets=editor+css;
 for(const {1:file} of editor.matchAll(/<script src="(\w+\.js)">/g)) {
   // Use the app's current geometry rules so the web builder also allows only one flash.
-  let js=read(file,['adjustments.js','layout.js','recipe.js','gallery.js','bag.js'].includes(file) ? bridge : web);
+  let js=read(file,['adjustments.js','look.js','layout.js','recipe.js','gallery.js','bag.js'].includes(file) ? bridge : web);
   if(file==='parts.js') js=replaceOnce(js,'!Layout.repeated(kind)&&list.some(p=>p.kind===kind)','!Layout.available(list,kind)');
   if(file==='catalog.js') js='const approvedSamples='+JSON.stringify(samples).replaceAll('<','\\u003c')+';\n';
   if(file==='editor.js') {
@@ -155,7 +155,7 @@ for(const {1:file} of editor.matchAll(/<script src="(\w+\.js)">/g)) {
     fs.writeFileSync(path.join(stage,'surface.cjs'),
       'const Layout=require("./public/workshop/layout.js");\n'+
       'const document={createElement:()=>require("@napi-rs/canvas").createCanvas(1,1)};\n'+
-      read('look.js',web).replace('require("./flare.js")','require("./public/workshop/flare.js")')+'\n'+
+      read('look.js',bridge).replace('require("./flare.js")','require("./public/workshop/flare.js")')+'\n'+
       js+'\nmodule.exports=(body,p,image)=>{const proof=document.createElement("canvas");'+
       'develop(proof,developSource(image,p.frame,360),p,false);Surface(body,p,proof)};\n');
   }

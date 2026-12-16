@@ -28,7 +28,7 @@
   async function api(data) {
     const headers={'Content-Type':'application/json'};
     if(access) headers.Authorization='Bearer '+access;
-    const response=await fetch('/api/community/',{
+    const response=await fetch(data?'/api/community/':'/api/community/?format=6',{
       method:data?'POST':'GET',credentials:'omit',cache:'no-store',
       headers,body:data?JSON.stringify(data):undefined,signal:AbortSignal.timeout(18000)
     });
@@ -76,7 +76,7 @@
     return '/workshop/#camera='+encoded.replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
   }
   function caption(p){
-    return [p.by?'By '+p.by:null,p.body,p.palette,p.frame].filter(Boolean).join(' · ');
+    return [p.by?'By '+p.by:null,p.body,p.palette,p.frame,p.grainStyle&&p.grain?p.grainStyle+' grain':null].filter(Boolean).join(' · ');
   }
   function detail(row) {
     const {id,recipe:p}=row;

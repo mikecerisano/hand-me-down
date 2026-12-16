@@ -28,16 +28,21 @@ const Recipe = (() => {
     required:["kind","size","x","y"],additionalProperties:false
   }));
   const flares=["Blue","Amber","White"];
-  const schema={...legacySchema,title:"HandMeDown workshop 5",
+  const grains=["Medium format","35mm","16mm","Super 8","Pushed","Silver","Digital"];
+  const grainKnobs={grainSize:[-100,100],roughness:[-100,100]};
+  const schema={...legacySchema,title:"HandMeDown workshop 6",
     description:"Structural checks only. Run Recipe.check for part spacing and dynamic fit.",
-    properties:{...fields,format:{const:"handmedown-workshop-5"},body:{enum:geometry.bodies},
+    properties:{...fields,format:{const:"handmedown-workshop-6"},
+      grainStyle:{enum:grains},grainSize:{type:"integer",minimum:-100,maximum:100},
+      roughness:{type:"integer",minimum:-100,maximum:100},body:{enum:geometry.bodies},
       flare:{enum:flares},streak:{type:"integer",minimum:0,maximum:100},span:{type:"integer",minimum:10,maximum:100},halation:{type:"integer",minimum:0,maximum:200},
       by:{anyOf:[{const:""},{...fields.name,maxLength:32}]},
       parts:{type:"array",minItems:2,maxItems:24,items:{oneOf:variants}}},
-    required:[...Object.keys(fields),"by","parts","flare","streak","span"]};
+    required:[...Object.keys(fields),"by","parts","flare","streak","span","grainStyle","grainSize","roughness"]};
   function check(p){
     if(!p || typeof p!=="object" || Array.isArray(p)) throw Error("Choose a recipe object.");
-    const latest=p.format==="handmedown-workshop-5";
+    const textured=p.format==="handmedown-workshop-6";
+    const latest=textured||p.format==="handmedown-workshop-5";
     if(latest||p.format==="handmedown-workshop-4"){
       const {by,parts,...rest}=p;
       if(!Number.isInteger(rest.halation)||rest.halation<0||rest.halation>200)throw Error("Check the halation field.");
@@ -46,6 +51,12 @@ const Recipe = (() => {
         if(!geometry.bodies.includes(p.body)||!flares.includes(p.flare)||!Number.isInteger(p.streak)||p.streak<0||p.streak>100||
            !Number.isInteger(p.span)||p.span<10||p.span>100)throw Error("Check the body and lens flare settings.");
         for(const key of ["flare","streak","span"]){options[key]=rest[key];delete rest[key]}
+        if(textured){
+          if(!grains.includes(p.grainStyle))throw Error("Choose a grain style.");
+          for(const [key,[min,max]] of Object.entries(grainKnobs))
+            if(!Number.isInteger(p[key])||p[key]<min||p[key]>max)throw Error("Check the grain controls.");
+          for(const key of ["grainStyle","grainSize","roughness"]){options[key]=rest[key];delete rest[key]}
+        }
         rest.body="Compact"
       }
       const core=check({...rest,halation:0,format:"handmedown-workshop-3"});
@@ -84,6 +95,13 @@ const Recipe = (() => {
     if(p.format!=="handmedown-workshop-3"||p.parts)return p;
     return {...p,format:"handmedown-workshop-4",by:"",parts:geometry.standard(p.body)}
   }
-  return {fields,knobs,schema,flares,legacySchema,check,withLayout,examples:[base,instant,range].map(check)};
+  // Classic uses the earlier wire format, so ordinary edits still travel to older builds.
+  function withGrain(camera,style,size=0,rough=0){
+    const {grainStyle,grainSize,roughness,...p}=camera;
+    if(!style)return grainStyle?{...p,format:"handmedown-workshop-5"}:p;
+    return {...withLayout(p),format:"handmedown-workshop-6",flare:p.flare??"Blue",streak:p.streak??0,
+      span:p.span??55,grainStyle:style,grainSize:size,roughness:rough}
+  }
+  return {fields,knobs,schema,flares,grains,grainKnobs,withGrain,legacySchema,check,withLayout,examples:[base,instant,range].map(check)};
 })();
 if(typeof module!=="undefined") module.exports=Recipe;

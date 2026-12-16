@@ -62,7 +62,7 @@ function refresh(drag=false){
   }
   $("print").style.setProperty("--print-ratio",source.w/source.h);
   const signature=JSON.stringify([original,model.format.endsWith("-2"),model.palette,
-    ...Object.keys(Recipe.knobs).map(k=>model[k]),model.flare,model.streak,model.span]);
+    ...Object.keys(Recipe.knobs).map(k=>model[k]),model.flare,model.streak,model.span,model.grainStyle,model.grainSize,model.roughness]);
   if(drag&&proof&&!original&&!model.format.endsWith("-2")){
     const draft=source.draft??=developSource(image,model.frame,400);
     // Meter the real lights once. A small highlight must not vanish during a drag.
@@ -72,6 +72,7 @@ function refresh(drag=false){
     }
     develop($("photo"),draft,model,false);
     source.draftShown=true;
+    if(panel==="Film"&&typeof grainDetail==="function")grainDetail();
     if(panel==="Lens"&&$("halation")===document.activeElement)Parts.loupe();
     return
   }
@@ -87,6 +88,7 @@ function refresh(drag=false){
     Object.assign($("trigger").style,{left:x/12+"%",top:y/7.9+"%",width:w/6+"%",height:2*h/7.9+"%"})
   }
   if(panel==="Lens")Parts.loupe();
+  if(panel==="Film"&&typeof grainDetail==="function")grainDetail();
   for(const {canvas,key,v,ex} of swatchCanvas){
     if(ex){
       if(canvas.source!==image){
@@ -210,7 +212,7 @@ function knob(key,title){
   const label=item("label",desk,undefined,"row");
   item("span",label,title||key[0].toUpperCase()+key.slice(1));
   const slider=item("input",label);slider.id=key;slider.type="range";
-  [slider.min,slider.max]=Recipe.knobs[key]||(key==="streak"?[0,100]:[10,100]);if(key==="halation"&&!model.format.endsWith("-2"))slider.max=200;
+  [slider.min,slider.max]=Recipe.knobs[key]||Recipe.grainKnobs?.[key]||(key==="streak"?[0,100]:[10,100]);if(key==="halation"&&!model.format.endsWith("-2"))slider.max=200;
   slider.value=model[key]??(key==="span"?55:0);
   const display=item("output",label);
   const syncSteps=typeof fineControl==="function"&&fineControl(label,slider,display,label.firstChild.textContent);
@@ -302,8 +304,10 @@ function controls(){
     choices("palette","Film",true);
     item("h2",desk,"Light");
     ["exposure","contrast","shadows","highlights","fade"].forEach(key=>knob(key));
-    ["warmth","tint","saturation","grain"].forEach(key=>knob(key));syncColour();
-    item("p",desk,"Exposure runs from −2 to +2 stops. Try lifting shadows on a backlit portrait.","note")
+    ["warmth","tint","saturation"].forEach(key=>knob(key));syncColour();
+    item("p",desk,"Exposure runs from −2 to +2 stops. Try lifting shadows on a backlit portrait.","note");
+    if(typeof grainControls==="function"&&!model.format.endsWith("-2"))grainControls();
+    else knob("grain")
   }else if(panel==="Lens"){
     if(!model.format.endsWith("-2")){
       choices("flare","Anamorphic flare");knob("streak","Strength");knob("span","Length");syncFlare();

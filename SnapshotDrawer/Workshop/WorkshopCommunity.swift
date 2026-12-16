@@ -6,6 +6,7 @@ import SwiftUI
 actor WorkshopCommunity {
     static let shared = WorkshopCommunity()
     private static let endpoint = URL(string: "https://handmedown.camera/api/community/")!
+    private static let feed = endpoint.appending(queryItems: [URLQueryItem(name: "format", value: "6")])
     private let session = URLSession(configuration: .ephemeral)
     private let receipts = "Workshop.privateReceipts.v1"
 
@@ -64,7 +65,7 @@ actor WorkshopCommunity {
             }
             return String(decoding:try JSONSerialization.data(withJSONObject:list),as:UTF8.self)
         }
-        var request = URLRequest(url: Self.endpoint, timeoutInterval: 18)
+        var request = URLRequest(url: action == "community" ? Self.feed : Self.endpoint, timeoutInterval: 18)
         if action != "community" {
             request.httpMethod = "POST"
             request.setValue("application/json",forHTTPHeaderField:"Content-Type")
@@ -105,7 +106,7 @@ actor WorkshopCommunity {
         guard id.wholeMatch(of: /[a-z][a-z0-9-]{1,55}/) != nil else { throw ProofError.invalidRecipe }
         let data: Data
         if id.wholeMatch(of: /c-[0-9a-f]{20}/) != nil {
-            let response = try await fetch(URLRequest(url:Self.endpoint,timeoutInterval:18))
+            let response = try await fetch(URLRequest(url:Self.feed,timeoutInterval:18))
             guard let value = try JSONSerialization.jsonObject(with:response) as? [String:Any],
                   let rows=value["items"] as? [[String:Any]],
                   let row=rows.first(where:{ $0["id"] as? String == id }), let recipe=row["recipe"]

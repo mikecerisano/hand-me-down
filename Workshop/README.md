@@ -2,6 +2,16 @@
 
 The iOS preview embeds the editor from `Workshop-Simulator/Bridge`. The standalone lab and desktop editor below are separate development tools.
 
+## Grain in the app and website Workshop
+
+Under **Film → Grain**, tap a sample to select a texture. Tap the print to move the enlarged detail. Amount controls intensity, Size changes the scale of the clumps, and Roughness changes how strongly individual flecks stand out. Size and Roughness are relative to each style. Choosing another style resets both to zero. Selecting a new texture with Amount at zero starts at 35 so the effect is visible. Set Amount back to zero for a clean print.
+
+Classic preserves the Workshop 3–5 rendering. Medium format, 35mm, 16mm and Super 8 progress from fine to coarse. Pushed emphasizes shadows. Silver adds crisp flecks and leaves the palette alone. Digital adds colour noise only on Colour film. These are visual interpretations of film and sensor characteristics.
+
+New textures use `handmedown-workshop-6`. They keep the version 5 fields, including the original `grain` amount, and require `grainStyle`, `grainSize` and `roughness`. Both numeric adjustments must be integers from −100 through 100. Use `Recipe.withGrain` and `Recipe.check` in `Workshop-Simulator/Bridge/Web/recipe.js`. Classic needs no new fields. Older apps cannot open version 6 links or files. The standalone historical editors below retain their original formats.
+
+The website, server previews and app editor use the rendering code in `Workshop-Simulator/Bridge/Web/look.js`. The native equivalent lives in `SnapshotDrawer/Workshop/WorkshopPrint.swift`. From `Workshop-Simulator`, run `node check-grain.cjs` for grey-card, cache and validation checks and `node check-colour.cjs --app` for native parity.
+
 ## Send a camera for consideration
 
 In the [web Workshop](https://handmedown.camera/workshop/) choose **Transfer → Submit for review**. In the new app build, use **Try → Submit** or **Saved → My cameras → Submit for review**. If your build still offers a GitHub draft, save a file and use **Transfer → Receive** on the website.

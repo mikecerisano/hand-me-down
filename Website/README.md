@@ -27,6 +27,10 @@ The build reuses the original camera gallery, styles, fonts and screenshots from
 
 When authorized to release, link the clean staging directory to `handmedown` under `cerisano-creative-llc` with the Vercel CLI. Keep any downloaded environment files outside the served directory. Use a staged production deployment with `vercel deploy --prod --skip-domain` and check the protected deployment with `vercel curl`. Promote that same deployment only after verification. Run `node Website/check.cjs https://handmedown.camera` to verify the public site. The project alias is https://handmedown-pink.vercel.app/.
 
+## Recipe compatibility
+
+The app and web Workshop request `/api/community/?format=6` to include cameras with custom grain. The unversioned feed omits them because build 1265 cannot decode a mixed catalogue. Keep the query string in the CDN cache key. The moderation queue includes every supported format. Publish server support before distributing a client that submits v6 designs. Exercise both feeds with `check-community.cjs` on the local in-memory server.
+
 ## Community operations
 
 The private Blob store requires BLOB_READ_WRITE_TOKEN. Set WORKSHOP_ADMIN_HASH in production to the lowercase SHA-256 hex digest of a random 256-bit password, with no trailing newline in the input. Store the password outside the checkout. Rotate by replacing the hash and deploying again. The review desk holds the password in memory. Sign out when finished.

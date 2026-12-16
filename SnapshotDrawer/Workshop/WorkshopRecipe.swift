@@ -5,6 +5,12 @@ struct WorkshopRecipe: Sendable {
     enum Failure: Error, Equatable {
         case invalidFormat, invalidFields, invalidFrame, invalidField(String)
     }
+    enum GrainStyle: String, Sendable, CaseIterable {
+        case medium = "Medium format", film35 = "35mm", film16 = "16mm", super8 = "Super 8"
+        case pushed = "Pushed", silver = "Silver", digital = "Digital"
+    }
+    let grainStyle: GrainStyle?
+    let grainSize, roughness: Double
     let flare: String
     let streak, span: Double
     let name, body, finish, shell, accent, shutter, detail, frame, palette: String
@@ -21,12 +27,16 @@ struct WorkshopRecipe: Sendable {
         guard json.count <= 8192,
               let raw = try JSONSerialization.jsonObject(with: json) as? [String: Any],
               let version = raw["format"] as? String else { throw Failure.invalidFields }
-        let latest = version == "handmedown-workshop-5"
+        let textured = version == "handmedown-workshop-6"
+        let latest = textured || version == "handmedown-workshop-5"
         switch version {
         case "handmedown-workshop-3":
             guard Set(raw.keys) == Self.fields else { throw Failure.invalidFields }
-        case "handmedown-workshop-4", "handmedown-workshop-5":
-            guard Set(raw.keys) == Self.fields.union(latest ? ["by","parts","flare","streak","span"] : ["by","parts"]),
+        case "handmedown-workshop-4", "handmedown-workshop-5", "handmedown-workshop-6":
+            var fields = Self.fields.union(["by","parts"])
+            if latest { fields.formUnion(["flare","streak","span"]) }
+            if textured { fields.formUnion(["grainStyle","grainSize","roughness"]) }
+            guard Set(raw.keys) == fields,
                   let by = raw["by"] as? String, by.unicodeScalars.count <= 32,
                   by.isEmpty || !by.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   by.unicodeScalars.allSatisfy({ s in
@@ -63,6 +73,17 @@ struct WorkshopRecipe: Sendable {
         flare = try latest ? choice("flare","Blue","Amber","White") : "Blue"
         streak = try latest ? knob("streak", 0...100) : 0
         span = try latest ? knob("span", 10...100) : 55
+        if textured {
+            guard let key = raw["grainStyle"] as? String, let style = GrainStyle(rawValue: key)
+            else { throw Failure.invalidField("grainStyle") }
+            grainStyle = style
+            grainSize = try knob("grainSize")
+            roughness = try knob("roughness")
+        } else {
+            grainStyle = nil
+            grainSize = 0
+            roughness = 0
+        }
         finish = try choice("finish", "Enamel", "Aluminium", "Rubber")
         shell = try paint("shell")
         accent = try paint("accent")
