@@ -7,7 +7,7 @@ prints you can pick up, caption, re-print as another camera, and save.
 
 Free. Made for iPhone Duo (closed, it is the camera; open, it is the drawer) and works on any iPhone.
 
-**[Get the beta on TestFlight](https://testflight.apple.com/join/16udURQ9)** · [Website](https://mikecerisano.github.io/hand-me-down/)
+**[Get the beta on TestFlight](https://testflight.apple.com/join/16udURQ9)** · [Website](https://handmedown.camera/)
 
 | | |
 |---|---|
@@ -67,7 +67,9 @@ Set your own development team and bundle identifier to run on a device. `scripts
 
 ## Privacy
 
-No accounts, no analytics. Pictures stay on your phone unless you save or share them. If you allow location, the place a picture was taken is looked up by name through Apple, and nothing else is sent anywhere.
+No account required. Pictures stay on your device unless you choose to save or share them. If you allow location, HandMeDown can ask Apple to look up a place name.
+
+The optional [Workshop](Workshop/README.md) sends submitted designs and credits for private review. Browsing the community gallery loads approved recipes. Adding a community camera or requesting a recipe download contributes to approximate public totals for that camera. See [privacy](https://handmedown.camera/privacy/) for details.
 
 ## Credits and licence
 

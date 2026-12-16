@@ -213,7 +213,7 @@ struct WorkshopCapture: View {
                     Spacer()
                     Button { close(.review) } label: {
                         Text("Submit").frame(minWidth:60,minHeight:44)
-                    }.accessibilityHint("Review the camera recipe before opening GitHub.")
+                    }.accessibilityHint("Review your design before submitting to the gallery.")
                     Button { close(.drawer) } label: {
                         Text("Drawer").frame(minWidth:64,minHeight:44)
                     }

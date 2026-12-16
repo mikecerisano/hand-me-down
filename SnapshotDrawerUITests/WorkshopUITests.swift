@@ -110,8 +110,8 @@ final class WorkshopUITests: XCTestCase {
         tap(control(app, "Try"), timeout: 30)
         expectLive(app)
         tap(app.buttons["Submit"])
-        XCTAssertTrue(control(app, "Open GitHub draft").waitForExistence(timeout: 8))
-        photo("Review before leaving the app")
+        XCTAssertTrue(control(app, "Submit camera").waitForExistence(timeout: 8))
+        photo("Review before submission")
         tap(control(app, "Cancel"))
         tap(control(app, "Try"))
         let flash = app.buttons["workshop-flash"]

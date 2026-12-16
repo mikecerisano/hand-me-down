@@ -37,6 +37,9 @@ targets:
       path: SnapshotDrawer/Info.plist
       properties:
         CFBundleDisplayName: HandMeDown
+        CFBundleURLTypes:
+          - CFBundleURLName: app.snapshotdrawer.gallery
+            CFBundleURLSchemes: [handmedown]
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}

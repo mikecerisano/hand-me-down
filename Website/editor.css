@@ -1,0 +1,12 @@
+header h1 a { display: block; }
+header h1 img { display: block; }
+a { color: var(--green); text-underline-offset: 3px; }
+#handoff p a { font-weight: 720; }
+@media (max-width: 375px) {
+  header h1:after { display: none; }
+  header { z-index: 4; }
+}
+#sendTools details { margin-top: 19px; font-size: .94rem; }
+#sendTools summary { cursor: pointer; font-weight: 680; color: var(--green); }
+#sendTools details a { display: inline-block; padding-block: 8px; }
+#submitCamera { margin-top:14px; width:100%; background:var(--green); color:white; }

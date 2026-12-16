@@ -36,6 +36,9 @@ import UIKit
 
 /// Switches between the camera (closed) and the scrapbook (open) from the hinge.
 struct RootView<Camera: View, Scrapbook: View>: View {
+    #if !LOCKSCREEN
+    let library: PhotoLibrary
+    #endif
     @ViewBuilder var camera: () -> Camera
     @ViewBuilder var scrapbook: () -> Scrapbook
 
@@ -115,6 +118,9 @@ struct RootView<Camera: View, Scrapbook: View>: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onChange(of: sideways, initial: true) { _, sideways in Device.padUpright = Device.isPad && !sideways }
         }
+        #if !LOCKSCREEN
+        .modifier(WorkshopLink(library:library,trial:trial))
+        #endif
         .onChange(of: reading, initial: true) { _, new in
             guard let new else { return }
             Device.hasHinge = new != .absent

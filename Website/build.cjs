@@ -1,0 +1,153 @@
+// Build in a clean directory outside the checkout. Only allowlisted assets go to Vercel.
+const fs = require('node:fs');
+const path = require('node:path');
+const root = path.resolve(__dirname, '..');
+const docs = path.join(root, 'docs');
+const pocket = path.join(root, 'Workshop/Workshop-Desk-Pocket');
+const web = path.join(pocket, 'Source/Web');
+const bridge = path.join(root, 'Workshop/Workshop-Simulator/Bridge/Web');
+const {catalog} = require(path.join(pocket, 'Source/review.cjs'));
+const samples = catalog(path.join(pocket, 'Source/examples'));
+const base = 'https://handmedown.camera';
+const stage = path.resolve(process.argv[2] || '.');
+if (!process.argv[2] || stage.startsWith(root) || !fs.statSync(stage).isDirectory() ||
+    fs.readdirSync(stage).some(name => !['.gitignore','.vercel'].includes(name))) {
+  throw Error('Pass an empty staging directory outside this checkout.');
+}
+const out=path.join(stage,'public');
+fs.mkdirSync(path.join(stage,'api'));
+for(const file of ['package.json','package-lock.json','vercel.json','api/community.js']){
+  fs.copyFileSync(path.join(__dirname,file),path.join(stage,file));
+}
+const read = (file, dir=__dirname) => fs.readFileSync(path.join(dir, file), 'utf8');
+const write = (file, data) => {
+  const target = path.join(out, file);
+  fs.mkdirSync(path.dirname(target), {recursive:true});
+  fs.writeFileSync(target, data);
+};
+function copy(dir, file, destination=file) {
+  const src = path.join(dir,file);
+  if (!fs.lstatSync(src).isFile()) throw Error('Expected file '+src);
+  write(destination,fs.readFileSync(src));
+}
+const esc = value => value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+function replaceOnce(text, from, to) {
+  if (text.split(from).length !== 2) throw Error('Check source template for '+from);
+  return text.replace(from, () => to);
+}
+const original = read('index.html',docs);
+const gallery = original.slice(original.indexOf('<section id="cameras"'),original.indexOf('</main>'));
+if (gallery.match(/<summary>/g)?.length !== 10) throw Error('Check original gallery');
+for (const {1:file} of gallery.matchAll(/src="((?:examples|screenshots)\/[\w-]+\.jpg)"/g)) copy(docs,file);
+for (const file of ['screenshots/drawer.jpg','social.jpg','icon/handmedown.png','icon/handmedown-dark.png',
+  'fonts/bricolage-grotesque-latin-wght-normal.woff2','fonts/gochi-hand-latin-400-normal.woff2',
+  'fonts/bricolagegrotesque-OFL.txt','fonts/gochihand-OFL.txt']) copy(docs,file);
+for (const part of ['gumdrop','dial','screw','meter','play']) {
+  copy(path.join(pocket,'Site/hand-me-down'),'workbench/'+part+'.webp');
+}
+write('site.css',read('site.css',docs)+'\n'+read('extras.css'));
+for (const file of ['site.js','fallback.js','community.js']) copy(__dirname,file);
+const nav = `<header class="mat"><nav class="wrap" aria-label="Main">
+<a class="brand" href="/" aria-label="HandMeDown home"><picture>
+<source media="(prefers-color-scheme: dark)" srcset="/icon/handmedown-dark.png">
+<img src="/icon/handmedown.png" width="52" height="52" alt=""></picture>HandMeDown</a>
+<a href="/#cameras">Cameras</a><a class="join-bench" href="/workshop/">Workshop</a>
+<a href="/community/">Gallery</a><a href="/support/">Support</a></nav>`;
+const footer = `<footer id="privacy" class="mat"><div class="wrap"><div>
+<h2>HandMeDown</h2><p>For people who miss their old cameras.</p></div>
+<div class="links"><a href="/support/">Support</a><a href="/privacy/">Privacy</a>
+<a href="https://github.com/mikecerisano/hand-me-down/blob/main/docs/CREDITS.md">Photo and sound credits</a>
+<a href="https://github.com/mikecerisano/hand-me-down">GitHub</a></div></div></footer>`;
+const urls=[];
+function metadata(route, title, description, image='/social.jpg') {
+  if(route!='/admin/' && route!='/shared/') urls.push(base+route);
+  return `<title>${esc(title)}</title>
+<meta name="description" content="${esc(description)}">
+${route==='/admin/'?'<meta name="robots" content="noindex,nofollow">':route==='/shared/'?'':'<link rel="canonical" href="'+base+route+'">'}
+<link rel="icon" href="/icon/handmedown.png">
+<link rel="apple-touch-icon" href="/icon/handmedown.png">
+<meta name="theme-color" content="#103f37">
+<meta property="og:type" content="website"><meta property="og:title" content="${esc(title)}">
+<meta property="og:description" content="${esc(description)}">
+<meta property="og:url" content="${base+route}"><meta property="og:image" content="${base+image}">
+<meta name="twitter:card" content="summary_large_image">`;
+}
+function page(route,title,summary,content,image) {
+  const home=route==='/';
+  const schema=home ? original.match(/<script type="application\/ld\+json">[\s\S]*?<\/script>/)[0]
+    .replaceAll('https://mikecerisano.github.io/hand-me-down',base)
+    .replace('Ten vintage cameras for photos and videos, with a drawer of prints to edit and share.',summary) : '';
+  write(route.slice(1)+'index.html',`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+${metadata(route,title,summary,image)}${schema}
+<link rel="preload" as="font" type="font/woff2" crossorigin href="/fonts/bricolage-grotesque-latin-wght-normal.woff2">
+<link rel="stylesheet" href="/site.css">
+${home?'<script src="/fallback.js"></script><script defer src="/site.js"></script>':''}</head>
+<body>${nav}${home?'':'</header><main class="wrap inner">'}${content}</main>${footer}</body></html>`);
+}
+page('/','HandMeDown Cameras | Vintage cameras for iPhone and iPad',
+  'Shoot with 20 cameras in the free TestFlight beta. Flip through a drawer of prints or build your own camera in the browser.',
+  read('home.html')+gallery);
+page('/support/','Support · HandMeDown Cameras','Get help with the beta, original photos, camera recipes and the print drawer.',read('support.html'));
+page('/privacy/','Privacy · HandMeDown Cameras','How HandMeDown handles your pictures, camera designs, location and feedback.',read('privacy.html'));
+const cards=[];
+for (const {id,recipe:p} of samples) {
+  const slug=id.slice('workshop.'.length);
+  const name=esc(p.name), url='/cameras/'+slug+'/', shot='/previews/'+slug;
+  const description=[p.body,p.palette,p.frame].join(' · ');
+  write('recipes/'+slug+'.json',JSON.stringify(p));
+  cards.push(`<li><a href="${url}"><img width="960" height="632" src="${shot}.webp" alt=""><strong>${name}</strong><span>${description}</span></a></li>`);
+  page(url,p.name+' · HandMeDown Workshop','Try '+p.name+' in the Workshop or download its camera recipe for HandMeDown.',
+    `<a class="back" href="/community/">← Camera gallery</a>
+    <div class="showcase"><div class="pair"><img width="960" height="632" src="${shot}.webp" alt="${name} camera">
+    <img class="proof" src="${shot}-print.webp" alt="Workshop pier scene photographed with this look"></div>
+    <div><h1>${name}</h1><p>${description}</p><p class="credit">${p.by?'By '+esc(p.by):'HandMeDown starter camera'}</p>
+    <a class="make" href="/workshop/#try=${slug}">Try in Workshop</a>
+    <a class="download" href="handmedown://camera/${slug}">Open in HandMeDown</a>
+    <a class="download" download href="/recipes/${slug}.json">Download camera recipe</a>
+    <p class="instructions">If the link doesn’t open your app, download the recipe. Open Workshop and choose Transfer, then Receive. On a phone, look under Files. Choose the recipe and tap Use this camera.</p>
+    </div></div>`, shot+'.webp');
+}
+const scripts=['layout','recipe','gallery','legacy','flare','look','body'].map(n=>'<script src="/workshop/'+n+'.js"></script>').join('')+'<script src="/community.js"></script>';
+const status='<p id="galleryStatus" role="status"></p>';
+page('/community/','Camera gallery · HandMeDown Workshop','Browse community cameras and take a starter design apart in the Workshop.',
+  `<h1>Camera gallery</h1><p class="lead">Pick a camera. Try it as it is or take it apart in the Workshop.</p>
+  ${status}<section id="fromMakers" hidden><h2>Community cameras</h2><p>Popularity combines bag adds and recipe downloads.</p><div id="sortTools"></div><ul class="collection" id="makers"></ul></section>
+  <h2>Starter cameras</h2><ul class="collection starters">${cards.join('')}</ul>
+  <section class="invite"><h2>Made one you love?</h2><p>In the <a href="/workshop/">Workshop</a>, choose Transfer, then Submit for review. <a href="/support/#review">How it works</a></p></section>${scripts}`);
+page('/shared/','Community camera · HandMeDown Workshop','Try a community camera or take a copy with you.',
+  `<a class="back" href="/community/">← Camera gallery</a>${status}<div class="showcase" id="communityCamera"></div>${scripts}`);
+page('/admin/','Review desk · HandMeDown','Private Workshop review desk.',
+  `<h1>Review desk</h1><form id="signin"><label for="secret">Workshop password</label>
+  <input id="secret" type="password" autocomplete="current-password" required><button>Sign in</button></form>
+  ${status}<section id="desk" hidden><button id="refresh">Refresh</button><button id="logout">Sign out</button>
+  <div id="filters"></div><div id="queue"></div></section>${scripts}`);
+let editor=read('index.html',web).replace('<script src="bag.js">','<script src="gallery.js"></script><script src="bag.js">').replace("connect-src 'none'","connect-src 'self'").replace('HandMeDown by Mike Cerisano. ','');
+editor=replaceOnce(editor,'<button id="catalog">Workshop</button>','<button id="catalog">Gallery</button><button id="reviews">Reviews</button>');
+editor=replaceOnce(editor,'<title>Camera Workshop · HandMeDown</title>',metadata('/workshop/','Camera Workshop · HandMeDown','Design a camera body, tune its film and send the recipe to your phone.'));
+editor=replaceOnce(editor,'<img src="assets/handmedown.png" alt="">','<a href="/" aria-label="HandMeDown home"><img src="assets/handmedown.png" alt=""></a>');
+editor=replaceOnce(editor,'Local prototype &amp; credits','Workshop &amp; credits');
+editor=replaceOnce(editor,'There is no public submission or iOS installation in this prototype.',
+  'Save a recipe before leaving this page. <a href="/support/#review">How to submit your design</a> · <a href="/privacy/">Privacy</a>');
+editor=replaceOnce(editor,'See the two OFL licenses in the assets folder.',esc(['bricolagegrotesque','gochihand'].map(font=>read('assets/'+font+'-OFL.txt',web)).join('\n')));
+const css=['style','roll','bag','parts','field','pocket'].map(name=>read(name+'.css',name==='bag'?bridge:web)).join('\n');
+write('workshop/style.css',css+'\n'+read('editor.css'));
+let assets=editor+css;
+for(const {1:file} of editor.matchAll(/<script src="(\w+\.js)">/g)) {
+  // Use the app's current geometry rules so the web builder also allows only one flash.
+  let js=read(file,['layout.js','recipe.js','gallery.js','bag.js'].includes(file) ? bridge : web);
+  if(file==='parts.js') js=replaceOnce(js,'!Layout.repeated(kind)&&list.some(p=>p.kind===kind)','!Layout.available(list,kind)');
+  if(file==='catalog.js') js='const approvedSamples='+JSON.stringify(samples).replaceAll('<','\\u003c')+';\n';
+  if(file==='editor.js') {
+    js=replaceOnce(js,' This prototype has no public submission service.','');
+    js=replaceOnce(js,'function json(){return JSON.stringify(Recipe.check(model),null,2)}','function json(){return JSON.stringify(Recipe.check(model))}');
+  }
+  write('workshop/'+file,js);
+  assets+=js;
+}
+for (const file of new Set(assets.match(/assets\/[a-z0-9.-]+\.(?:woff2|png|jpg)/g))) copy(web,file,'workshop/'+file);
+copy(__dirname,'review.js','workshop/review.js');
+write('workshop/index.html',replaceOnce(editor,'</body>', '<script src="review.js"></script></body>'));
+write('robots.txt','User-agent: *\nAllow: /\nSitemap: '+base+'/sitemap.xml\n');
+write('sitemap.xml','<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'+urls.map(url=>'<url><loc>'+url+'</loc></url>').join('\n')+'\n</urlset>\n');
+console.log(urls.length,'pages,',samples.length,'reviewed recipes. Render the previews before deploying.');

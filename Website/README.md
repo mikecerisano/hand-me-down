@@ -1,0 +1,38 @@
+# handmedown.camera
+
+The Vercel site lives in Cerisano Creative LLC’s `handmedown` project. The site is built separately from the app and the GitHub Pages site. Deploy only the generated folder. Never upload the checkout, development environment files, Xcode artifacts or the offline reviewer.
+
+## Local build
+
+Use Node 20 or newer, Chrome and `puppeteer-core`. The scripts also accept a Chrome executable path in `CHROME`. If using the copy installed with Lighthouse on the development Mac, run the following from the repository root.
+
+```sh
+export NODE_PATH="$(npm root -g)/lighthouse/node_modules"
+stage="$(mktemp -d)"
+node Website/build.cjs "$stage"
+npm ci --ignore-scripts --prefix "$stage"
+node Website/local.cjs "$stage" &
+server=$!
+node Website/render.cjs http://127.0.0.1:18746 "$stage/public"
+node Website/check.cjs http://127.0.0.1:18746
+node Website/check-community.cjs
+kill "$server"
+```
+
+Use the shared CPU slot for the browser jobs on a shared machine. If the local server is slow under parallel requests, use a larger connection backlog. The local server binds to loopback and substitutes a disposable in-memory store. Restart it before repeating the community test. The checks cover phone, tablet and desktop layouts and the submit, return, approve, report and remove cycle. They never require production credentials. Generate a clean stage before deploying so local dependencies stay behind.
+
+The build reuses the original camera gallery, styles, fonts and screenshots from `docs`, the Workshop workbench assets, the standalone browser editor and the app’s part geometry. The eight original Workshop examples are starter cameras. Add new designs only after manual review following `Workshop/README.md`. The build validates the approved manifest and hashes using the repository’s existing reviewer. Only approved designs appear in the static gallery. The render step uses the editor’s own sample scene and renderer for each camera and print. Rebuild and render together for every release.
+
+## Publishing
+
+When authorized to release, link the clean staging directory to `handmedown` under `cerisano-creative-llc` with the Vercel CLI. Keep any downloaded environment files outside the served directory. Use a staged production deployment with `vercel deploy --prod --skip-domain` and check the protected deployment with `vercel curl`. Promote that same deployment only after verification. Run `node Website/check.cjs https://handmedown.camera` to verify the public site. The project alias is https://handmedown-pink.vercel.app/.
+
+## Community operations
+
+The private Blob store requires BLOB_READ_WRITE_TOKEN. Set WORKSHOP_ADMIN_HASH in production to the lowercase SHA-256 hex digest of a random 256-bit password, with no trailing newline in the input. Store the password outside the checkout. Rotate by replacing the hash and deploying again. The review desk holds the password in memory. Sign out when finished.
+
+The gallery API publishes only approved IDs, recipes, bag additions and download requests. It uses conditional writes for two private objects, workshop/catalogue-v1.json and workshop/activity-v1.json. The browser and app use random 256-bit receipts for decisions. Feedback and receipt hashes stay out of gallery responses. Never copy private records into the source tree. The public feed can take about 20 seconds to refresh.
+
+Popularity is bag adds plus download requests. Only a successful native bag addition of an unchanged community recipe or the download control on its public page is counted. Temporary web bags, opening a link, locally edited variations and private file imports are excluded. Counts are approximate. Each event is deduplicated per camera, network address and action for the UTC day, so people sharing Wi-Fi can be undercounted. The service caps activity at 10,000 counted events per day. A count failure leaves the camera usable.
+
+The beta allows 150 pending designs, 500 retained designs and a 3 MB queue. A successful submission prunes returned and removed entries older than 90 days. If these limits approach, plan a storage migration before accepting more entries. Never clear the catalogue to recover space.
