@@ -2,11 +2,17 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <script>
+    if (location.hostname === 'mikecerisano.github.io' && location.pathname.startsWith('/hand-me-down/')) {
+      location.replace('https://handmedown.camera/' + location.search + location.hash);
+    }
+  </script>
+  <noscript><meta http-equiv="refresh" content="0;url=https://handmedown.camera/"></noscript>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>HandMeDown | Ten free vintage cameras for iPhone and iPad</title>
   <meta name="description" content="Take photos and videos with ten vintage cameras on your iPhone or iPad. All ten are free. Try HandMeDown on TestFlight or read the code on GitHub.">
   <meta name="theme-color" content="#103f37">
-  <link rel="canonical" href="https://mikecerisano.github.io/hand-me-down/">
+  <link rel="canonical" href="https://handmedown.camera/">
   <link rel="icon" type="image/png" href="icon/handmedown.png">
   <link rel="icon" type="image/png" media="(prefers-color-scheme: dark)" href="icon/handmedown-dark.png">
   <link rel="apple-touch-icon" href="icon/handmedown.png">
@@ -15,8 +21,8 @@
   <meta property="og:type" content="website">
   <meta property="og:title" content="HandMeDown | Ten free vintage cameras for iPhone and iPad">
   <meta property="og:description" content="Start with a pink digicam, a disposable and an instant camera. Find the other seven as you shoot. All ten are free.">
-  <meta property="og:url" content="https://mikecerisano.github.io/hand-me-down/">
-  <meta property="og:image" content="https://mikecerisano.github.io/hand-me-down/social.jpg">
+  <meta property="og:url" content="https://handmedown.camera/">
+  <meta property="og:image" content="https://handmedown.camera/social.jpg">
   <meta property="og:image:alt" content="Six of the cameras in HandMeDown">
   <meta name="twitter:card" content="summary_large_image">
   <script type="application/ld+json">
@@ -29,9 +35,9 @@
       "applicationCategory": "MultimediaApplication",
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
       "description": "Ten vintage cameras for photos and videos, with a drawer of prints to edit and share.",
-      "url": "https://mikecerisano.github.io/hand-me-down/",
+      "url": "https://handmedown.camera/",
       "downloadUrl": "https://testflight.apple.com/join/16udURQ9",
-      "image": "https://mikecerisano.github.io/hand-me-down/icon/handmedown.png"
+      "image": "https://handmedown.camera/icon/handmedown.png"
     }
   </script>
   <script>
