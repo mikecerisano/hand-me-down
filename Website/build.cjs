@@ -97,7 +97,9 @@ for (const {id,recipe:p} of samples) {
   const name=esc(p.name), url='/cameras/'+slug+'/', shot='/previews/'+slug;
   const description=[p.body,p.palette,p.frame].join(' · ');
   write('recipes/'+slug+'.json',JSON.stringify(p));
-  cards.push(`<li><a href="${url}"><img width="960" height="632" src="${shot}.webp" alt=""><strong>${name}</strong><span>${description}</span></a></li>`);
+  const {body,palette,frame,finish,detail,by,flare,streak,halation,grain}=p;
+  const index=esc(JSON.stringify({name:p.name,body,palette,frame,finish,detail,by,flare,streak,halation,grain}));
+  cards.push(`<li data-camera="${index}"><a href="${url}"><div class="galleryShot"><img width="960" height="632" src="${shot}.webp" alt=""><img hidden loading="lazy" src="${shot}-print.webp" alt="Sample print"></div><strong>${name}</strong><span>${description}</span></a></li>`);
   page(url,p.name+' · HandMeDown Workshop','Try '+p.name+' in the Workshop or download its camera recipe for HandMeDown.',
     `<a class="back" href="/community/">← Camera gallery</a>
     <div class="showcase"><div class="pair"><img width="960" height="632" src="${shot}.webp" alt="${name} camera">
@@ -112,9 +114,11 @@ for (const {id,recipe:p} of samples) {
 const scripts=['layout','recipe','gallery','legacy','flare','look','body'].map(n=>'<script src="/workshop/'+n+'.js"></script>').join('')+'<script src="/community.js"></script>';
 const status='<p id="galleryStatus" role="status"></p>';
 page('/community/','Camera gallery · HandMeDown Workshop','Browse community cameras and take a starter design apart in the Workshop.',
-  `<h1>Camera gallery</h1><p class="lead">Pick a camera. Try it as it is or take it apart in the Workshop.</p>
-  ${status}<section id="fromMakers" hidden><h2>Community cameras</h2><p>Popularity combines app bag adds and download requests.</p><div id="sortTools"></div><ul class="collection" id="makers"></ul></section>
-  <h2>Starter cameras</h2><ul class="collection starters">${cards.join('')}</ul>
+  `<h1>Camera gallery</h1><p class="lead">Pick a camera or compare prints of the same scene.</p>
+  <div id="sortTools"></div>${status}
+  <div id="noMatches" hidden><p>No cameras match that search.</p><button type="button">Clear search</button></div>
+  <section id="fromMakers" hidden><h2>Community cameras</h2><p>Popularity counts app bag adds and download requests.</p><ul class="collection" id="makers"></ul></section>
+  <section id="starterShelf"><h2>Starter cameras</h2><ul class="collection starters">${cards.join('')}</ul></section>
   <section class="invite"><h2>Made one you love?</h2><p>In the <a href="/workshop/">Workshop</a>, choose Transfer, then Submit for review. <a href="/support/#review">How it works</a></p></section>${scripts}`);
 page('/shared/','Community camera · HandMeDown Workshop','Try a community camera or take a copy with you.',
   `<a class="back" href="/community/">← Camera gallery</a>${status}<div class="showcase" id="communityCamera"></div>${scripts}`);
@@ -126,7 +130,7 @@ page('/admin/','Review desk · HandMeDown','Private Workshop review desk.',
   <input id="secret" type="password" autocomplete="current-password" required><button>Sign in</button></form>
   ${status}<section id="desk" hidden><button id="refresh">Refresh</button><button id="logout">Sign out</button>
   <div id="filters"></div><div id="queue"></div></section>${scripts}`);
-let editor=read('index.html',web).replace('<script src="bag.js">','<script src="gallery.js"></script><script src="bag.js">').replace("connect-src 'none'","connect-src 'self'").replace('HandMeDown by Mike Cerisano. ','');
+let editor=read('index.html',web).replace('<script src="editor.js">','<script src="adjustments.js"></script><script src="editor.js">').replace('<script src="bag.js">','<script src="gallery.js"></script><script src="bag.js">').replace("connect-src 'none'","connect-src 'self'").replace('HandMeDown by Mike Cerisano. ','');
 editor=replaceOnce(editor,'<button id="catalog">Workshop</button>','<button id="catalog">Gallery</button><button id="reviews">Reviews</button>');
 editor=replaceOnce(editor,'<title>Camera Workshop · HandMeDown</title>',metadata('/workshop/','Camera Workshop · HandMeDown','Design a camera body, tune its film and send the recipe to your phone.'));
 editor=replaceOnce(editor,'<img src="assets/handmedown.png" alt="">','<a href="/" aria-label="HandMeDown home"><img src="assets/handmedown.png" alt=""></a>');
@@ -139,7 +143,7 @@ write('workshop/style.css',css+'\n'+read('editor.css'));
 let assets=editor+css;
 for(const {1:file} of editor.matchAll(/<script src="(\w+\.js)">/g)) {
   // Use the app's current geometry rules so the web builder also allows only one flash.
-  let js=read(file,['layout.js','recipe.js','gallery.js','bag.js'].includes(file) ? bridge : web);
+  let js=read(file,['adjustments.js','layout.js','recipe.js','gallery.js','bag.js'].includes(file) ? bridge : web);
   if(file==='parts.js') js=replaceOnce(js,'!Layout.repeated(kind)&&list.some(p=>p.kind===kind)','!Layout.available(list,kind)');
   if(file==='catalog.js') js='const approvedSamples='+JSON.stringify(samples).replaceAll('<','\\u003c')+';\n';
   if(file==='editor.js') {

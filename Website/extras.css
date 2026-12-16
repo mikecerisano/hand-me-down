@@ -98,5 +98,31 @@ nav a[aria-current="page"] { text-decoration: underline; }
 .galleryOrder select { font:inherit; min-height:44px; border-radius:10px; padding:8px; background:var(--paper); color:var(--ink); border:1px solid var(--muted) }
 .counts { display:block; margin-top:.45em; font-weight:650; font-variant-numeric:tabular-nums }
 .collection span.counts { color:var(--mat); font-size:.94rem }
-.inner .lead + #galleryStatus + section[hidden] + h2 { margin-top:1.35em }
 .pair canvas:first-child { transform:rotate(-5deg) }
+
+/* Keep the two proofs in the same space, even for square and scope frames. */
+.galleryShot { display:grid; place-items:center; aspect-ratio:960/632 }
+.galleryShot > * { grid-area:1/1; width:100%; height:100%; object-fit:contain; min-height:0 }
+.galleryShot > :nth-child(2) { background:white; padding:5%; object-fit:contain; transform:rotate(-2deg); box-shadow:0 3px 7px #102f2426 }
+.collection li:nth-child(even) .galleryShot > :nth-child(2) { transform:rotate(2deg) }
+.galleryShot > [hidden], .galleryOrder .matchCount:empty { display:none }
+.collection .galleryShot canvas { height:100% }
+#sortTools .galleryOrder { display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:10px; padding-block:18px; margin-bottom:1.5rem; border-block:1px solid #123a3030 }
+.galleryOrder input { font:400 1rem "Bricolage Grotesque",sans-serif; color:var(--ink); min-height:44px; width:100%; min-width:0; border:1px solid var(--muted); border-radius:10px; padding-inline:12px; background:#fffefa }
+.galleryOrder .matchCount { grid-column:1/-1; color:var(--muted); font-size:1rem }
+.galleryOrder [role=group] { display:flex; background:#e1eae3; border-radius:10px }
+.galleryOrder [role=group] button { flex:1; background:none; color:var(--mat); margin:0; min-height:44px }
+.galleryOrder [role=group] button[aria-pressed=true] { color:white; background:var(--mat) }
+#starterShelf .collection,#fromMakers .collection { margin-top:1.7em }
+#fromMakers { padding-top:0 }
+@media (max-width:720px) {
+  #sortTools .galleryOrder { grid-template-columns:minmax(0,1fr) auto; gap:8px }
+  .galleryOrder input { grid-column:1/-1 }
+  .galleryOrder select { min-width:0; width:100%; padding:5px }
+  .galleryOrder [role=group] button { padding:8px; font-size:1rem }
+}
+@media (max-width:370px) {
+  #sortTools .galleryOrder { grid-template-columns:1fr }
+}
+.makerPages { display:flex; justify-content:center; align-items:center; gap:12px; margin-top:1.5em }
+.makerPages span { font-variant-numeric:tabular-nums }

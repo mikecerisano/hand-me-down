@@ -2,7 +2,7 @@
   const native=window.webkit?.messageHandlers?.workshop;
   const dialog=$("bag"), shelf=$("shelf"), notice=$("bagStatus");
   let saved=[], community=[], browsing=false, busy=false, skipped=0,page=0;
-  let order="new", picker;
+  let picker, checking=false, offline=false;
   const canonical=p=>JSON.stringify(Recipe.check(p));
   const contains=p=>saved.some(row=>canonical(row.recipe)===canonical(p));
   const message=s=>{if(dialog.open)notice.textContent=s;else say(s)};
@@ -142,7 +142,7 @@
   async function reviews(){
     const current=++tab;
     browsing=false;notice.textContent="";
-    if(picker)picker.hidden=true;
+    if(picker)picker.bar.hidden=true;
     pressed($("reviews"),true);pressed($("mine"),false);pressed($("catalog"),false);
     releaseCanvases(shelf);shelf.replaceChildren();
     $("bagHelp").textContent="Private on this device. Edit a copy to make changes and submit it again.";
@@ -196,14 +196,31 @@
   let loading;
   async function browse(){
     const current=++tab;
-    page=0;browsing=true;draw();message("Checking for community cameras…");
+    page=0;browsing=true;checking=true;offline=false;draw();
     try{
       loading??=service("community").finally(()=>{loading=null});
       const {items}=await loading;
       if(tab!==current||!dialog.open)return;
-      community=items.map(CameraGallery.row);
-      draw();
-    }catch{if(tab===current)message("Community unavailable. Starter cameras still work.")}
+      community=items.map(CameraGallery.row)
+    }catch{
+      if(tab!==current||!dialog.open)return;
+      community=[];offline=true
+    }
+    checking=false;draw()
+  }
+  function applyLook(p){
+    if(blocked())return;
+    try{
+      // Borrow only the treatment. Never replace the creator, hardware or crop.
+      const next={...Recipe.withLayout(model),palette:p.palette};
+      for(const key of Object.keys(Recipe.knobs))next[key]=p[key];
+      if(next.flare||p.flare)Object.assign(next,{
+        format:"handmedown-workshop-5",flare:p.flare??"Blue",streak:p.streak??0,span:p.span??55
+      });
+      const recipe=Recipe.check(next);
+      dialog.close();panel="Film";proof=true;set(recipe);
+      say("Applied the look from "+p.name+".")
+    }catch(e){message(e.message)}
   }
   async function use(p,preview=true){
     if(blocked())return false;
@@ -216,17 +233,33 @@
   function draw(){
     notice.textContent="";
     pressed($("reviews"),false);pressed($("mine"),!browsing);pressed($("catalog"),browsing);
-    $("bagHelp").textContent=(browsing?"Community cameras first, then starters. Popularity combines app bag adds and download requests.":native?
+    $("bagHelp").textContent=(browsing?"Choose “Use look” to keep your body and framing.":native?
       "Private on this device. Changes create a new copy when you add them to your bag.":
       "This bag lasts until you reload the page. Save a recipe file to keep it.")+
       (skipped?" "+skipped+" unreadable file(s) left untouched.":"");
     releaseCanvases(shelf);shelf.replaceChildren();
-    if(!picker&&browsing&&community.length>1){
-      picker=CameraGallery.picker($("bagHelp").parentNode,key=>{order=key;page=0;draw()});
-      $("bagHelp").after(picker)
+    if(!picker&&browsing){
+      picker=CameraGallery.picker($("bagHelp").parentNode,reason=>{
+        if(reason!=="preview")page=0;
+        draw()
+      });
+      $("bagHelp").after(picker.bar)
     }
-    if(picker)picker.hidden=!browsing||community.length<2;
-    const entries=browsing?[...CameraGallery.sorted(community,order),...approvedSamples]:saved;
+    if(picker)picker.bar.hidden=!browsing;
+    let entries=saved;
+    if(browsing){
+      picker.options(community.length?"community":"starters");
+      entries=picker.filter([...CameraGallery.sorted(community,picker.order),
+        ...CameraGallery.sorted(approvedSamples,picker.order==="name"?"name":"new")]);
+      if(checking)notice.textContent="Checking for community cameras…";
+      if(offline)message("Gallery offline. Tap Gallery to retry or try a starter.");
+      if(!entries.length){
+        const empty=item("div",shelf,undefined,"empty");
+        item("h3",empty,"No matching cameras");
+        button(empty,"Clear search",picker.clear);
+        return
+      }
+    }
     if(!entries.length){
       const empty=item("div",shelf,undefined,"empty");
       item("h3",empty,"Your first camera starts here.");
@@ -249,14 +282,18 @@
       const card=item("article",shelf);
       const cover=button(card,"",()=>use(p));cover.className="cover";cover.setAttribute("aria-label","Use "+p.name);
       const c=item("canvas",cover);c.width=480;c.height=316;
+      if(browsing&&picker.prints){
+        c.dataset.print="yes";cover.classList.add("printCover")
+      }
       item("h3",card,p.name);if(p.by)item("p",card,"By "+p.by);
       item("p",card,[p.body,p.frame,p.palette,...(id&&!browsing&&entries.some(e=>e.recipe!==p&&e.recipe.name===p.name)?[id.slice(0,6)]:[])].join(" · "));
       if(browsing&&id.startsWith("c-"))item("p",card,CameraGallery.caption(row));
       const actions=item("div",card);
-      button(actions,native?"Try":"Use",async()=>{if(await use(p)&&native)shootCamera()});
+      button(actions,native?"Try":"Use camera",async()=>{if(await use(p)&&native)shootCamera()});
       if(browsing){
         const b=button(actions,contains(p)?"In your bag":"Add to bag",()=>change("add",p));
         b.disabled=contains(p);
+        if(!model.format.endsWith("-2"))button(actions,"Use look",()=>applyLook(p));
         if(id.startsWith("c-"))button(actions,"Report",()=>decide("Report this camera?","Flag it for another review.","Report",async()=>{
           try{await service("report",{id});message("Flagged for review.")}
           catch{message("Couldn’t send the report. Please retry.")}
@@ -266,14 +303,18 @@
         else button(actions,"Submit for review",()=>requestReview(p));
         button(actions,"Remove",()=>decide("Remove "+p.name+"?","This removes only this copy from your bag. Saved recipes and prints stay on disk.","Remove",()=>change("remove",p)))
       }
-      thumbnails.add(c,p,240)
+      thumbnails.add(c,p,c.dataset.print?440:240)
     }
   }
   $("bagOpen").onclick=()=>{
     if(blocked()||!image)return;
     tab++;page=0;browsing=false;draw();dialog.showModal()
   };
-  dialog.onclose=()=>{tab++;if(!dialog.open){releaseCanvases(shelf);shelf.replaceChildren()}};
+  window.openGallery=()=>{
+    if($("bagOpen").disabled||blocked()||!image)return;
+    browse();dialog.showModal();dialog.scrollTop=0
+  };
+  dialog.onclose=()=>{if(!dialog.open){tab++;releaseCanvases(shelf);shelf.replaceChildren()}};
   $("bagDone").onclick=()=>dialog.close();
   $("reviews").onclick=reviews;
   $("mine").onclick=()=>{tab++;page=0;browsing=false;draw()};

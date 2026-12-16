@@ -43,7 +43,12 @@
     camera.width=large?960:480; camera.height=large?632:316;
     camera.setAttribute('aria-label',p.name+' camera');
     const print=document.createElement('canvas');
-    if(large){print.className='proof';parent.append(print)}
+    if(large) print.className='proof';
+    else {
+      print.hidden=true;
+      print.setAttribute('aria-label',p.name+' sample print');
+    }
+    parent.append(print);
     if(!ready){
       image.src='/workshop/assets/pier.png';
       ready=Promise.all([image.decode(),document.fonts.ready]);
@@ -53,11 +58,15 @@
       observer.disconnect();
       ready.then(()=>{
         if(!parent.isConnected)return;
-        develop(print,developSource(image,p.frame,large?720:280),p,false);
+        develop(print,developSource(image,p.frame,large?720:420),p,false);
         Surface(camera,p,print);
-      }).catch(()=>{camera.hidden=print.hidden=true;});
+      }).catch(()=>{parent.replaceChildren(document.createTextNode('Preview unavailable'))});
     });
-    observer.observe(camera);
+    observer.observe(parent);
+    return ()=>{
+      observer.disconnect();
+      camera.width=print.width=1;
+    };
   }
   function editor(p) {
     const encoded=btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(p))));
@@ -96,31 +105,80 @@
     status('');
   }
   async function gallery() {
-    const {items}=await api();
-    const approved=items.map(CameraGallery.row);
     if($('communityCamera')){
+      const {items}=await api();
+      const approved=items.map(CameraGallery.row);
       const id=location.pathname.split('/')[2];
       const row=approved.find(r=>r.id===id);
       if(row) detail(row);
       else status('This camera is unavailable. It may have been removed.');
       return;
     }
-    status('');
-    if(!approved.length)return;
-    $('fromMakers').hidden=false;
-    const cards=new Map();
-    for(const row of approved){
+    const starters=Array.from(document.querySelectorAll('.starters li'),card=>({
+      card,recipe:JSON.parse(card.dataset.camera)
+    }));
+    const makers=[],visible=new Map(),size=16;
+    const tools=CameraGallery.picker($('sortTools'),draw);
+    $('noMatches').querySelector('button').onclick=tools.clear;
+    const pager=add($('fromMakers'),'div','','makerPages');
+    let page=0;
+    function turn(delta){
+      page+=delta;draw();
+      $('makers').querySelector('a').focus();
+    }
+    const back=action(pager,'Previous',()=>turn(-1));
+    const position=add(pager,'span');
+    const next=action(pager,'Next',()=>turn(1));
+    function cardFor(row){
       const {id,recipe:p}=row;
-      const card=link(add($('makers'),'li'),'','/cameras/'+id+'/');
-      preview(card,p);
+      const li=document.createElement('li');
+      const card=link(li,'','/cameras/'+id+'/');
+      const dispose=preview(add(card,'div','','galleryShot'),p);
       add(card,'strong',p.name);
       add(card,'span',caption(p));
       add(card,'span',CameraGallery.caption(row),'counts');
-      cards.set(id,card.parentNode);
+      return {card:li,dispose};
     }
-    if(approved.length>1)CameraGallery.picker($('sortTools'),order=>{
-      for(const row of CameraGallery.sorted(approved,order))$('makers').append(cards.get(row.id));
-    });
+    function display(list,card){
+      const images=card.querySelectorAll('.galleryShot > *');
+      if(images.length===2){
+        images[0].hidden=tools.prints;
+        images[1].hidden=!tools.prints;
+      }
+      list.append(card);
+    }
+    function draw(reason){
+      if(reason==='sort'||reason==='search')page=0;
+      tools.options(makers.length?'community':'starters');
+      const found=new Set(tools.filter([...makers,...starters]));
+      $('noMatches').hidden=found.size!==0;
+      const ordered=CameraGallery.sorted(makers.filter(row=>found.has(row)),tools.order);
+      $('fromMakers').hidden=!ordered.length;
+      pager.hidden=ordered.length<=size;
+      back.disabled=page===0;
+      next.disabled=(page+1)*size>=ordered.length;
+      position.textContent=(page+1)+' / '+Math.ceil(ordered.length/size);
+      // Bound the number of live canvas pairs even with a full catalogue.
+      const batch=ordered.slice(page*size,(page+1)*size);
+      for(const [row,entry] of visible){
+        if(batch.includes(row))continue;
+        entry.card.remove();entry.dispose();visible.delete(row);
+      }
+      for(const row of batch){
+        if(!visible.has(row))visible.set(row,cardFor(row));
+        display($('makers'),visible.get(row).card);
+      }
+      $('starterShelf').hidden=!starters.some(row=>found.has(row));
+      const list=document.querySelector('.starters');
+      for(const row of CameraGallery.sorted(starters,tools.order==='name'?'name':'new')){
+        row.card.hidden=!found.has(row);
+        display(list,row.card);
+      }
+    }
+    draw();
+    const {items}=await api();
+    makers.push(...items.map(CameraGallery.row));
+    draw();
   }
   const filters=['pending','flagged','approved','returned','removed'];
   let filter='pending',rows=[],generation=0,session=0;

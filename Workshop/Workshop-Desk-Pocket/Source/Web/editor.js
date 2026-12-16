@@ -136,7 +136,11 @@ function chooseImage(url){
 }
 const desk=$("panel");
 function choices(key,title,preview=false){
-  item("h2",desk,title);
+  if((key==="body"||key==="palette")&&$("reviews")){
+    const heading=item("div",desk,undefined,"galleryShortcut");
+    item("h2",heading,title);
+    button(heading,"Browse gallery",()=>window.openGallery())
+  }else item("h2",desk,title);
   const row=item("div",desk,undefined,"grid");
   row.setAttribute("role","group");row.setAttribute("aria-label",title);
   const options=key==="body"&&!model.format.endsWith("-2")?Layout.bodies:key==="flare"?Recipe.flares:Recipe.fields[key].enum;
@@ -209,9 +213,11 @@ function knob(key,title){
   [slider.min,slider.max]=Recipe.knobs[key]||(key==="streak"?[0,100]:[10,100]);if(key==="halation"&&!model.format.endsWith("-2"))slider.max=200;
   slider.value=model[key]??(key==="span"?55:0);
   const display=item("output",label);
+  const syncSteps=typeof fineControl==="function"&&fineControl(label,slider,display,label.firstChild.textContent);
   function update(){
     const v=Number(slider.value);display.textContent=(v>0?"+":"")+(key==="exposure"?(v/10).toFixed(1):v);
-    slider.setAttribute("aria-valuetext",display.textContent+(key==="exposure"?" stops":""))
+    slider.setAttribute("aria-valuetext",display.textContent+(key==="exposure"?" stops":""));
+    if(syncSteps)syncSteps()
   }
   slider.sync=update;update();
   let moving=false;
@@ -252,7 +258,10 @@ const thumbnails=(()=>{
      const {recipe:p,limit}=job,print=document.createElement("canvas");
      try{
        develop(print,developSource(image,p.frame,limit),p,false);
-       Surface(c,p,print);
+       if(c.dataset.print){
+         c.width=print.width;c.height=print.height;
+         c.getContext("2d").drawImage(print,0,0)
+       }else Surface(c,p,print);
        c.dataset.ready="true"
      }finally{print.width=print.height=1;schedule()}
    }else schedule()
