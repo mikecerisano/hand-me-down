@@ -151,7 +151,7 @@ const Parts=(()=>{
   function show(spares){
     pressed(add,spares);pressed(templates,!spares);
     presets.hidden=explain.hidden=spares;drawer.hidden=filters.hidden=!spares;
-    if(!spares&&image)for(const {canvas,v} of swatchCanvas)Surface(canvas,{...model,parts:v},$("photo"))
+    if(image)paintSwatches()
   }
   show(true);
   item("p",desk,"","note").id="room";

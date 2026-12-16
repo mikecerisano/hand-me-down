@@ -11,7 +11,7 @@ function editor(){
     return widgets.get(id)
   }
   const env=vm.createContext({
-    $,Recipe,calls,model:null,recipeTicket:0,blocked:()=>false,
+    $,Recipe,calls,clearTimeout,model:null,recipeTicket:0,blocked:()=>false,
     document:{addEventListener(){},querySelector:$,fonts:{ready:Promise.resolve()}},
     window:{addEventListener(){},webkit:{messageHandlers:{workshop:{
       async postMessage(data){

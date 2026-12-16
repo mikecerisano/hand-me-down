@@ -43,11 +43,18 @@ function armDesign(){
  try{lastDesign=json()}catch{}
  watchDesign=true
 }
-function changedDesign(){
+let designTimer;
+function changedDesign(event){
  // Capture listeners run before the editor's own mutations. Read after this event.
- if(watchDesign)setTimeout(()=>{if(watchDesign)keepDesign(true)},0)
+ if(!watchDesign)return;
+ // Range/colour events often outpace WebKit's bridge and atomic disk writes.
+ // Release, cancellation, backgrounding and explicit exits flush the last edit.
+ const sliding=event?.type==="input"&&["range","color"].includes(event.target?.type);
+ clearTimeout(designTimer);
+ designTimer=setTimeout(()=>keepDesign(true),sliding?150:0)
 }
 function keepDesign(quiet=false){
+ clearTimeout(designTimer);
  if(!watchDesign)return pendingDesign||Promise.resolve(true);
  let recipe;
  try{recipe=json()}catch{
@@ -97,6 +104,6 @@ window.addEventListener("pagehide",()=>keepDesign(true));
 document.addEventListener("visibilitychange",()=>{if(document.hidden)keepDesign()});
 document.addEventListener("input",changedDesign,true);
 document.addEventListener("click",changedDesign,true);
-for(const event of ["pointerup","pointercancel","lostpointercapture","gestureend"])
+for(const event of ["change","pointerup","pointercancel","lostpointercapture","gestureend"])
  document.addEventListener(event,changedDesign,true);
 document.addEventListener("keydown",changedDesign,true);

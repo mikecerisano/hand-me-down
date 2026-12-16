@@ -1,7 +1,7 @@
 const $=id=>document.getElementById(id);
 const sample="assets/pier.png";
 const starter=()=>Recipe.withLayout(Recipe.examples[0]);
-let model=starter(),panel="Body",undo=[],image,source,smaller,ticket=0,proof=false,original=false,queued=false,swatchCanvas=[];
+let model=starter(),panel="Body",undo=[],image,source,smaller,ticket=0,proof=false,original=false,queued=0,swatchCanvas=[];
 let draft="",dirty=false;
 let clearNotice;
 function say(s){
@@ -41,9 +41,10 @@ function requestRender(draft=false){
     settleTimer=setTimeout(finishDrag,160)
   }
   original=false;
-  if(!queued){queued=true;requestAnimationFrame(()=>{queued=false;refresh(pendingDraft)})}
+  if(!queued)queued=requestAnimationFrame(()=>{queued=0;refresh(pendingDraft)})
 }
 function refresh(drag=false){
+  if(queued){cancelAnimationFrame(queued);queued=0}
   if(!drag){pendingDraft=false;clearTimeout(settleTimer)}
   $("undo").disabled=!undo.length;
   $("proofs").textContent=model.format.endsWith("-2")?"Versions · v2":"Versions";
@@ -88,22 +89,29 @@ function refresh(drag=false){
     Object.assign($("trigger").style,{left:x/12+"%",top:y/7.9+"%",width:w/6+"%",height:2*h/7.9+"%"})
   }
   if(panel==="Lens")Parts.loupe();
-  for(const {canvas,key,v,ex} of swatchCanvas){
+  paintSwatches()
+}
+// Share the visible-card queue with the example cameras. Replacing a job
+// for the same canvas always paints the latest values once input settles.
+function paintSwatches(){
+  for(const swatch of swatchCanvas){
+    const {canvas,key,ex}=swatch;
     if(ex){
       if(canvas.source!==image){
         thumbnails.add(canvas,ex,320);canvas.source=image
       }
-      continue
-    }
-    const variant={...model,[key]:v};
-    if(key==="parts"&&canvas.parentElement.parentElement.hidden)continue;
-    if(key==="body"&&!model.parts&&model.format.endsWith("-2")){Surface(canvas,variant,$("photo"));continue}
-    if(key==="body"||key==="parts"){
-      if(key==="body"&&(!model.parts||JSON.stringify(model.parts)===JSON.stringify(Layout.standard(model.body))))variant.parts=Layout.standard(v);
-      Surface(canvas,variant,$("photo"));
-    }
-    else develop(canvas,smaller??=developSource(image,model.frame,180),variant,false)
+    }else if(key==="parts"&&canvas.parentElement.parentElement.hidden){
+      thumbnails.cancel(canvas)
+    }else thumbnails.swatch(swatch)
   }
+}
+function drawSwatch({canvas,key,v}){
+  const variant={...model,[key]:v};
+  if(key==="body"||key==="parts"){
+    if(key==="body"&&!model.format.endsWith("-2")&&
+      (!model.parts||JSON.stringify(model.parts)===JSON.stringify(Layout.standard(model.body))))variant.parts=Layout.standard(v);
+    Surface(canvas,variant,$("photo"))
+  }else develop(canvas,smaller??=developSource(image,model.frame,180),variant,false)
 }
 async function bundledImage(url){
   return await window.webkit.messageHandlers.workshop.postMessage({action:"sample",name:url})
@@ -250,10 +258,14 @@ const thumbnails=(()=>{
  function paint(){
    frame=0;
    if(!visible.size)return;
-   if(pendingDraft){schedule();return}
+   if(pendingDraft||queued){schedule();return}
    const c=visible.values().next().value,job=waiting.get(c);
    cancel(c);
    if(job&&c.isConnected&&image){
+     if(job.swatch){
+       try{if(source)drawSwatch(job.swatch)}finally{schedule()}
+       return
+     }
      const {recipe:p,limit}=job,print=document.createElement("canvas");
      try{
        develop(print,developSource(image,p.frame,limit),p,false);
@@ -262,12 +274,12 @@ const thumbnails=(()=>{
      }finally{print.width=print.height=1;schedule()}
    }else schedule()
  }
- function add(c,recipe,limit){
-   waiting.set(c,{recipe,limit});
+ function enqueue(c,job){
+   waiting.set(c,job);
    if(observer)observer.observe(c);
    else{visible.add(c);schedule()}
  }
- return {add,cancel}
+ return {add:(c,recipe,limit)=>enqueue(c,{recipe,limit}),swatch:s=>enqueue(s.canvas,{swatch:s}),cancel}
 })();
 function releaseCanvases(root){
   for(const c of root.querySelectorAll("canvas")){thumbnails.cancel(c);c.width=c.height=1}
