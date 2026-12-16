@@ -50,7 +50,7 @@ actor PhotoStripPrinter {
         for (record, url) in zip(selection.prints, sources) {
             try Task.checkCancellation()
             let frame: CGImage = try autoreleasepool {
-                let full = try LookRenderer().finished(originalAt: url, look: LookRegistry.look(id: record.lookID),
+                let full = try LookRenderer().finished(originalAt: url, look: record.printLook,
                                                         request: record.renderRequest, edits: record.edits)
                 let small = LookRenderer.resize(CIImage(cgImage: full), longEdge: 1400)
                 guard let frame = LookRenderer.context.createCGImage(small, from: small.extent.integral) else {

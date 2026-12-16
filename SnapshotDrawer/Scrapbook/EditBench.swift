@@ -140,7 +140,7 @@ struct EditBench: View {
                     await model.loadLookPreviews(for: record, choices: choices)
                 }
                 // What the chosen camera does to a picture, in a line, since ten small pictures cannot all say it.
-                if let camera = CameraCatalog.all.first(where: { $0.id == record.lookID }) {
+                if let camera = available.first(where: { $0.id == record.lookID }) {
                     Text("\(camera.name), \(camera.era): \(camera.trait)")
                         .font(.custom("AvenirNext-Medium", size: 12)).foregroundStyle(.white.opacity(0.8))
                         .fixedSize(horizontal: false, vertical: true)
@@ -194,7 +194,7 @@ struct EditBench: View {
                 HStack(alignment: .firstTextBaseline) {
                     heading("Shape")
                     Spacer()
-                    if let size = model.pictureSizes[record.id], CameraCatalog.camera(id: record.lookID).fixedAspect != nil {
+                    if let size = model.pictureSizes[record.id], record.appliedSpec.fixedAspect != nil {
                         let full = fullFrame(for: size)
                         let selected = draft == full
                         Button {
@@ -225,7 +225,7 @@ struct EditBench: View {
                     .buttonStyle(.plain).accessibilityLabel("Turn")
                     ForEach(Self.shapes, id: \.0) { name, shape in
                         let chosen = draft.aspect == shape
-                        let gate = CameraCatalog.camera(id: record.lookID).fixedAspect
+                        let gate = record.appliedSpec.fixedAspect
                         let title = shape == nil && gate != nil ? "Camera" : name
                         Button { draft.aspect = shape; commit() } label: {
                             VStack(spacing: 3) {

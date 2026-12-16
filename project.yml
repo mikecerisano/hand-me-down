@@ -2,6 +2,7 @@ name: SnapshotDrawer
 options:
   bundleIdPrefix: app
   defaultConfig: Debug
+  preGenCommand: python3 Workshop/Workshop-Simulator/Bridge/assemble.py --app
   deploymentTarget:
     iOS: "27.0"
 configs:
@@ -64,6 +65,11 @@ targets:
       - SnapshotDrawer/Camera3D
       - SnapshotDrawer/Capture
       - SnapshotDrawer/Looks
+      - SnapshotDrawer/Workshop/WorkshopRecipe.swift
+      - SnapshotDrawer/Workshop/WorkshopPrint.swift
+      - SnapshotDrawer/Workshop/RecipeRevision.swift
+      - SnapshotDrawer/Workshop/Flare.swift
+      - SnapshotDrawer/Workshop/WorkshopLook.swift
       - SnapshotDrawer/Sounds
       - SnapshotDrawer/Library/PhotoLibrary.swift
       - SnapshotDrawer/Library/PhotoRecord.swift

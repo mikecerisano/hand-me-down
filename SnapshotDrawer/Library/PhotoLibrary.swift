@@ -68,7 +68,7 @@ actor PhotoLibrary {
 
     func add(original: Data, fileExtension: String, capturedAt: Date,
              cameraID: String, flashFired: Bool, dateStampOn: Bool, edits: Edits? = nil,
-             coordinate: (Double, Double)? = nil, finderLight: FinderLight? = nil) throws -> PhotoRecord {
+             coordinate: (Double, Double)? = nil, finderLight: FinderLight? = nil, workshopData: Data? = nil) throws -> PhotoRecord {
         try ensureIndexAvailable()
         guard !original.isEmpty, !fileExtension.isEmpty,
               fileExtension.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }) else {
@@ -79,7 +79,12 @@ actor PhotoLibrary {
                                  flashFired: flashFired, dateStampOn: dateStampOn,
                                  originalFilename: "\(id.uuidString).\(fileExtension)")
         record.edits = edits
-        record.balanceBacklight = !flashFired
+        if let workshopData {
+            let revision = try RecipeRevision(workshopData)
+            guard cameraID == "workshop." + revision.id else { throw LibraryError.writeFailed }
+            record.workshopData = revision.data
+        }
+        record.balanceBacklight = workshopData == nil && !flashFired
         record.finderLight = finderLight
         record.latitude = coordinate?.0
         record.longitude = coordinate?.1
@@ -378,7 +383,7 @@ actor PhotoLibrary {
         let indexed = Set(records.map(\.id))
         let extra = try Self.recoverOriginals(in: directory).filter { !indexed.contains($0.id) }
         let captures = (records + extra).filter {
-            ["heic", "dng", "mov"].contains(($0.originalFilename as NSString).pathExtension.lowercased())
+            ["heic", "dng", "mov", "png"].contains(($0.originalFilename as NSString).pathExtension.lowercased())
         }.sorted { $0.capturedAt < $1.capturedAt }
         return (captures, pending)
     }

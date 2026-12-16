@@ -725,7 +725,7 @@ private actor LiveRenderer {
         let renderer = renderer, size = lcdSize
         let shown = await Task.detached(priority: .userInitiated) { () -> Developed? in
             let request = record.renderRequest
-            let look = LookRegistry.look(id: record.lookID)
+            let look = record.printLook
             guard let original = try? renderer.develop(originalAt: url, longEdge: max(size.width, size.height),
                                                         development: request.development(for: look)) else { return nil }
             let prepared = LookRenderer.apply(record.edits, to: original, balanceBacklight: request.balanceBacklight)

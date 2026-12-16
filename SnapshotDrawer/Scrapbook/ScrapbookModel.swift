@@ -251,7 +251,7 @@ import SwiftUI
     }
 
     let sharePrinter: PhotoStripPrinter
-    private let library: PhotoLibrary
+    let library: PhotoLibrary
     private let defaults: UserDefaults
     private let renderer = LookRenderer()
     private let thumbnailer = Thumbnailer()
@@ -602,7 +602,9 @@ import SwiftUI
     static func looks(for record: PhotoRecord, choices: LookChoices = LookChoices()) -> [CameraSpec] {
         var found = Set(Finds.shared.cameras.map(\.id)).union([record.cameraID, record.lookID])
         if let starting = choices.startingLook(on: record) { found.insert(starting) }
-        return CameraCatalog.all.filter { found.contains($0.id) }
+        let standard = CameraCatalog.all.filter { found.contains($0.id) }
+        if let custom = record.handmadeSpec {return [custom] + standard}
+        return standard
     }
 
     /// Changes the star without changing the original or any edits made in the meantime.

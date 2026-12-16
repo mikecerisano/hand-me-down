@@ -1,0 +1,85 @@
+{
+  "format": "handmedown-workshop-5",
+  "name": "Gumdrop",
+  "body": "Toy",
+  "finish": "Enamel",
+  "shell": "#f992bb",
+  "accent": "#6b46be",
+  "shutter": "Pill",
+  "detail": "Stripes",
+  "frame": "1:1",
+  "palette": "Colour",
+  "exposure": 0,
+  "contrast": 14,
+  "shadows": 8,
+  "highlights": -14,
+  "warmth": 15,
+  "tint": -8,
+  "saturation": 8,
+  "fade": 23,
+  "grain": 24,
+  "bloom": 47,
+  "halation": 61,
+  "vignette": 23,
+  "by": "",
+  "parts": [
+    {
+      "kind": "Finder",
+      "x": 757,
+      "y": 387,
+      "size": 91,
+      "shape": "Square"
+    },
+    {
+      "kind": "Shutter",
+      "x": 225,
+      "y": 286,
+      "size": 145
+    },
+    {
+      "kind": "Badge",
+      "x": 757,
+      "y": 700,
+      "size": 100
+    },
+    {
+      "kind": "Speaker",
+      "x": 1104,
+      "y": 364,
+      "size": 100
+    },
+    {
+      "kind": "Flashbulb",
+      "x": 225,
+      "y": 79,
+      "size": 100
+    },
+    {
+      "kind": "Play",
+      "x": 135,
+      "y": 555,
+      "size": 100
+    },
+    {
+      "kind": "Flip",
+      "x": 302,
+      "y": 555,
+      "size": 100
+    },
+    {
+      "kind": "Lamp",
+      "x": 230,
+      "y": 689,
+      "size": 100
+    },
+    {
+      "kind": "Slot",
+      "x": 753,
+      "y": 68,
+      "size": 100
+    }
+  ],
+  "flare": "Blue",
+  "streak": 0,
+  "span": 55
+}

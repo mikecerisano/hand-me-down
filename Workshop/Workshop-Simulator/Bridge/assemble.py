@@ -1,10 +1,12 @@
 """Assemble the local editor shell. Proof images remain separate app resources."""
 from pathlib import Path
 from html import escape
-import base64,re,shutil
+import base64,re,shutil,sys
 root=Path(__file__).resolve().parent
 web=root/'Web'
 dest=root.parent/'App'/'SnapshotDrawer'/'Workshop'
+if '--app' in sys.argv:
+    dest=root.parents[2]/'SnapshotDrawer'/'Workshop'
 s=(web/'index.html').read_text()
 css='\n'.join((web/(n+'.css')).read_text() for n in ['style','roll','bag','parts','field','pocket'])
 s=s.replace('<link rel="stylesheet" href="style.css">','<style>'+css+'\n'+(root/'Mobile.css').read_text()+'</style>')

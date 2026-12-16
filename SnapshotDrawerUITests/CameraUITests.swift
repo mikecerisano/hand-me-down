@@ -6,7 +6,8 @@ import XCTest
 
     private func launch(hinge: String, library: String, camera: String = "pink-compact") -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-hinge", hinge, "-library", library, "-camera", camera]
+        // A failed drag in a previous test must not silently substitute a different camera.
+        app.launchArguments = ["-hinge", hinge, "-library", library, "-camera", camera, "-camerasShelved", "()"]
         app.launch()
         return app
     }
@@ -616,23 +617,32 @@ import XCTest
     /// A camera held and dragged below the shelf's label is left at home; dragged back above it, it is carried again.
     func testACameraIsDraggedToTheShelfAndBackToTheBag() {
         let app = XCUIApplication()
-        app.launchArguments = ["-hinge", "open", "-library", UUID().uuidString, "-bagFirst", "YES"]
+        app.launchArguments = ["-hinge", "open", "-library", UUID().uuidString, "-bagFirst", "YES",
+                               "-camerasFound", "()", "-camerasShelved", "()"]
         app.launch()
         let camera = app.descendants(matching: .any)["bag-disposable"]
         XCTAssertTrue(camera.waitForExistence(timeout: 15), "the cameras lie in the bag")
-        // Left in the bag whatever an earlier run did.
-        if camera.value as? String == "On the shelf" {
-            camera.press(forDuration: 0.7, thenDragTo: app.staticTexts["CAMERA BAG"])
-        }
         XCTAssertEqual(camera.value as? String, "In the bag")
         saveScreenshot(named: "bag")
 
-        camera.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).press(forDuration: 0.7, thenDragTo: app.staticTexts["ON THE SHELF"].coordinate(withNormalizedOffset: CGVector(dx: 3, dy: 4)))
+        let shelf = app.staticTexts["ON THE SHELF"]
+        let bottom = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95))
+        let down = shelf.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1.3))
+        camera.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+            .press(forDuration: 0.7, thenDragTo: down.screenPoint.y < bottom.screenPoint.y ? down : bottom)
         XCTAssertEqual(camera.value as? String, "On the shelf", "held and dragged below the shelf's label, it is left at home")
         XCTAssertTrue(camera.label.contains("Default"))
+        // The camera can be partially visible on a shallow screen. Reveal it
+        // before starting the return drag, then aim at the bag or its top strip.
+        print("Shelved camera \(camera.frame), visible screen \(app.frame)")
+        if !app.frame.contains(camera.frame) { app.swipeUp() }
+        XCTAssertTrue(camera.isHittable)
         saveScreenshot(named: "bag-one-shelved")
-
-        camera.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).press(forDuration: 0.7, thenDragTo: app.staticTexts["IN THE BAG"].coordinate(withNormalizedOffset: CGVector(dx: 3, dy: 2)))
+        let bag = app.staticTexts["IN THE BAG"]
+        let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05))
+        let up = bag.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        camera.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+            .press(forDuration: 0.7, thenDragTo: up.screenPoint.y > top.screenPoint.y ? up : top)
         XCTAssertEqual(camera.value as? String, "In the bag", "dragged back above the shelf's label, it is carried again")
 
         // A tap, not a hold, opens the camera to be set up, with the sample picture. (A moment after

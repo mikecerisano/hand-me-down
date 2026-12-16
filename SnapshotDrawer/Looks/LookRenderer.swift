@@ -81,7 +81,7 @@ struct LookRenderer: Sendable {
     }
 
     func jpeg(of record: PhotoRecord, originalAt url: URL) throws -> Data {
-        let image = try finished(originalAt: url, look: LookRegistry.look(id: record.lookID),
+        let image = try finished(originalAt: url, look: record.printLook,
                                  request: record.renderRequest, edits: record.edits)
         guard let data = Self.context.jpegRepresentation(of: CIImage(cgImage: image),
                                                          colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!, options: [:]) else {
@@ -94,7 +94,7 @@ struct LookRenderer: Sendable {
         // Lens tuning changes the treatment after development. Asking for
         // full-size RAW just for this control wastes memory and can change
         // the underlying detail between stops. A real crop still needs it.
-        var corrections = edits
+        var corrections = (look as? WorkshopLook)?.applyingGate(edits) ?? edits
         if look.handlesEffect && !look.pixelated { corrections?.effect = 0 }
         let edge = corrections?.isUntouched == false ? nil : look.workingLongEdge
         let developed = try develop(originalAt: url, longEdge: edge, development: request.development(for: look))

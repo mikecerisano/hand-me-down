@@ -38,7 +38,9 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
         }
     }
 
-    init(rotationAngle: CGFloat = 0) {
+    private let workshopCapture: Bool
+    init(rotationAngle: CGFloat = 0, workshopCapture: Bool = false) {
+        self.workshopCapture = workshopCapture
         self.rotationAngle = rotationAngle
         (frames, frameContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
         (audio, audioContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(64))
@@ -185,7 +187,7 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
 
     func capture(flash: Bool) async throws -> CapturedOriginal {
         try await withCheckedThrowingContinuation { continuation in
-            queue.async {
+            queue.async { [self] in
                 // Asking an unconfigured output for a photo raises an exception, so refuse instead.
                 guard self.configured, self.session.isRunning else {
                     continuation.resume(throwing: DeviceCameraError.cannotConfigure)
@@ -198,7 +200,7 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
                 // many-frame picture instead, and the look is laid on that. A flash makes its own light.
                 // The sensor's own picture is only to be had with no zoom on the lens: asking for one zoomed in stops the app.
                 let zoomed = (self.device?.videoZoomFactor ?? 1) != 1 || (self.device?.isRampingVideoZoom ?? false)
-                let raw = (self.isDim && !flash) || zoomed ? nil : self.bayerRAWFormat
+                let raw = self.workshopCapture || (self.isDim && !flash) || zoomed ? nil : self.bayerRAWFormat
                 let settings: AVCapturePhotoSettings
                 if let raw {
                     settings = AVCapturePhotoSettings(rawPixelFormatType: raw)
@@ -213,10 +215,20 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
                 if self.photoOutput.isShutterSoundSuppressionSupported { settings.isShutterSoundSuppressionEnabled = true }
                 let id = settings.uniqueID
                 let delegate = PhotoDelegate(fileExtension: raw == nil ? "heic" : "dng", flashFired: flash && (useFlash || self.front)) { result in
-                    self.queue.async { self.inFlight[id] = nil }
-                    continuation.resume(with: result)
+                    self.queue.async {
+                        guard self.inFlight.removeValue(forKey:id) != nil else { return }
+                        continuation.resume(with:result)
+                    }
                 }
                 self.inFlight[id] = delegate
+                if self.workshopCapture {
+                    // A session interruption can strand a shutter. Arbitrate both paths
+                    // on the camera queue so a late delegate cannot finish it twice.
+                    self.queue.asyncAfter(deadline:.now() + 15) { [weak self] in
+                        guard self?.inFlight.removeValue(forKey:id) != nil else { return }
+                        continuation.resume(throwing:DeviceCameraError.noData)
+                    }
+                }
                 self.photoOutput.capturePhoto(with: settings, delegate: delegate)
             }
         }
@@ -299,9 +311,11 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
 extension DeviceCamera: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
     /// A queued portrait buffer can arrive after the iPad has turned back to landscape.
     /// Use the actual buffer to keep the finder and the first movie frame in the same format.
-    static func finderFrame(_ image: CIImage) -> CIImage {
+    static func finderFrame(_ image: CIImage, workshopCapture: Bool = false) -> CIImage {
         let bounds = image.extent
-        guard bounds.height > bounds.width else { return image }
+        // Handmade cameras crop to their own gate. Forcing portrait into a
+        // landscape movie frame first would zoom square finders by a third.
+        guard !workshopCapture, bounds.height > bounds.width else { return image }
         let height = (bounds.width * 3 / 4).rounded()
         let middle = CGRect(x: bounds.minX, y: (bounds.midY - height / 2).rounded(), width: bounds.width, height: height)
         return image.cropped(to: middle).transformed(by: CGAffineTransform(translationX: -middle.minX, y: -middle.minY))
@@ -309,7 +323,7 @@ extension DeviceCamera: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureA
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         if let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) {
-            let image = Self.finderFrame(CIImage(cvPixelBuffer: pixels))
+            let image = Self.finderFrame(CIImage(cvPixelBuffer: pixels), workshopCapture:workshopCapture)
             frameContinuation.yield(CameraFrame(image: image, time: CMSampleBufferGetPresentationTimeStamp(sampleBuffer)))
         } else if output === audioOutput, let chunk = AudioChunk(microphoneSample: sampleBuffer) {
             audioContinuation.yield(chunk)

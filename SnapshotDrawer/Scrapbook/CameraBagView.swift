@@ -34,11 +34,7 @@ struct CameraBagView: View {
                 ScrollView {
                     let available = finds.cameras
                     VStack(alignment: .leading, spacing: 18) {
-                        HStack(alignment: .center) {
-                            Text("CAMERA BAG").modifier(Taped(tape: .blue, size: 18, lean: -1)).accessibilityAddTraits(.isHeader)
-                            Spacer()
-                            Button("DONE") { close() }.buttonStyle(LabelTape(tape: .green, size: 14, lean: 0.8))
-                        }
+                        CameraBagHeader(model: model, close: close)
                         VStack(alignment: .leading, spacing: 6) {
                             if available.contains(where: { $0.cameraPack != nil }) {
                                 Text("All \(CameraCatalog.included.count) default cameras stay free. Extra packs are free to try in this beta and will be sold separately on the App Store.")

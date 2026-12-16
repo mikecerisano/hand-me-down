@@ -16,7 +16,8 @@ struct CameraSpec: Identifiable, Equatable, Sendable {
 
     /// The frame the camera shows before a person chooses their own crop.
     var fixedAspect: Double? {
-        switch body {
+        if let custom = look as? WorkshopLook {return custom.recipe.aspect}
+        return switch body {
         case .instant: 1
         case .pack(let camera): Double(camera.aspect)
         default: nil

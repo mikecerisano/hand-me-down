@@ -512,7 +512,16 @@ struct PrintViewer: View {
             }
             .buttonStyle(LabelTape(tape: .blue, size: 13, lean: -0.6)).accessibilityLabel("Caption")
         }
-        if !record.isVideo { holdLabel(record) }
+        if flipped, let file = CameraRecipeFile(record) {
+            ShareLink(item: file, preview: SharePreview("Original camera recipe and creator credit")) {
+                Text("SHARE CAMERA")
+            }
+            .buttonStyle(LabelTape(tape: .blue, size: 13, lean: -0.5))
+            .accessibilityLabel("Share original camera recipe")
+            .accessibilityHint("Includes the camera settings and creator credit. Leaves out the photo.")
+        } else if !record.isVideo {
+            holdLabel(record)
+        }
         Button("DELETE") { confirmingDelete = true }.buttonStyle(LabelTape(tape: .red, size: 13, lean: 1)).accessibilityLabel("Delete")
             .padding(.leading, 30)
     }
@@ -738,7 +747,7 @@ private struct PrintBack: View {
                 }
                 Spacer()
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(CameraCatalog.camera(id: record.cameraID).name.uppercased())
+                    Text((record.handmade?.name ?? CameraCatalog.camera(id: record.cameraID).name).uppercased())
                     if let number = record.printNumber { Text(number == 1 ? "FIRST PRINT" : "NO. \(number)") }
                     Text(record.flashFired ? "FLASH FIRED" : "FLASH OFF")
                     Text(record.capturedAt.formatted(date: .abbreviated, time: .shortened).uppercased())

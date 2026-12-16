@@ -1,0 +1,275 @@
+import ImageIO
+import SwiftUI
+import WebKit
+
+struct HandmadeCamera: Identifiable, Sendable {
+    let id: String
+    let json: String
+    let name: String
+    let illustration: Data?
+}
+
+struct HandmadeDraft: Identifiable, Sendable {
+    let id:UUID
+    let camera:HandmadeCamera
+    let date:Date
+}
+
+actor WorkshopShelf {
+    // A scratch drawer must never read or change the user's bag, drafts or thumbnails.
+    static let shared = WorkshopShelf(root: PhotoLibrary.scratchDirectory ?? .applicationSupportDirectory)
+    private let engine: ProofEngine
+    private let art: URL
+    private var libraryBusy = false
+    private let drafts: WorkshopDrafts
+
+    init(root: URL) {
+        engine = ProofEngine(root: root)
+        art = root.appending(path: "CameraTiles")
+        drafts = WorkshopDrafts(root: root.appending(path: "HandmadeDrafts"))
+    }
+
+    func savedDrafts() throws -> [HandmadeDraft] {
+        try drafts.entries().compactMap { entry in
+            guard let revision = try? RecipeRevision(entry.data), let recipe = try? WorkshopRecipe(json:revision.data) else {return nil}
+            let camera=HandmadeCamera(id:revision.id,json:String(decoding:entry.data,as:UTF8.self),
+                                      name:recipe.name,illustration:nil)
+            return HandmadeDraft(id:entry.id,camera:camera,date:entry.date)
+        }
+    }
+
+    func discardDraft(_ draft:HandmadeDraft) throws {
+        try drafts.remove(draft.id,matching:Data(draft.camera.json.utf8))
+    }
+
+    func cameras() async throws -> [HandmadeCamera] {
+        guard case .text(let rows) = try await engine.perform(["action":"list"]),
+              let list = try JSONSerialization.jsonObject(with:Data(rows.utf8)) as? [String:Any],
+              let entries = list["rows"] as? [[String:Any]] else { throw ProofError.invalidRecipe }
+        return try entries.map { entry in
+            let rev = try RecipeRevision(JSONSerialization.data(withJSONObject:entry["recipe"] as Any))
+            return HandmadeCamera(id:rev.id,json:String(decoding:rev.data,as:UTF8.self),
+                name:try WorkshopRecipe(json:rev.data).name,
+                illustration:try? Data(contentsOf:art.appending(path:rev.id)))
+        }
+    }
+
+    func perform(_ request:[String:String], slot:UUID, library:PhotoLibrary) async throws -> ProofReply {
+        switch request["action"] {
+        case "draft":
+            guard let raw=request["recipe"],raw.utf8.count<=8192 else {throw ProofError.invalidRecipe}
+            let rev=try RecipeRevision(Data(raw.utf8))
+            try drafts.store(rev.data,in:slot)
+            return .text("ok")
+        case "sample":
+            guard let path=request["name"],["assets/pier.png","assets/neon.jpg","assets/pub.jpg","assets/dogs.jpg"].contains(path),
+              let url=Bundle.main.url(forResource:"workshop-"+path.dropFirst(7),withExtension:"bin") else {throw ProofError.badFrame}
+            let type=path.hasSuffix(".jpg") ? "jpeg":"png"
+            return .text("data:image/"+type+";base64,"+(try Data(contentsOf:url)).base64EncodedString())
+        case "capture":
+            guard !libraryBusy, let raw = request["recipe"] else {throw ProofError.busy}
+            libraryBusy = true
+            defer {libraryBusy = false}
+            let rev = try RecipeRevision(Data(raw.utf8))
+            var payload = request
+            payload["action"]="print"
+            payload["scene"]="your-photo"
+            guard case .file(let file) = try await engine.perform(payload) else {throw ProofError.badFrame}
+            let record = try await library.add(original:file.data,fileExtension:"png",capturedAt:.now,
+                cameraID:"workshop."+rev.id,flashFired:false,dateStampOn:false,workshopData:rev.data)
+            // Once the capture is durable, numbering can retry at launch.
+            // Failing the shutter here could prompt a second, duplicate print.
+            try? await library.numberPrint(record.id)
+            return .text(record.id.uuidString)
+        case "add","remove":
+            let rev = try RecipeRevision(Data((request["recipe"] ?? "").utf8))
+            let result = try await engine.perform(request)
+            if request["action"] == "add" {try? drafts.remove(slot,matching:rev.data)}
+            let target = art.appending(path:rev.id)
+            if request["action"] == "remove" {try? FileManager.default.removeItem(at:target)}
+            else if let text = request["tile"], text.utf8.count < 400_000, let png = Data(base64Encoded:text),
+                    let src = CGImageSourceCreateWithData(png as CFData,nil),
+                    let props = CGImageSourceCopyPropertiesAtIndex(src,0,nil) as? [String:Any],
+                    props[kCGImagePropertyPixelWidth as String] as? Int == 360,
+                    props[kCGImagePropertyPixelHeight as String] as? Int == 237 {
+                try? FileManager.default.createDirectory(at:art,withIntermediateDirectories:true)
+                try? png.write(to:target,options:.atomic)
+            }
+            return result
+        default: return try await engine.perform(request)
+        }
+    }
+}
+
+struct WorkshopPanel: UIViewControllerRepresentable {
+    let library: PhotoLibrary
+    var camera: HandmadeCamera?
+    let slot:UUID
+    var resume: Bool
+    var exit: (Bool)->Void
+    func makeUIViewController(context:Context) -> Controller { Controller(owner:self) }
+    func updateUIViewController(_ uiViewController:Controller,context:Context) {}
+    static func dismantleUIViewController(_ c:Controller,coordinator:()) {
+        c.web.configuration.userContentController.removeScriptMessageHandler(forName:"workshop",contentWorld:.page)
+        c.web.stopLoading()
+    }
+
+    final class Controller: UIViewController, WKNavigationDelegate, WKScriptMessageHandlerWithReply {
+        let owner: WorkshopPanel
+        let web: WKWebView
+        private let start = Date()
+        private var loading = true
+        private var pending = 0
+        private var capturing = false
+        private var recovery = WorkshopRecovery()
+        private var sharing = false
+
+        init(owner:WorkshopPanel) {
+            self.owner = owner
+            let configuration = WKWebViewConfiguration()
+            configuration.websiteDataStore = .nonPersistent()
+            web = WKWebView(frame:.zero,configuration:configuration)
+            super.init(nibName:nil,bundle:nil)
+            configuration.userContentController.addScriptMessageHandler(self,contentWorld:.page,name:"workshop")
+        }
+        required init?(coder:NSCoder) { nil }
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.backgroundColor = UIColor(red:0.98,green:0.97,blue:0.93,alpha:1)
+            web.navigationDelegate=self
+            web.scrollView.contentInsetAdjustmentBehavior = .never
+            web.scrollView.bounces=false
+            web.translatesAutoresizingMaskIntoConstraints=false
+            view.addSubview(web)
+            let safe=view.safeAreaLayoutGuide
+            NSLayoutConstraint.activate([web.topAnchor.constraint(equalTo:safe.topAnchor),
+               web.bottomAnchor.constraint(equalTo:view.keyboardLayoutGuide.topAnchor),
+               web.leadingAnchor.constraint(equalTo:safe.leadingAnchor),web.trailingAnchor.constraint(equalTo:safe.trailingAnchor)])
+            loadEditor()
+        }
+        private func loadEditor() {
+            loading=true
+            guard let url=Bundle.main.url(forResource:"Mobile",withExtension:"html") else {route(recovery.exit(drawer:false));return}
+            web.isOpaque=false
+            guard let html=try? String(contentsOf:url,encoding:.utf8) else {route(recovery.exit(drawer:false));return}
+            web.loadHTMLString(html,baseURL:nil)
+        }
+        func webView(_ webView: WKWebView,decidePolicyFor action:WKNavigationAction) async -> WKNavigationActionPolicy {
+            guard loading,action.targetFrame?.isMainFrame==true,action.request.url?.scheme=="about" else{return .cancel}
+            loading=false
+            return .allow
+        }
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            recovery.lostPage()
+            restoreIfNeeded()
+        }
+        private func restoreIfNeeded() {
+            let busy = capturing || sharing || pending != 0 || presentedViewController != nil
+            route(recovery.resume(busy:busy))
+        }
+        private func route(_ route:WorkshopRecovery.Destination) {
+            switch route {
+            case .wait: break
+            case .reload: loadEditor()
+            case .exit(let drawer): owner.exit(drawer)
+            }
+        }
+        override func viewDidAppear(_ animated:Bool) {
+            super.viewDidAppear(animated)
+            restoreIfNeeded()
+        }
+        func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!) {
+            FileHandle.standardError.write(Data("Workshop loaded\n".utf8))
+            let restoring = recovery.reloaded
+            #if targetEnvironment(simulator) && DEBUG
+            let mode = restoring ? "" : UserDefaults.standard.string(forKey:"workshopTest") ?? ""
+            #else
+            let mode = ""
+            #endif
+            let recipe = recovery.lastRecipe ?? owner.camera?.json ?? ""
+            let notice = recovery.sampleSaved == false ? "The sample didn’t save. Your last saved design is open." : "Workshop restarted. Check your last changes."
+            web.callAsyncJavaScript("await bootMobile(recipe,mode,resume); if (notice) say(notice); return true",
+                arguments:["recipe":recipe,"mode":mode,"resume":restoring || owner.resume,
+                           "notice":restoring ? notice : ""],in:nil,in:.page){ result in
+                FileHandle.standardError.write(Data("Workshop test finished in \(Date().timeIntervalSince(self.start)) s\n".utf8))
+                if case .failure(let error)=result {FileHandle.standardError.write(Data("Workshop load error \(error)\n".utf8))}
+            }
+        }
+        func userContentController(_ controller:WKUserContentController,didReceive message:WKScriptMessage,
+                                   replyHandler:@escaping @MainActor (Any?,String?)->Void) {
+            guard !recovery.exited, !recovery.terminated, message.frameInfo.isMainFrame, message.webView===web,
+               let payload=message.body as? [String:String], let action=payload["action"],pending<3 else{replyHandler(nil,"Unavailable");return}
+            if action=="light" || action=="dark" {
+                view.backgroundColor = action=="dark" ? UIColor(red:0.065,green:0.16,blue:0.13,alpha:1) : UIColor(red:0.98,green:0.97,blue:0.93,alpha:1)
+                replyHandler("ok",nil);return
+            }
+            if action=="leave" || action=="drawer" {
+                guard !capturing else {replyHandler(nil,"Wait for the print.");return}
+                replyHandler("ok",nil);route(recovery.exit(drawer:action=="drawer"));return
+            }
+            if action=="live" {
+                guard !capturing, presentedViewController == nil, let scene = view.window?.windowScene,
+                      let shell = try? WorkshopShell(payload) else {replyHandler(nil,"Camera unavailable");return}
+                let screen = WorkshopCapture(shell:shell,library:owner.library,scene:scene) { [weak self] drawer in
+                    guard let self, !self.recovery.exited, !self.recovery.leavingForDrawer else {return}
+                    self.recovery.leavingForDrawer = drawer
+                    self.dismiss(animated:true) { [weak self] in
+                        guard let self else {return}
+                        if drawer {self.route(self.recovery.exit(drawer:true))}
+                        else {self.restoreIfNeeded()}
+                    }
+                }
+                let host = UIHostingController(rootView:screen)
+                host.modalPresentationStyle = .fullScreen
+                present(host,animated:true)
+                replyHandler("ok",nil)
+                return
+            }
+            if action=="capture" {
+                guard !capturing else{replyHandler(nil,"Already saving");return}
+                capturing=true
+                recovery.sampleSaved=nil
+            }
+            pending+=1
+            let protection = action == "capture" ? WorkshopSaveTime() : nil
+            Task { [self] in
+                defer {protection?.end()}
+                defer {
+                    pending-=1
+                    if action=="capture" {capturing=false}
+                    restoreIfNeeded()
+                }
+                do {
+                    switch try await WorkshopShelf.shared.perform(payload,slot:owner.slot,library:owner.library) {
+                    case .text(let result):
+                        if action=="draft" || action=="add" {recovery.lastRecipe=payload["recipe"]}
+                        if action=="capture" {recovery.sampleSaved=true}
+                        replyHandler(result,nil)
+                    case .file(let file):
+                        guard presentedViewController==nil,view.window != nil else{throw ProofError.busy}
+                        let folder=FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+                        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+                        let url=folder.appending(path:file.name)
+                        do {try file.save(to:url)} catch {try? FileManager.default.removeItem(at:folder);throw error}
+                        let share=UIActivityViewController(activityItems:[url],applicationActivities:nil)
+                        share.popoverPresentationController?.sourceView=view
+                        share.popoverPresentationController?.sourceRect=CGRect(x:view.bounds.midX,y:0,width:1,height:1)
+                        sharing=true
+                        share.completionWithItemsHandler={ [weak self] _,sent,_,_ in
+                            try? FileManager.default.removeItem(at:folder)
+                            replyHandler(sent ? "saved":"cancelled",nil)
+                            self?.sharing=false
+                            if let self, self.recovery.terminated {
+                                self.route(self.recovery.resume(busy:self.pending != 0))
+                            }
+                        }
+                        present(share,animated:true)
+                    }
+                }catch{
+                    if action=="capture" {recovery.sampleSaved=false}
+                    replyHandler(nil,"Couldn’t save. Your previous print is safe.")
+                }
+            }
+        }
+    }
+}

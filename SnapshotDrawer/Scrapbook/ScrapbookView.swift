@@ -28,6 +28,7 @@ private extension PhotoRecord {
     /// Reserve the right shape while the real thumbnail is still being drawn.
     var expectedAspect: CGFloat {
         if let aspect = edits?.aspect { return CGFloat(aspect) }
+        if cameraID == lookID, let handmade { return handmade.frame == "1:1" ? 1 : handmade.frame == "4:3" ? 4/3 : 1000/418 }
         if let prototype = PackCamera(rawValue: lookID) { return prototype.aspect }
         return lookID == "instant" ? 1 : 4 / 3
     }
@@ -860,7 +861,7 @@ struct PrintCard: View {
                             .frame(width: size.width, height: size.height)
                             .position(x: frame.size.width / 2 + x, y: frame.size.height / 2 + y)
                         // The date stays in its corner while the picture moves under it, as it will be printed.
-                        if record.dateStampOn, CameraCatalog.camera(id: record.lookID).hasDateStamp,
+                        if record.dateStampOn, record.appliedSpec.hasDateStamp,
                            let stamp = DateStamp.alone(for: record.capturedAt, digitHeight: 40) {
                             let height = frame.size.height * 0.034
                             Image(decorative: stamp, scale: 1).resizable().interpolation(.none)
@@ -887,8 +888,11 @@ struct PrintCard: View {
             .overlay(alignment: .bottomLeading) {
                 if showsLookBadge {
                     // Let the badge straddle the photo and its paper margin.
-                    CameraLookBadge(camera: CameraCatalog.camera(id: record.lookID))
-                        .offset(x: -3, y: 11)
+                    if record.lookID == record.cameraID, let custom = record.handmade {
+                        Text(custom.name).modifier(Taped(tape: .blue,size:11,lean:-1)).offset(x:-3,y:11)
+                    } else {
+                        CameraLookBadge(camera: CameraCatalog.camera(id: record.lookID)).offset(x:-3,y:11)
+                    }
                 }
             }
             // The star is on the picture itself, so it is always on the print, wherever the print lies.
@@ -985,7 +989,7 @@ struct PrintCard: View {
     }
 
     static func caption(for record: PhotoRecord) -> String {
-        record.caption ?? "\(CameraCatalog.camera(id: record.cameraID).name) · \(record.capturedAt.formatted(date: .abbreviated, time: .shortened))"
+        record.caption ?? "\((record.handmade?.name ?? CameraCatalog.camera(id: record.cameraID).name)) · \(record.capturedAt.formatted(date: .abbreviated, time: .shortened))"
     }
 
     /// Sprocket holes down one edge, as many as fit. Drawn, not stacked: a stack of views has a height of its

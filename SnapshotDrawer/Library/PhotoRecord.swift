@@ -11,6 +11,8 @@ struct PhotoRecord: Codable, Identifiable, Equatable, Sendable {
     let flashFired: Bool
     var dateStampOn: Bool
     let originalFilename: String
+    /// Validated camera settings retained independently of the bag.
+    var workshopData: Data? = nil
     /// Length in seconds for a video; nil for a photo.
     var duration: Double? = nil
     /// Fixes made in the drawer. Nil means untouched. The original file is never changed.

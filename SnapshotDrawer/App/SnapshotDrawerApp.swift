@@ -36,6 +36,13 @@ struct SnapshotDrawerApp: App {
                 #endif
             }
             .task { handOverCamera() }
+            #if targetEnvironment(simulator) && DEBUG
+            .task {
+                guard UserDefaults.standard.bool(forKey:"inspectLab") else{return}
+                do {try await WorkshopCheck.run(services.library)}
+                catch {FileHandle.standardError.write(Data("AUDIT failed \(error)\n".utf8))}
+            }
+            #endif
             // A session can be listed while its originals are still protected. A fresh
             // subscription gets the outstanding folders again after the phone unlocks.
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
@@ -66,7 +73,7 @@ struct SnapshotDrawerApp: App {
 }
 
 /// Watches which way up the screen is.
-private struct TurnReader: UIViewControllerRepresentable {
+struct TurnReader: UIViewControllerRepresentable {
     var onTurn: (ScreenTurn) -> Void
 
     func makeUIViewController(context: Context) -> Controller { Controller(onTurn: onTurn) }
@@ -133,7 +140,7 @@ private struct TurnReader: UIViewControllerRepresentable {
 
     private static func makeCamera() -> any CameraCapturing {
         #if DEBUG
-        #if targetEnvironment(simulator)
+        #if targetEnvironment(simulator) && DEBUG
         return DemoCamera()
         #else
         if ProcessInfo.processInfo.arguments.contains("-fakeCamera") { return DemoCamera() }

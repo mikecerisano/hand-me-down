@@ -25,7 +25,7 @@ actor Thumbnailer {
         let workingEdge = max(longEdge, from)
         let needed = workingEdge * CGFloat(record.edits?.zoom ?? 1) * (record.edits?.aspect == nil ? 1 : 1.4)
         let request = record.renderRequest
-        let look = LookRegistry.look(id: record.lookID)
+        let look = record.printLook
         let development = request.development(for: look).forSource(url)
         let developed: CIImage
         if keepDeveloped, let kept = developedKept, kept.url == url, kept.edge == needed, kept.development == development {
@@ -47,7 +47,8 @@ actor Thumbnailer {
             }
         }
         guard !Task.isCancelled else { return nil }
-        let original = LookRenderer.apply(record.edits, to: developed, balanceBacklight: request.balanceBacklight)
+        let effective = (look as? WorkshopLook)?.applyingGate(record.edits) ?? record.edits
+        let original = LookRenderer.apply(effective, to: developed, balanceBacklight: request.balanceBacklight)
         let longest = max(original.extent.width, original.extent.height)
         let fit = workingEdge / longest
         let picture = renderer.preview(frame: original, look: look,
