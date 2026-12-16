@@ -1,0 +1,90 @@
+{
+  "format": "handmedown-workshop-5",
+  "name": "Breakwater",
+  "body": "Dive",
+  "finish": "Enamel",
+  "shell": "#f1b41b",
+  "accent": "#ee5826",
+  "shutter": "Round",
+  "detail": "Plain",
+  "frame": "4:3",
+  "palette": "Colour",
+  "exposure": 0,
+  "contrast": 25,
+  "shadows": 16,
+  "highlights": -14,
+  "warmth": -21,
+  "tint": -8,
+  "saturation": 16,
+  "fade": 7,
+  "grain": 17,
+  "bloom": 24,
+  "halation": 12,
+  "vignette": 32,
+  "by": "",
+  "parts": [
+    {
+      "kind": "Finder",
+      "x": 428,
+      "y": 391,
+      "size": 92
+    },
+    {
+      "kind": "Shutter",
+      "x": 976,
+      "y": 194,
+      "size": 133
+    },
+    {
+      "kind": "Badge",
+      "x": 428,
+      "y": 703,
+      "size": 100
+    },
+    {
+      "kind": "Flash",
+      "x": 974,
+      "y": 417,
+      "size": 100
+    },
+    {
+      "kind": "Timer",
+      "x": 884,
+      "y": 574,
+      "size": 100
+    },
+    {
+      "kind": "Play",
+      "x": 1052,
+      "y": 574,
+      "size": 100
+    },
+    {
+      "kind": "Lamp",
+      "x": 749,
+      "y": 82,
+      "size": 100
+    },
+    {
+      "kind": "Level",
+      "x": 419,
+      "y": 74,
+      "size": 100
+    },
+    {
+      "kind": "Rivet",
+      "x": 68,
+      "y": 69,
+      "size": 100
+    },
+    {
+      "kind": "Rivet",
+      "x": 1121,
+      "y": 708,
+      "size": 100
+    }
+  ],
+  "flare": "Blue",
+  "streak": 0,
+  "span": 55
+}

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Camera Workshop · Layout preview</title>
+<style>
+@font-face{font-family:Grotesque;src:url(Site/hand-me-down/fonts/bricolage-grotesque-latin-wght-normal.woff2)}
+*{box-sizing:border-box}
+body{margin:0;background:#172724;color:#faf7ee;font:16px Grotesque,system-ui,sans-serif;display:flex;flex-direction:column;height:100dvh}
+header,nav,footer{display:flex;align-items:center;flex-wrap:wrap;justify-content:center}
+header{padding:13px 3%;gap:14px;background:#10211f}
+h1{display:flex;align-items:center;gap:11px;margin:0 auto 0 0;font-size:22px;letter-spacing:-1px}
+img{border-radius:9px}
+nav{gap:3px;padding:4px;background:#263935;border-radius:12px}
+button,a{font:640 15px Grotesque,system-ui,sans-serif;color:inherit;border:0;border-radius:8px;cursor:pointer;padding:10px 15px;background:none}
+a{color:#ffcc58;text-underline-offset:4px}
+button:hover{background:#ffffff16}
+button[aria-pressed=true]{color:#10211f;background:#fcf9ee}
+:focus-visible{outline:3px solid #ffd57b;outline-offset:3px}
+#rotate{border:1px solid #9eb0a8}
+main{flex:1;position:relative;min-height:0;background:radial-gradient(ellipse at center,#314541,transparent)}
+iframe{display:block;position:absolute;left:50%;top:50%;border:none;box-shadow:0 0 0 8px #0b1110,0 0 0 10px #69746e,0 16px 33px #0006;border-radius:16px;background:#faf7ee}
+footer{gap:12px;font-size:14px;color:#c3d1c9;padding:8px 10px 14px}
+output{font-variant-numeric:tabular-nums}
+@media(max-width:860px){header{padding:8px;gap:9px}h1{font-size:18px}button,a{font-size:14px;padding:7px 9px}}
+</style>
+<header>
+<h1><img src="Site/hand-me-down/icon/handmedown.png" alt="" width="36" height="36">Camera Workshop</h1>
+<nav aria-label="Preview size">
+<button data-size="390,844">iPhone</button>
+<button data-size="951,669" aria-pressed="true">Open Duo</button>
+<button data-size="1024,768">iPad</button>
+</nav>
+<button id="rotate">↻ Rotate</button>
+<a href="Site/hand-me-down/index.html#workshop" target="_blank" rel="noopener">Website ↗</a>
+</header>
+<main><iframe width="951" height="669" src="Workshop.html#try=gumdrop" title="Interactive camera builder"></iframe></main>
+<footer><output></output><span>·</span>Browser layout preview</footer>
+<script>
+const frame=document.querySelector('iframe'),area=document.querySelector('main'),buttons=document.querySelectorAll('nav button');
+let w=951,h=669;
+function fit(){
+ const scale=Math.max(.05,Math.min(1,(area.clientWidth-48)/w,(area.clientHeight-44)/h));
+ frame.width=w;frame.height=h;
+ frame.style.transform='translate(-50%,-50%) scale('+scale+')';
+ document.querySelector('output').textContent=w+' × '+h+' at '+Math.round(scale*100)+'%';
+}
+buttons.forEach(b=>b.onclick=()=>{
+ buttons.forEach(q=>q.setAttribute('aria-pressed',String(q===b)));
+ [w,h]=b.dataset.size.split(',').map(Number);
+ fit()
+});
+document.getElementById('rotate').onclick=()=>{[w,h]=[h,w];fit()};
+new ResizeObserver(fit).observe(area);fit()
+</script>
+</html>

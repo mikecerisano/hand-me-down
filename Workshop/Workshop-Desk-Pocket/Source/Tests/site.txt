@@ -1,0 +1,66 @@
+ const base=process.env.WORKSHOP_BASE;
+ const navigate=async(url,ready)=>{
+   await send("Page.navigate",{url});await sleep(180);
+   for(let i=0;i<80;i++){if(await run('document.readyState==="complete"&&('+ready+')'))return;await sleep(100)}
+   throw Error("Missing "+ready+" at "+await run("location.pathname"))
+ };
+ const size=async(width,height)=>{
+   await send("Emulation.setDeviceMetricsOverride",{width,height,mobile:true,deviceScaleFactor:1});
+   await sleep(100)
+ };
+ for(const [w,h] of [[1280,850],[390,844],[320,568]]){
+   await size(w,h);
+   await navigate(base,'!!document.querySelector(".make")');
+   await run('document.fonts.ready.then(()=>document.querySelector("#workshop").scrollIntoView({block:"center",behavior:"instant"}))');
+   await sleep(240);
+   assert(await run('document.documentElement.scrollWidth<=innerWidth&&[...document.querySelectorAll(".parts-display img")].every(i=>i.naturalWidth>0)'));
+   assert(await run('document.querySelector(".beta").href==="https://testflight.apple.com/join/16udURQ9"'));
+   await shot("website-"+w)
+ }
+ await size(1280,850);
+ await run('document.querySelector(".make").click()');
+ await sleep(400);
+ for(let i=0;i<70&&!await run('typeof source!=="undefined"&&!!source&&document.readyState==="complete"');i++)await sleep(100);
+ assert(await run('model.name==="Gumdrop"&&panel==="Parts"&&!!source'));
+ assert(!await run('performance.getEntriesByType("resource").some(e=>/dogs.jpg|pub.jpg|neon.jpg|offline.html/.test(e.name))'));
+ await shot("site-editor");
+ await run('window.copied="";Object.defineProperty(navigator,"clipboard",{value:{writeText:async s=>{window.copied=s}}});model.by="Café 🎞";$("transfer").click();$("copyLink").click()');
+ const url=await run('window.copied'),expected=await run('json()');
+ assert(url.startsWith(base+"workshop/index.html#camera="));
+ await size(390,844);
+ await navigate(base,'!!document.querySelector(".make")');
+ await navigate(url,'!!document.getElementById("handoff")?.open&&!!source');
+ assert(await run('location.hash===""&&$("parcelName").textContent==="Gumdrop"&&model.name!=="Gumdrop"'));
+ await shot("phone-link");
+ await run('$("loadTransfer").click()');assert.equal(await run("json()"),expected);
+ await run('location.hash="camera=!*"');await sleep(150);
+ assert(await run('$("handoff").open&&$("loadTransfer").hidden&&$("transferNote").textContent.includes("Incomplete")'));
+ await run('$("closeTransfer").click()');
+ assert.equal(await run("json()"),expected);
+ console.log("PASS site 1280,390,320, camera CTA, TestFlight link, lazy photo requests, mock copy, phone link round trip and invalid link");
+ const file=pathToFileURL(path.resolve(__dirname,"../../Site/hand-me-down/index.html")).href;
+ await navigate(file,'!!document.querySelector(".make")');
+ await run('document.querySelector(".make").click()');await sleep(240);
+ for(let i=0;i<70&&!await run('typeof source!=="undefined"&&!!source&&document.readyState==="complete"');i++)await sleep(100);
+ assert(await run('model.name==="Gumdrop"&&!!source&&panel==="Parts"&&location.pathname.endsWith("offline.html")'));
+ console.log("PASS Finder file preview");
+ await run('Object.defineProperties(navigator,{canShare:{value:o=>!!o.files.length},share:{value:async o=>{window.sent=await o.files[0].text()}},clipboard:{value:{writeText:async()=>{throw Error("unavailable")}}}});$("transfer").click()');
+ assert(await run('!$("shareFile").hidden&&$("copyLink").hidden'));
+ await run('$("shareFile").onclick()');
+ assert.equal(await run('window.sent'),await run('json()'));
+ await run('$("copyText").onclick()');
+ assert(await run('!$("manualCopy").hidden&&$("manualCopy").value===json()'));
+ console.log("PASS mocked system share file contents and clipboard fallback");
+ await size(1440,960);
+ const preview=pathToFileURL(path.resolve(__dirname,"../../Preview.html")).href;
+ await navigate(preview,'!!document.querySelector("iframe")');
+ const start=(await send("Page.getFrameTree")).frameTree.childFrames[0].frame;
+ for(const [index,w,h] of [[1,951,669],[0,390,844],[3,844,390],[2,1024,768],[3,768,1024]]){
+   await run('(document.querySelectorAll("button")['+index+']).click()');await sleep(160);
+   const rect=await run('(()=>{const f=document.querySelector("iframe"),r=f.getBoundingClientRect();return [f.clientWidth,f.clientHeight,r.bottom,r.top]})()');
+   assert(rect[0]===w&&rect[1]===h&&rect[2]<960&&rect[3]>0,JSON.stringify(rect));
+   const current=(await send("Page.getFrameTree")).frameTree.childFrames[0].frame;
+   assert.equal(current.loaderId,start.loaderId);
+   if(w===951)await shot("preview");
+ }
+ console.log("PASS preview phone, Duo, tablet and rotation without reloading the editor");

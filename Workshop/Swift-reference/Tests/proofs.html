@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>HandMeDown · Three sample recipes</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#f7efdf;background:#1d1d19;font:16px/1.45 system-ui,sans-serif}
+main{max-width:1500px;padding:26px 4vw;margin:auto}
+header,.modes,nav,footer,.info{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{border-bottom:1px solid #65645b;padding-bottom:20px;margin-bottom:24px}
+header,.tag,footer,.num,.stamp,dt,button{font:600 13px/1.35 ui-monospace,monospace;letter-spacing:.045em;text-transform:uppercase}
+header strong{padding:5px 9px;background:#ae3826;color:#fff;letter-spacing:.14em;transform:rotate(-1deg)}
+nav,.modes{justify-content:flex-start;gap:5px}
+button{color:inherit;background:transparent;border:1px solid #65645b;min-height:44px;padding:9px 14px;border-radius:5px;cursor:pointer}
+button:hover{border-color:white}button[aria-pressed=true]{background:#f5e7ca;border-color:#f5e7ca;color:#241e14}
+button:focus-visible,a:focus-visible{outline-offset:4px;outline:3px solid #faad67}
+section{display:grid;grid-template-columns:minmax(0,1fr) minmax(285px,30%);align-items:start;gap:4vw}
+figure{margin:0;min-width:0}.print{background:#12120f;display:grid;place-items:center;min-height:min(40vw,550px);padding:12px}
+canvas{max-width:100%;width:auto;height:auto;max-height:64vh;box-sizing:border-box;border:8px solid #fff6df}
+figcaption,a,p,dt{color:#c4c0ae}figcaption{font-size:13px;margin-top:12px}
+.num,.stamp,output{color:#efb678}
+h1{font:normal clamp(40px,4vw,70px)/1 Georgia,serif;margin:15px 0;letter-spacing:-.05em}
+aside{padding:2vh 0}p{line-height:1.55;margin:12px 0 18px;font-size:15px}
+dl{border-top:1px solid #65645b;padding-top:16px;margin-top:22px;display:grid;grid-template-columns:1fr 1fr;gap:15px}
+dt{font-size:11px}dd{margin:0;font:24px Georgia,serif}.stamp{border:1px solid #817357;border-radius:5px;padding:14px;margin:24px 0 0;line-height:1.7}
+footer{margin-top:22px;border-top:1px solid #65645b;padding:17px 0;font-size:12px;color:#b2ae9d}
+@media(max-width:800px){section{grid-template-columns:1fr;gap:8px}button{font-size:11px;padding:8px}header{margin-bottom:14px}aside{padding-top:10px}.print{padding:5px}.stamp{margin-top:12px}main{padding-top:14px}canvas{max-height:52vh}nav{flex-wrap:nowrap}nav button{flex:auto}}
+</style>
+<main><header><strong>HandMeDown</strong><span>Workshop 3 &nbsp; / &nbsp; Colour proofs</span><nav aria-label="Recipe"></nav></header>
+<section>
+<figure><div class=print><canvas id=proof aria-label="Photographic proof"></canvas></div>
+<figcaption><a id=credit></a> · Cropped for this comparison</figcaption></figure>
+<aside>
+<div class=num id=card></div>
+<h1 id=title></h1>
+<p id=caption></p>
+<div class=modes aria-label="Render source"><button>Original</button><button>Browser</button><button>Swift</button></div>
+<div class=stamp id=status role=status></div>
+<dl id=settings></dl>
+<p>Switch between Browser and Swift to check the match. Both start with the same framed pixels. Original shows the photograph before the recipe.</p>
+</aside></section>
+<footer><span>Local reference · macOS Swift</span><output id=total>Checking all three prints…</output></footer>
+</main>
+<script>
+/*RENDERER*/
+const samples=/*SAMPLES*/;
+const notes=[
+ "Cooler whites, a lift in the shadows and a little grain. Watch the orange suit and the texture of the fur.",
+ "A warm, faded square print. Look for soft light around the windows and detail in the dark wood.",
+ "A widescreen silver print. Look at the signs against the night sky and the grain in the greys."
+];
+const get=id=>document.getElementById(id),canvas=get('proof'),ctx=canvas.getContext('2d',{colorSpace:'srgb'});
+const buttons=[...document.querySelectorAll('.modes button')];
+function bytes(str){const src=atob(str),dst=new Uint8ClampedArray(src.length);for(let i=0;i<src.length;i++)dst[i]=src.charCodeAt(i);return dst}
+let index=0,mode=2;
+function show(i){
+ index=i;
+ const sample=samples[i],r=sample.recipe;
+ document.querySelectorAll('nav button').forEach((b,k)=>b.setAttribute('aria-pressed',k===i));
+ buttons.forEach((b,k)=>b.setAttribute('aria-pressed',k===mode));
+ canvas.width=1000;canvas.height=sample.height;
+ ctx.putImageData(new ImageData(sample.views[mode],1000,sample.height),0,0);
+ canvas.setAttribute('aria-label',r.name+' · '+buttons[mode].textContent);
+ get('title').textContent=r.name;
+ get('caption').textContent=notes[i];
+ get('card').textContent='0'+(i+1)+' / 03   ·   '+r.body+'   ·   '+r.frame;
+ get('status').textContent=sample.count.toLocaleString()+' differing channels in '+(sample.height*1000).toLocaleString()+' pixels';
+ get('credit').textContent=sample.credit;get('credit').href=sample.url;
+ get('settings').replaceChildren(...['palette','grain','halation','bloom','contrast','vignette'].map(k=>{
+ const d=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');
+ dt.textContent=k;dd.textContent=r[k];d.append(dt,dd);return d
+ }));
+}
+buttons.forEach((b,k)=>b.onclick=()=>{mode=k;show(index)});
+samples.forEach((s,i)=>{
+ const nav=document.createElement('button');nav.textContent=s.recipe.name;nav.onclick=()=>show(i);document.querySelector('nav').append(nav);
+ const input=bytes(s.source),swift=bytes(s.swift);
+ const browser=PrintEngine.render({w:1000,h:s.height,pixels:{data:input}},s.recipe,new Uint8ClampedArray(input.length));
+ if(swift.length!==browser.length||browser.length!==4000*s.height)throw Error("Wrong dimensions");
+ s.count=0;
+ for(let j=0;j<swift.length;j++)if(browser[j]!==swift[j])s.count++;
+ s.views=[input,browser,swift];
+});
+show(0);
+get('total').textContent=samples.filter(s=>!s.count).length+' of 3 exact matches';
+</script></html>

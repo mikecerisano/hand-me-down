@@ -1,0 +1,761 @@
+import CoreImage
+import CoreMedia
+import Foundation
+import Observation
+import os
+
+/// Renders the live picture off the main thread, once per frame, so every screen that shows it only has to draw a finished image.
+private actor LiveRenderer {
+    struct Job: Sendable {
+        let look: any Look
+        let size: CGSize
+        let request: RenderRequest
+        /// The camera's own light settings, laid on the frame before its look, as they will be on the picture.
+        var light: Edits? = nil
+        /// A render can outlive the recording it was requested for.
+        var recording: URL?
+        let session: Int
+    }
+
+    private let renderer = LookRenderer()
+
+    func render(_ frame: CameraFrame, _ job: Job) -> CGImage? {
+        let prepared = LookRenderer.apply(job.light, to: frame.image, balanceBacklight: job.request.balanceBacklight)
+        let picture = renderer.preview(frame: prepared, look: job.look, lcdSize: job.size, request: job.request)
+        return LookRenderer.context.createCGImage(picture, from: picture.extent.integral)
+    }
+}
+
+/// One shooting session with the camera closed: live view, controls, and taking pictures and video.
+@MainActor @Observable final class CameraModel {
+    enum Status: Equatable {
+        case starting, ready, saving, reviewing, recording, permissionNeeded, failed(String)
+
+        var showsCameraError: Bool {
+            switch self {
+            case .permissionNeeded, .failed: true
+            default: false
+            }
+        }
+    }
+
+    private let finds: Finds
+    /// How each camera has been set up: what its live view and new pictures start from.
+    private let settings: CameraDefaults
+    /// The size video is recorded at (4:3; a square look records the centre square of it).
+    private static let videoSize = CGSize(width: 960, height: 720)
+
+    /// The camera currently in hand.
+    private(set) var camera: CameraSpec
+    private(set) var status: Status = .starting
+    /// What the camera's screen shows: the live view or the shot under review, wearing the look.
+    private(set) var lcdImage: CIImage?
+    /// True while a picture is being gathered in low light and the camera must not be moved.
+    private(set) var holdStill = false
+    /// True while the screen is lit white as a flash for a picture of whoever is holding the phone.
+    private(set) var screenFlash = false
+    /// How long the screen is lit before the picture, for the camera to set itself by the new light.
+    var screenFlashLead: Duration = .milliseconds(350)
+    /// Counts pictures put on the screen, so one being shown knows when a newer one has taken its place.
+    private var reviews = 0
+    /// Shots taken this session.
+    private(set) var frameCount = 0
+    private var exposures: [String: Int] = [:]
+    func exposures(on cameraID: String) -> Int { exposures[cameraID, default: 0] }
+    private(set) var supportsRAW = false
+    /// Whether the camera facing the person holding the phone is in use.
+    private(set) var isFront = false
+    /// Seconds left on the self-timer, or nil when it is not running.
+    private(set) var timerRemaining: Int?
+    private var timerGeneration = 0
+    /// When the current recording began, for the on-screen counter.
+    private(set) var recordingSince: Date?
+    /// Nil when ready. After an exposure the wheel can advance one frame by hand.
+    private var woundFraction: Double?
+    var needsWinding: Bool { woundFraction != nil }
+    /// Total frames advanced by the shutter so the body can animate just the remaining travel.
+    private(set) var automaticWinding = 0.0
+
+    @discardableResult func wind(by amount: Double) -> Bool {
+        guard let woundFraction, amount != 0 else { return false }
+        let next = woundFraction + abs(amount)
+        self.woundFraction = next >= 1 ? nil : next
+        return true
+    }
+    var flashOn = false {
+        didSet { if flashOn != oldValue { chargeFlash() } }
+    }
+    /// True while an old camera's flash is still charging. The lamp shows its progress.
+    private(set) var flashIsCharging = false
+    var dateStampOn = true
+    /// Framing lines over the screen, as a compact's menu offers.
+    var showsGrid = false
+    /// The battery, counter and other readouts over the screen. The middle button clears them away.
+    var showsReadouts = true
+
+    /// Everything back as the camera was when picked up.
+    func resetSettings() async {
+        zoom = 1
+        flashOn = false
+        showsGrid = false
+        showsReadouts = true
+        if isFront { await flipCamera() }
+    }
+    var zoom: CGFloat = 1 {
+        didSet {
+            let clamped = min(4, max(1, zoom))
+            if clamped != zoom { zoom = clamped; return }
+            finderSample = nil
+            let hardware = hardware
+            Task { await hardware.setZoom(clamped) }
+        }
+    }
+    /// Pixel size of the screen the live view is drawn into.
+    var lcdSize = CGSize(width: 640, height: 480)
+
+    private let hardware: any CameraCapturing
+    private let library: PhotoLibrary
+    private let recorder: any MovieRecording
+    private let reviewDuration: Duration
+    private let timerTick: Duration
+    private let failureDuration: Duration
+    private let holdDelay: Duration
+    private let flashCharge: Duration
+    private var charging: Task<Void, Never>?
+    /// A committed swipe borrows one frame from the live stream for the incoming finder.
+    private var incoming: (camera: CameraSpec, image: CIImage?)?
+    private var choseCamera = false
+    private let defaults: UserDefaults
+    private let renderer = LookRenderer()
+    private var liveView: Task<Void, Never>?
+    private var soundFeed: Task<Void, Never>?
+    private var lifecycle: Task<Void, Never>?
+    private var wanted = false
+    private var running = false
+    /// A delayed shutter release belongs only to the opening it began in.
+    private var session = 0
+    private var save: Task<Void, Never>?
+    private var hold: Task<Void, Never>?
+    private var buttonIsDown = false
+    /// The stretch of time whose sound goes into the video being made.
+    private let soundWindow = OSAllocatedUnfairLock<(url: URL, from: CMTime, until: CMTime)?>(initialState: nil)
+    /// Setup may succeed even when the microphone sends no samples.
+    private var micStarted = true
+    /// Said once each time the app is opened, not after every video: whoever turned it off knows.
+    private var saidNoSound = false
+    private var lastRelease: Date?
+    private var recordingURL: URL?
+    // The frame reader is serial. At release at most one frame is between
+    // admission and the end of its write, including the encoder's retry loop.
+    @ObservationIgnored private var movieFramePending = false
+    @ObservationIgnored private var frameDrain: CheckedContinuation<Void, Never>?
+    /// True between deciding to record and the recording being under way.
+    private var startingRecording = false
+    private var recordingCamera = ""
+    private var liveFrameNumber: UInt64 = 0
+    // Only the last displayed, ungraded video buffer. Meter once per shutter
+    // press off the main thread, never once per video frame.
+    @ObservationIgnored private var finderSample: (frame: CameraFrame, shown: ContinuousClock.Instant)?
+
+    init(camera: any CameraCapturing, library: PhotoLibrary,
+         reviewDuration: Duration = .milliseconds(1500), timerTick: Duration = .seconds(1),
+         failureDuration: Duration = .seconds(2), holdDelay: Duration = .milliseconds(350),
+         flashCharge: Duration = .milliseconds(1800),
+         recorder: any MovieRecording = MovieWriter(), defaults: UserDefaults = .shelf,
+         isolatedLineup: CameraLineup = .standard) {
+        self.defaults = defaults
+        // A model given its own settings keeps its own finds, so a test run never adds to the app's.
+        let finds = defaults === UserDefaults.shelf ? Finds.shared : Finds(defaults: defaults, lineup: isolatedLineup)
+        self.finds = finds
+        self.settings = defaults === UserDefaults.shelf ? .shared : CameraDefaults(defaults: defaults)
+        self.camera = finds.lastCamera
+        self.hardware = camera
+        #if DEBUG
+        if defaults.bool(forKey: "flashOn") { flashOn = true }   // `-flashOn YES`, for screenshots
+        #endif
+        self.library = library
+        self.recorder = recorder
+        self.reviewDuration = reviewDuration
+        self.timerTick = timerTick
+        self.failureDuration = failureDuration
+        self.holdDelay = holdDelay
+        self.flashCharge = flashCharge
+    }
+
+    /// Starts an old camera's flash charging, if it is on and this is that kind of camera.
+    private func chargeFlash() {
+        charging?.cancel()
+        guard flashOn, camera.flashCharges else { flashIsCharging = false; return }
+        flashIsCharging = true
+        charging = Task { [weak self, flashCharge] in
+            try? await Task.sleep(for: flashCharge)
+            guard !Task.isCancelled else { return }
+            self?.flashIsCharging = false
+        }
+    }
+
+    // MARK: Choosing a camera
+
+    var canSwipeCamera: Bool {
+        wanted && running && (status == .ready || status == .reviewing) && !buttonIsDown && !startingRecording
+    }
+
+    /// A handoff that arrives during the drag must not change its neighbours.
+    /// Once the shot is safe, swiping can dismiss its review just like another
+    /// shutter press. A late review render must never cover the next finder.
+    func beganCameraSwipe() {
+        // Remember the user's choice even if the capture session is still starting.
+        choseCamera = true
+        if status == .reviewing && canSwipeCamera {
+            reviews += 1
+            status = .ready
+        }
+    }
+
+    func prepareFinder(for target: CameraSpec) {
+        guard canSwipeCamera, target.id != camera.id, finds.permits(target) else { return }
+        incoming = (target, nil)
+    }
+
+    func cancelFinderPreparation() { incoming = nil }
+
+    /// The Lock Screen may already be showing a cached camera when the app
+    /// answers. A switch, a countdown or a shutter press takes priority.
+    @discardableResult func acceptLateHandoff(_ context: CaptureContext) -> Bool {
+        guard status == .starting || status == .ready, !choseCamera, incoming == nil,
+              frameCount == 0, !buttonIsDown, lastRelease == nil, !startingRecording,
+              timerRemaining == nil, !isFront, zoom == 1, !flashOn, dateStampOn else { return false }
+        finds.install(context)
+        settings.reload()
+        let target = finds.lastCamera.id
+        if target != camera.id { select(target) }
+        return true
+    }
+
+    /// Matches the shared flash setting on the included cameras. A drag
+    /// or tap never changes the colour settings saved in the bag.
+    func setPackFlash(_ on: Bool, for body: PackCamera) {
+        guard camera.id == body.rawValue, camera.hasFlash, flashOn != on,
+              status == .ready || status == .reviewing, !buttonIsDown, !startingRecording else { return }
+        choseCamera = true
+        flashOn = on
+        Feedback.detent(on: body)
+    }
+
+    /// Picks up a different camera. Ignored while a picture or a video is being taken.
+    func select(_ id: String) {
+        defer { incoming = nil }
+        guard status != .saving, status != .recording, !startingRecording, !buttonIsDown else { return }
+        let selected = CameraCatalog.camera(id: id)
+        guard finds.permits(selected) else { return }
+        choseCamera = true
+        camera = selected
+        finderSample = nil
+        // A camera picked up is ready to shoot: its film is found already wound on. Winding is for between pictures.
+        woundFraction = nil
+        finds.pickedUp(camera)
+        timerRemaining = nil
+        // Nothing wearing the last camera's look stays on this camera's screen.
+        lcdImage = incoming?.camera.id == camera.id ? incoming?.image : nil
+        chargeFlash()
+        if status == .reviewing { status = .ready }
+    }
+
+    /// Moves along the drawer by `offset` cameras, wrapping at the ends.
+    func step(_ offset: Int) {
+        select(finds.camera(after: camera.id, by: offset).id)
+    }
+
+    /// Switches between the camera facing away and the one facing you.
+    func flipCamera() async {
+        guard status == .ready, canSwipeCamera else { return }
+        choseCamera = true
+        let startedIn = session
+        let wantFront = !isFront
+        do {
+            try await hardware.setFront(wantFront)
+            finderSample = nil
+            isFront = await hardware.isFront
+            await hardware.setZoom(zoom)
+            supportsRAW = await hardware.supportsRAW
+        } catch {
+            // A delayed lens error must not replace .recording or .saving.
+            guard startedIn == session, status == .ready, canSwipeCamera else { return }
+            fail("Camera error")
+        }
+    }
+
+    // MARK: Coming and going
+
+    /// The camera screen is showing: ask for the camera if needed and start the live view.
+    /// Safe to call repeatedly; a camera that is already running is left alone.
+    func appear() async {
+        if !wanted { woundFraction = nil }
+        wanted = true
+        #if !LOCKSCREEN
+        PrintLocation.shared.start()
+        #endif
+        await reconcile()
+    }
+
+    /// The camera screen has gone: stop the camera, but only after any picture or video being taken is safely stored.
+    func disappear() async {
+        wanted = false
+        session += 1
+        finderSample = nil
+        incoming = nil
+        #if !LOCKSCREEN
+        PrintLocation.shared.stop()
+        #endif
+        timerRemaining = nil
+        hold?.cancel()
+        buttonIsDown = false
+        // The session queue can finish adding the microphone after cancellation.
+        // Let the same task take it off again before stopping the camera.
+        if startingRecording { await hold?.value }
+        else if status == .recording { await endRecording(allowStill: false) }
+        await reconcile()
+    }
+
+    /// Start and stop requests run one at a time, in order, each acting on what is wanted by the time it runs.
+    private func reconcile() async {
+        let previous = lifecycle
+        let step = Task { [weak self] in
+            await previous?.value
+            await self?.applyWanted()
+        }
+        lifecycle = step
+        await step.value
+    }
+
+    private func applyWanted() async {
+        if wanted, !running {
+            var access = await hardware.access()
+            if access == .undetermined { access = await hardware.requestAccess() }
+            guard wanted else { return }
+            guard access == .allowed else { status = .permissionNeeded; return }
+            await hardware.askForEverythingElse()
+            guard wanted else { return }
+            do {
+                try await hardware.start()
+            } catch {
+                status = .failed("Camera error")
+                return
+            }
+            running = true
+            supportsRAW = await hardware.supportsRAW
+            isFront = await hardware.isFront
+            startLiveViewOnce()
+            status = .ready
+#if DEBUG
+            if defaults.bool(forKey: "showRecording") { status = .recording; recordingSince = .now }   // `-showRecording YES`, for screenshots
+#endif
+        } else if !wanted, running {
+            await save?.value
+            // Closed again while the shot was saving: keep the camera going.
+            guard !wanted else { return }
+            await hardware.stop()
+            running = false
+            status = .starting
+        }
+    }
+
+    // MARK: Live view
+
+    /// One reader for the life of the model. The frame stream ends for good if its reader is cancelled,
+    /// so it is never restarted; frames are simply ignored while the camera is not showing.
+    /// Each frame is given its look off the main thread, once, and handed over as a finished picture.
+    private func startLiveViewOnce() {
+        guard liveView == nil else { return }
+        let hardware = hardware, recorder = recorder, live = LiveRenderer()
+        liveView = Task.detached(priority: .userInitiated) { [weak self] in
+            for await frame in hardware.frames {
+                guard let self else { return }
+                guard let job = await self.liveJob() else { continue }
+                let picture = await live.render(frame, job)
+                await self.receive(picture, for: job, frame: frame)
+            }
+        }
+        soundFeed = Task.detached { [soundWindow] in
+            for await chunk in hardware.audio {
+                // The phone's own start and stop chimes are for whoever is holding it, not for the video.
+                let time = chunk.presentationTimeStamp
+                guard let window = soundWindow.withLock({ $0 }),
+                      time >= window.from, time < window.until else { continue }
+                await recorder.appendAudio(chunk, to: window.url)
+            }
+        }
+    }
+
+    private func liveJob() -> LiveRenderer.Job? {
+        guard wanted, running, status == .ready || status == .saving || status == .recording else { return nil }
+        liveFrameNumber &+= 1
+        // Keep the outgoing picture visible. Once the first new frame is ready, resume as usual.
+        let target = status == .ready && incoming?.image == nil ? incoming?.camera ?? camera : camera
+        let stamp = dateStampOn && target.hasDateStamp ? Date.now : nil
+        let own = settings.edits(for: target.id)
+        let clip = status == .recording ? recordingURL : nil
+        if clip != nil { movieFramePending = true }
+        return LiveRenderer.Job(look: target.look, size: status == .recording ? Self.videoSize : lcdSize,
+                                request: RenderRequest(flashFired: false, dateStamp: stamp, seed: liveFrameNumber &* 7919,
+                                                       effect: own?.effect ?? 0, movieFrame: status == .recording ? liveFrameNumber : nil,
+                                                       balanceBacklight: true),
+                                light: own, recording: clip, session: session)
+    }
+
+    /// Keep the last admitted video frame even if the shutter has since
+    /// lifted or the drawer has opened. No new frames enter a closing clip.
+    private func receive(_ picture: CGImage?, for job: LiveRenderer.Job, frame: CameraFrame) async {
+        if let url = job.recording {
+            defer {
+                movieFramePending = false
+                frameDrain?.resume()
+                frameDrain = nil
+            }
+            guard url == recordingURL, let picture else { return }
+            if wanted, status == .recording { lcdImage = CIImage(cgImage: picture) }
+            await recorder.append(picture, at: frame.time, to: url)
+            return
+        }
+        guard let picture, job.session == session, wanted, running,
+              status == .ready || status == .saving || (status == .recording && recordingURL == nil) else { return }
+        guard job.look.id == camera.id else {
+            if canSwipeCamera, job.look.id == incoming?.camera.id {
+                incoming?.image = CIImage(cgImage: picture)
+            }
+            return
+        }
+        if status == .ready, !startingRecording, camera.cameraPack != nil {
+            finderSample = (frame, .now)
+        }
+        lcdImage = CIImage(cgImage: picture)
+    }
+
+    private func takeMeterReading(flash: Bool) -> Task<FinderLight?, Never>? {
+        defer { finderSample = nil }
+        guard !flash, let sample = finderSample,
+              sample.shown.duration(to: .now) < .milliseconds(400) else { return nil }
+        return Task.detached(priority: .userInitiated) { FinderLight.measure(sample.frame.image) }
+    }
+
+    private func drainMovieFrame() async {
+        guard movieFramePending else { return }
+        await withCheckedContinuation { frameDrain = $0 }
+    }
+
+    // MARK: The shutter
+
+    /// The shutter went down. A quick press takes a picture when it comes back up; holding it starts a video.
+    func shutterDown() {
+        // A picture still being shown on the screen never holds up the next one.
+        guard wanted, running, !buttonIsDown, !startingRecording else { return }
+        // Nor does a message: it gives way to the press. (It used to swallow a press of the button on the
+        // side of the phone, while a tap on the screen got through.)
+        if case .failed = status { status = .ready }
+        guard status == .ready || status == .reviewing else { return }
+        incoming = nil
+        buttonIsDown = true
+        hold = Task { [weak self, holdDelay] in
+            try? await Task.sleep(for: holdDelay)
+            guard !Task.isCancelled, let self, self.buttonIsDown else { return }
+            await self.beginRecording()
+        }
+    }
+
+    /// True while the shutter is held, or for a moment after it is let go. A plain tap that arrives in that
+    /// window has already been dealt with as a press and release, and must not take a second picture.
+    var shutterPressIsBeingHandled: Bool {
+        buttonIsDown || (lastRelease.map { Date().timeIntervalSince($0) < 0.5 } ?? false)
+    }
+
+    /// The shutter came back up: take the picture, or finish the video.
+    func shutterUp() async {
+        guard buttonIsDown else { return }
+        buttonIsDown = false
+        lastRelease = .now
+        // A normal release lets an in-flight start finish. Only leaving the camera cancels it.
+        if startingRecording { return }
+        hold?.cancel()
+        switch status {
+        case .recording: await endRecording()
+        case .failed(let message): clearFailureLater(message)
+        default: await shutter()
+        }
+    }
+
+    /// Takes a picture, stores it, shows it briefly, then returns to the live view.
+    func shutter() async {
+        guard wanted, !startingRecording else { return }
+        guard running else {
+            // The camera never started (or was refused). A press tries again instead of capturing.
+            await reconcile()
+            return
+        }
+        switch status {
+        // The last picture on the screen gives way at once: the next moment will not wait for it.
+        case .ready, .failed, .reviewing: break
+        default: return
+        }
+        if let woundFraction {
+            automaticWinding += 1 - woundFraction
+            self.woundFraction = nil
+        }
+        reviews += 1
+        status = .saving
+        let flash = flashOn && camera.hasFlash, stamp = dateStampOn && camera.hasDateStamp, cameraID = camera.id
+        let reading = takeMeterReading(flash: flash)
+        var saved: PhotoRecord?
+        var failure: String?
+        // An iPad held upright sees a tall picture, but the camera's finder showed the landscape middle of
+        // it. The print is that middle; the rest is kept, and "As shot" at the bench brings it back.
+        var finderCrop: Edits?
+        if Device.padUpright {
+            var crop = Edits()
+            crop.aspect = camera.fixedAspect ?? (4.0 / 3)
+            finderCrop = crop
+        }
+        // The camera's own settings go on the print as edits, so they can still be changed at the bench.
+        finderCrop = settings.starting(cameraID, with: finderCrop)
+        let work = Task { [hardware, library, finderCrop] in
+            // Facing you there is no flash lamp, so the whole screen is the flash: it goes white, the camera is
+            // given a moment to see by it, and then the picture is taken.
+            if flash, isFront {
+                screenFlash = true
+                try? await Task.sleep(for: screenFlashLead)
+            }
+            // In the dark the picture is gathered over a moment. The screen says so until it is safely taken.
+            if !flash, await hardware.needsHoldingStill { holdStill = true }
+            do {
+                let original = try await hardware.capture(flash: flash)
+                #if !LOCKSCREEN
+                let coordinate = PrintLocation.shared.coordinate
+                #else
+                let coordinate: (Double, Double)? = nil
+                #endif
+                do {
+                    saved = try await library.add(original: original.data, fileExtension: original.fileExtension,
+                                                  capturedAt: .now, cameraID: cameraID,
+                                                  flashFired: original.flashFired, dateStampOn: stamp, edits: finderCrop,
+                                                  coordinate: coordinate,
+                                                  finderLight: original.flashFired ? nil : await reading?.value)
+                } catch {
+                    failure = "Card error"
+                }
+            } catch {
+                failure = "Camera error"
+            }
+        }
+        save = work
+        await work.value
+        save = nil
+        // Put out the moment the picture is taken, not after it has been shown: the screen flash must never
+        // hide the picture, and a second picture taken meanwhile keeps its own.
+        holdStill = false
+        screenFlash = false
+
+        guard let record = saved else {
+            fail(failure ?? "Camera error")
+            return
+        }
+        Task(priority: .utility) { [library] in
+            try? await library.numberPrint(record.id)
+        }
+        frameCount += 1
+        exposures[cameraID, default: 0] += 1
+        if defaults === UserDefaults.shelf { Wear.tookPicture(with: cameraID) }
+        if camera.windsOn { woundFraction = 0 }
+        // A flash that fired has to charge again.
+        if flash { chargeFlash() }
+        if wanted, running { await review(record) }
+        else if status == .saving { status = .ready }
+    }
+
+    // MARK: Video
+
+    private func beginRecording() async {
+        guard wanted, running, status == .ready || status == .reviewing, !startingRecording else { return }
+        if status == .reviewing { status = .ready }
+        timerRemaining = nil
+        finderSample = nil
+        startingRecording = true
+        await prepareRecording()
+        startingRecording = false
+        // A release during setup still counts, even if the clip has no frames yet.
+        if status == .recording, !buttonIsDown { await endRecording() }
+    }
+
+    private func prepareRecording() async {
+        let url = FileManager.default.temporaryDirectory.appending(path: "recording-\(UUID().uuidString).mov")
+        // A video is steadied against shaking hands; stills are not, so the finder shows what they take in.
+        await hardware.setSteady(true)
+        guard !Task.isCancelled else { await hardware.setSteady(false); return }
+        do {
+            try await recorder.start(url: url)
+        } catch {
+            await hardware.setSteady(false)
+            guard !Task.isCancelled else { return }
+            if buttonIsDown { status = .failed("Recording error") }
+            else { fail("Recording error") }
+            return
+        }
+        if !Task.isCancelled {
+            micStarted = await hardware.startAudio()
+            if !micStarted { await recorder.omitAudio(for: url) }
+        }
+        guard !Task.isCancelled, wanted, running, status == .ready else {
+            await hardware.stopAudio()
+            _ = try? await recorder.finish()
+            await hardware.setSteady(false)
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        recordingURL = url
+        recordingCamera = camera.id
+        recordingSince = .now
+        // Sound is kept from just after the start chime has finished.
+        let from = CMClockGetTime(CMClockGetHostTimeClock()) + CMTime(seconds: 0.55, preferredTimescale: 600)
+        soundWindow.withLock { $0 = (url, from, .positiveInfinity) }
+        status = .recording
+    }
+
+    private enum RecordingResult {
+        case saved(RecordedMovie), noFrames, encoderFailed, storageFailed
+    }
+
+    private func endRecording(allowStill: Bool = true) async {
+        guard status == .recording else { return }
+        let startedIn = session
+        // And up to the moment before the stop chime.
+        soundWindow.withLock { $0?.until = CMClockGetTime(CMClockGetHostTimeClock()) }
+        status = .saving
+        let capturedAt = recordingSince ?? .now
+        let ran = Date().timeIntervalSince(capturedAt)
+        recordingSince = nil
+        // A simultaneous close must wait for the state transition too. Waiting
+        // just for the file move could let .ready overwrite .starting.
+        let work = Task {
+            let stored = await storeRecording(capturedAt: capturedAt)
+            await didFinishRecording(stored, ran: ran, allowStill: allowStill, startedIn: startedIn)
+        }
+        save = work
+        await work.value
+    }
+
+    private func storeRecording(capturedAt: Date) async -> RecordingResult {
+        await hardware.stopAudio()
+        await hardware.setSteady(false)
+        await drainMovieFrame()
+        let movie: RecordedMovie?
+        do {
+            movie = try await recorder.finish()
+        } catch {
+            return .encoderFailed
+        }
+        guard let movie else { return .noFrames }
+        guard let url = recordingURL else { return .storageFailed }
+        do {
+            _ = try await library.add(movieAt: url, duration: movie.duration, capturedAt: capturedAt, cameraID: recordingCamera)
+            return .saved(movie)
+        } catch {
+            return .storageFailed
+        }
+    }
+
+    private func didFinishRecording(_ stored: RecordingResult, ran: TimeInterval, allowStill: Bool, startedIn: Int) async {
+        save = nil
+        soundWindow.withLock { $0 = nil }
+        recordingURL = nil
+        switch stored {
+        case .noFrames where ran <= 1.5:
+            // A slow, careful press: held just long enough to start a video, let go before there was one.
+            // Whoever pressed wanted a picture, and gets it.
+            status = .ready
+            if allowStill, session == startedIn { await shutter() }
+        case .encoderFailed, .noFrames:
+            fail("Video lost")
+        case .saved(let movie):
+            frameCount += 1
+            // The pack cameras' take counters include saved clips.
+            if PackCamera(rawValue: recordingCamera) != nil { exposures[recordingCamera, default: 0] += 1 }
+            status = .ready
+            // Very short clips can fall entirely inside the muted start chime.
+            if !saidNoSound, !movie.hasAudio, !micStarted || movie.duration >= 1.5 {
+                saidNoSound = true
+                fail(micStarted ? "Video saved without sound" : "No sound: mic is off")
+            }
+        case .storageFailed:
+            fail("Card error")
+        }
+    }
+
+    // MARK: Review, timer, failures
+
+    /// Shows the newest picture on the screen for a moment.
+    func reviewLast() async {
+        guard status == .ready, let newest = await library.all().first(where: { !$0.isVideo }),
+              wanted, status == .ready, !startingRecording else { return }
+        await review(newest)
+    }
+
+    /// Counts down, then takes a picture. Pressing it again while counting cancels.
+    func selfTimer(seconds: Int) async {
+        if timerRemaining != nil { timerRemaining = nil; return }
+        guard wanted, status == .ready, !startingRecording else { return }
+        timerGeneration += 1
+        let generation = timerGeneration
+        timerRemaining = seconds
+        while let remaining = timerRemaining, remaining > 0 {
+            try? await Task.sleep(for: timerTick)
+            guard generation == timerGeneration, timerRemaining != nil else { return }
+            if Task.isCancelled { timerRemaining = nil; return }
+            timerRemaining = remaining - 1
+        }
+        guard timerRemaining != nil, running else { timerRemaining = nil; return }
+        timerRemaining = nil
+        await shutter()
+    }
+
+    private func review(_ record: PhotoRecord) async {
+        reviews += 1
+        let mine = reviews
+        finderSample = nil
+        status = .reviewing
+        let url = await library.originalURL(for: record)
+        // Developed off the main thread, so the shutter stays live while the last picture is got ready.
+        let renderer = renderer, size = lcdSize
+        let shown = await Task.detached(priority: .userInitiated) { () -> Developed? in
+            let request = record.renderRequest
+            let look = record.printLook
+            guard let original = try? renderer.develop(originalAt: url, longEdge: max(size.width, size.height),
+                                                        development: request.development(for: look)) else { return nil }
+            let prepared = LookRenderer.apply(record.edits, to: original, balanceBacklight: request.balanceBacklight)
+            let picture = renderer.preview(frame: prepared, look: look,
+                                           lcdSize: size, request: request, live: false)
+            // Drawn here, so nothing is left to decode on the main thread when it reaches the screen.
+            guard let drawn = LookRenderer.context.createCGImage(picture, from: picture.extent.integral) else { return nil }
+            return Developed(image: CIImage(cgImage: drawn))
+        }.value
+        // Another picture has been taken since: this one is no longer the one to show.
+        guard reviews == mine, status == .reviewing else { return }
+        if let shown { lcdImage = shown.image }
+        try? await Task.sleep(for: reviewDuration)
+        if reviews == mine, status == .reviewing { status = .ready }
+    }
+
+    /// A picture handed back from the thread that developed it.
+    private struct Developed: @unchecked Sendable { let image: CIImage }
+
+    private func fail(_ message: String) {
+        status = .failed(message)
+        clearFailureLater(message)
+    }
+
+    /// Shows an error for a moment, then gives the live view back.
+    private func clearFailureLater(_ message: String) {
+        Task { [weak self, failureDuration] in
+            try? await Task.sleep(for: failureDuration)
+            guard let self, self.running, self.status == .failed(message) else { return }
+            self.status = .ready
+        }
+    }
+}

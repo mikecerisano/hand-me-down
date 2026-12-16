@@ -1,0 +1,114 @@
+.filters,.pages{display:flex;align-items:center;gap:4px;margin:0 0 12px}
+.filters button{flex:1;background:#e4eae0;color:#1b5447;font-size:14px;padding:10px 4px}
+.filters button[aria-pressed=true]{color:#fffaf0;background:var(--green)}
+.pages{grid-column:1/-1;justify-content:center}
+#handoff{color:inherit;background:#faf7ee;width:min(94vw,450px);border:0;padding:12px 20px 22px;border-radius:18px;max-height:91dvh;overscroll-behavior:contain}
+#handoff::backdrop{background:#09231fc9}
+#handoff h2{font-size:21px;margin:0;letter-spacing:-.7px}
+#handoff .row{padding:0 0 16px}
+#handoff figure{margin:0;text-align:center;overflow-wrap:anywhere}
+#parcel .mat{padding:16px}
+#parcel canvas{display:block;width:min(90%,35dvh);height:auto;margin:auto;filter:drop-shadow(0 7px 6px #06110f77)}
+#parcel strong{font-size:23px;display:block;letter-spacing:-.8px;margin-top:14px}
+#parcel span{color:#49645a;font-size:15px}
+#handoff p,#transferNote{line-height:1.4;font-size:15px}
+#handoff .actions{flex-wrap:wrap;gap:7px}
+#handoff .actions button,#browseRecipe,#loadTransfer{flex:auto;font-size:15px;min-height:44px;padding:9px;background:#e4eae0;color:var(--green)}
+#handoff :is(#shareFile,#loadTransfer,#shareFile[hidden]+#downloadFile){color:white;background:var(--rust)}
+#browseRecipe,#loadTransfer{width:100%;margin:8px 0}
+#handoff textarea{height:78px;resize:none;font-size:16px;margin:8px 0 14px}
+#handoff button{min-height:40px}
+#handoff .row button{white-space:nowrap;padding:6px}
+#handoff button:focus-visible{outline-offset:1px}
+#transferNote:empty{display:none}
+#panel .row output{letter-spacing:-.35px}
+@media(max-width:820px),(max-width:960px) and (max-height:540px){
+ #transfer{display:none}
+ .filesOpen #save{border-radius:0}
+ .filesOpen #transfer{display:block;position:absolute;right:10px;width:170px;text-align:left;top:calc(96% + 86px);z-index:10;background:#fffdf7;padding:14px 16px;box-shadow:0 12px 16px #08282128;border-radius:0 0 9px 9px}
+ .filesOpen .actions :is(#open,#save,#transfer){height:44px;padding:10px 14px;font-size:15px}
+ .filesOpen #save{top:calc(96% + 44px)}
+ .filesOpen #transfer{top:calc(96% + 88px)}
+ .bench .tools button,.filters button{min-height:40px}
+ .desk{scroll-padding-bottom:45px}
+ #panel .row output{font-size:12px}
+}
+@media(min-width:600px) and (max-width:820px) and (min-height:541px){
+ header{padding:11px 20px}
+ header h1:after{content:"Camera Workshop";font-size:25px}
+ .actions button,#addBag,#bagOpen{font-size:15px;padding:11px}
+ .bench>.mat{height:min(36dvh,54vw)}
+ body.photoMode .bench>.mat{height:37dvh}
+ .bench .tools{padding:5px 5vw}
+ .bench .tools button{font-size:15px}
+ main .desk{padding:0 5vw 20px}
+ .drawer,.presets,.bodies{grid-template-columns:repeat(6,minmax(0,1fr));gap:9px}
+ #tabs button{font-size:18px;min-height:53px}
+ .grid button{font-size:15px}
+ .swatches{gap:16px}
+ .swatches button,.swatches input{width:40px;height:40px}
+}
+@media(min-width:821px) and (min-height:541px){
+ header{padding:14px 0;gap:8px}
+ .actions{gap:4px}
+ main{grid-template-columns:minmax(0,1fr) clamp(368px,43vw,474px);gap:clamp(24px,4vw,62px);margin-top:20px}
+ .desk{padding:0 6px 12px;max-height:calc(100dvh - 114px);overflow:auto;overscroll-behavior:contain;scroll-padding-top:54px}
+ #tabs{position:sticky;top:0;z-index:3;background:#faf7ee}
+ #tabs button{font-size:17px;padding-inline:3px;min-height:48px}
+ #partSize,#panel input[type=range]{min-height:28px}
+ .bench>.mat{padding:18px 4%}
+ .bench .stage{margin:clamp(19px,4dvh,56px) auto;max-width:calc((100dvh - 400px)*1.51);min-width:min(320px,100%)}
+ .bench .tools{gap:7px;margin-top:12px}
+ .bench .tools button{padding:11px}
+ .status:not(:empty){position:sticky;bottom:0;pointer-events:none;background:#fff4db;padding:10px;z-index:1;border-radius:8px}
+ .swatches{justify-content:space-between;gap:3px}
+ footer{margin-top:12px}
+ @media(max-width:1100px){
+   header h1{font-size:22px;letter-spacing:-.9px;gap:7px}
+   header h1 img{width:36px}
+   .actions button,#bagOpen,#addBag{font-size:14px;padding:11px 8px}
+   main{grid-template-columns:1fr 1fr;gap:4vw}
+   #panel .grid button{font-size:13px}
+   .bench .tools button{padding:10px 8px;font-size:13px}
+   #hint{font-size:14px}
+ }
+ @media(max-height:780px){
+   .bench .stage{margin:17px auto;max-width:calc((100dvh - 333px)*1.51)}
+   .bench>.mat{padding:12px 5%}
+   .bench .note{font-size:13px}
+ }
+}
+@media(min-width:600px) and (max-width:820px) and (min-height:541px){
+ .bodies{grid-template-columns:repeat(4,minmax(0,1fr))}
+ .bodies button canvas.mini{width:72%}
+}
+@media(min-width:821px) and (min-height:541px){
+ .photoMode:is([data-panel="Film"],[data-panel="Lens"]) .bench>.mat{padding:0;overflow:hidden;background:#102421}
+ .photoMode:is([data-panel="Film"],[data-panel="Lens"]) .bench .toggle{display:none}
+ .photoMode:is([data-panel="Film"],[data-panel="Lens"]) .stage{width:100%;max-width:none;min-width:0;margin:0;aspect-ratio:1.25;max-height:calc(100dvh - 262px)}
+ .photoMode:is([data-panel="Film"],[data-panel="Lens"]) #print{width:100%!important;inset:0;display:grid;place-items:center;transform:none;box-shadow:none;background:none;padding:0}
+ .photoMode:is([data-panel="Film"],[data-panel="Lens"]) #photo{position:absolute;width:auto;max-width:100%;max-height:100%;height:auto}
+ .photoMode:is([data-panel="Film"],[data-panel="Lens"]) #caption{display:none}
+ .photoMode:is([data-panel="Film"],[data-panel="Lens"]) #print:before{display:none}
+ .photoMode:is([data-panel="Film"],[data-panel="Lens"]) #hint{padding:12px}
+ body[data-panel="Parts"]:not(.photoMode) #zoomPart{display:inline-flex}
+ .detail .bench .mat{overflow:hidden;isolation:isolate}
+ .detail .stage{transform:scale(2)}
+ .detail .toggle,.detail #hint{position:relative;z-index:1}
+ .detail #hint{visibility:hidden}
+}
+/* Keep the fitted print exactly the same size while the renderer changes resolution. */
+@media(max-width:820px),(max-width:960px) and (max-height:540px){
+ .photoMode #print{container-type:size}
+ .photoMode #print #photo{width:min(100cqw,calc(100cqh * var(--print-ratio)));max-height:100%;height:auto}
+}
+@media(min-width:821px) and (min-height:541px){
+ .photoMode:is([data-panel="Film"],[data-panel="Lens"]) #print{container-type:size}
+ .photoMode:is([data-panel="Film"],[data-panel="Lens"]) #print #photo{width:min(100cqw,calc(100cqh * var(--print-ratio)));max-height:100%;height:auto}
+}
+@media(min-width:821px) and (max-width:1180px) and (min-height:541px){
+ body[data-panel="Parts"] #proofs{display:none}
+}
+#handoff.fromLink #receiveTools,#handoff.fromLink .filters{display:none}
+#handoff.fromLink #parcel{margin-top:4px}
+#handoff.fromLink #loadTransfer{margin-top:18px}

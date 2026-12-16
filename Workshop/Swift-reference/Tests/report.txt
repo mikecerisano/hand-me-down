@@ -1,0 +1,3 @@
+112 render comparisons across 6856508 pixels
+0 differing channels. Largest absolute error 0
+118 invalid or unsupported inputs and 5 invalid frames rejected

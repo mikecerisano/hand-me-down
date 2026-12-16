@@ -1,0 +1,85 @@
+{
+  "format": "handmedown-workshop-5",
+  "name": "Belmont",
+  "body": "Studio",
+  "finish": "Aluminium",
+  "shell": "#b99a62",
+  "accent": "#371711",
+  "shutter": "Round",
+  "detail": "Plain",
+  "frame": "1:1",
+  "palette": "Silver",
+  "exposure": 0,
+  "contrast": 52,
+  "shadows": 8,
+  "highlights": -14,
+  "warmth": -18,
+  "tint": -8,
+  "saturation": 8,
+  "fade": 7,
+  "grain": 38,
+  "bloom": 26,
+  "halation": 12,
+  "vignette": 45,
+  "by": "",
+  "parts": [
+    {
+      "kind": "Finder",
+      "x": 717,
+      "y": 432,
+      "size": 104,
+      "shape": "Square"
+    },
+    {
+      "kind": "Shutter",
+      "x": 188,
+      "y": 654,
+      "size": 103
+    },
+    {
+      "kind": "Badge",
+      "x": 720,
+      "y": 90,
+      "size": 100
+    },
+    {
+      "kind": "Meter",
+      "x": 190,
+      "y": 332,
+      "size": 100
+    },
+    {
+      "kind": "ISO",
+      "x": 172,
+      "y": 135,
+      "size": 100
+    },
+    {
+      "kind": "Lever",
+      "x": 182,
+      "y": 479,
+      "size": 100
+    },
+    {
+      "kind": "Rivet",
+      "x": 1117,
+      "y": 74,
+      "size": 100
+    },
+    {
+      "kind": "Rivet",
+      "x": 1117,
+      "y": 714,
+      "size": 100
+    },
+    {
+      "kind": "Lamp",
+      "x": 317,
+      "y": 135,
+      "size": 100
+    }
+  ],
+  "flare": "Blue",
+  "streak": 0,
+  "span": 55
+}

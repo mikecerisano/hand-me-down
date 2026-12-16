@@ -1,0 +1,1227 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HandMeDown workshop 5",
+  "type": "object",
+  "properties": {
+    "format": {
+      "const": "handmedown-workshop-5"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 22,
+      "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f\\u202a-\\u202e\\u2066-\\u2069]+$"
+    },
+    "body": {
+      "enum": [
+        "Compact",
+        "Instant",
+        "Rangefinder",
+        "Cinema",
+        "Dive",
+        "Toy",
+        "Studio",
+        "VHS"
+      ]
+    },
+    "finish": {
+      "enum": [
+        "Enamel",
+        "Aluminium",
+        "Rubber"
+      ]
+    },
+    "shell": {
+      "type": "string",
+      "pattern": "^#[0-9a-fA-F]{6}$"
+    },
+    "accent": {
+      "type": "string",
+      "pattern": "^#[0-9a-fA-F]{6}$"
+    },
+    "shutter": {
+      "enum": [
+        "Round",
+        "Pill",
+        "Square"
+      ]
+    },
+    "detail": {
+      "enum": [
+        "Stripes",
+        "Tape",
+        "Plain"
+      ]
+    },
+    "frame": {
+      "enum": [
+        "4:3",
+        "1:1",
+        "2.39:1"
+      ]
+    },
+    "palette": {
+      "enum": [
+        "Colour",
+        "Silver",
+        "Sepia"
+      ]
+    },
+    "exposure": {
+      "type": "integer",
+      "minimum": -20,
+      "maximum": 20
+    },
+    "contrast": {
+      "type": "integer",
+      "minimum": -100,
+      "maximum": 100
+    },
+    "shadows": {
+      "type": "integer",
+      "minimum": -100,
+      "maximum": 100
+    },
+    "highlights": {
+      "type": "integer",
+      "minimum": -100,
+      "maximum": 100
+    },
+    "warmth": {
+      "type": "integer",
+      "minimum": -100,
+      "maximum": 100
+    },
+    "tint": {
+      "type": "integer",
+      "minimum": -100,
+      "maximum": 100
+    },
+    "saturation": {
+      "type": "integer",
+      "minimum": -100,
+      "maximum": 100
+    },
+    "fade": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "grain": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "bloom": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "halation": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 200
+    },
+    "vignette": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "flare": {
+      "enum": [
+        "Blue",
+        "Amber",
+        "White"
+      ]
+    },
+    "streak": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "span": {
+      "type": "integer",
+      "minimum": 10,
+      "maximum": 100
+    },
+    "by": {
+      "anyOf": [
+        {
+          "const": ""
+        },
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f\\u202a-\\u202e\\u2066-\\u2069]+$"
+        }
+      ]
+    },
+    "parts": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 24,
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Finder"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 55,
+                "maximum": 135
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              },
+              "shape": {
+                "enum": [
+                  "Square",
+                  "Wide"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Shutter"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 75,
+                "maximum": 165
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Badge"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 65,
+                "maximum": 145
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Dial"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 65,
+                "maximum": 140
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Zoom"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 80,
+                "maximum": 140
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Flash"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 80,
+                "maximum": 145
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Timer"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 80,
+                "maximum": 150
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Flip"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 80,
+                "maximum": 150
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Play"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 80,
+                "maximum": 150
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Speaker"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 70,
+                "maximum": 170
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Counter"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 75,
+                "maximum": 155
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Grip"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 65,
+                "maximum": 140
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Eyepiece"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 70,
+                "maximum": 135
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Screw"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 85,
+                "maximum": 145
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Slot"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 65,
+                "maximum": 165
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Grid"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 80,
+                "maximum": 150
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Wheel"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 75,
+                "maximum": 150
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Lamp"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 85,
+                "maximum": 165
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Meter"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 68,
+                "maximum": 150
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Rewind"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 70,
+                "maximum": 142
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Lever"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 70,
+                "maximum": 160
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Shoe"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 70,
+                "maximum": 135
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Latch"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 70,
+                "maximum": 155
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Strap"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 70,
+                "maximum": 145
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Level"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 72,
+                "maximum": 150
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Grille"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 70,
+                "maximum": 140
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Flashbulb"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 70,
+                "maximum": 160
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Tally"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 70,
+                "maximum": 180
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Record"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 78,
+                "maximum": 145
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Focus"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 75,
+                "maximum": 155
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Cassette"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 70,
+                "maximum": 155
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Date"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 75,
+                "maximum": 156
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "ISO"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 76,
+                "maximum": 150
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "Rivet"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 65,
+                "maximum": 160
+              },
+              "x": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 1180
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 20,
+                "maximum": 770
+              }
+            },
+            "required": [
+              "kind",
+              "size",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      }
+    }
+  },
+  "required": [
+    "format",
+    "name",
+    "body",
+    "finish",
+    "shell",
+    "accent",
+    "shutter",
+    "detail",
+    "frame",
+    "palette",
+    "exposure",
+    "contrast",
+    "shadows",
+    "highlights",
+    "warmth",
+    "tint",
+    "saturation",
+    "fade",
+    "grain",
+    "bloom",
+    "halation",
+    "vignette",
+    "by",
+    "parts",
+    "flare",
+    "streak",
+    "span"
+  ],
+  "additionalProperties": false,
+  "description": "Structural checks only. Run Recipe.check for part spacing and dynamic fit."
+}

@@ -1,0 +1,85 @@
+{
+  "format": "handmedown-workshop-5",
+  "name": "Pier 88",
+  "body": "Cinema",
+  "finish": "Rubber",
+  "shell": "#50565d",
+  "accent": "#ef4739",
+  "shutter": "Square",
+  "detail": "Tape",
+  "frame": "2.39:1",
+  "palette": "Colour",
+  "exposure": 0,
+  "contrast": 22,
+  "shadows": 8,
+  "highlights": -14,
+  "warmth": 15,
+  "tint": -8,
+  "saturation": 8,
+  "fade": 7,
+  "grain": 36,
+  "bloom": 24,
+  "halation": 106,
+  "vignette": 23,
+  "by": "",
+  "parts": [
+    {
+      "kind": "Finder",
+      "x": 422,
+      "y": 497,
+      "size": 106,
+      "shape": "Wide"
+    },
+    {
+      "kind": "Shutter",
+      "x": 1001,
+      "y": 172,
+      "size": 143
+    },
+    {
+      "kind": "Badge",
+      "x": 304,
+      "y": 116,
+      "size": 115
+    },
+    {
+      "kind": "Tally",
+      "x": 689,
+      "y": 66,
+      "size": 100
+    },
+    {
+      "kind": "Counter",
+      "x": 686,
+      "y": 173,
+      "size": 100
+    },
+    {
+      "kind": "Grille",
+      "x": 1000,
+      "y": 417,
+      "size": 100
+    },
+    {
+      "kind": "Focus",
+      "x": 1000,
+      "y": 561,
+      "size": 100
+    },
+    {
+      "kind": "Flash",
+      "x": 1000,
+      "y": 695,
+      "size": 100
+    },
+    {
+      "kind": "Level",
+      "x": 417,
+      "y": 233,
+      "size": 100
+    }
+  ],
+  "flare": "Blue",
+  "streak": 82,
+  "span": 81
+}

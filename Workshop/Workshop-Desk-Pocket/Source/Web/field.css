@@ -1,0 +1,97 @@
+
+.phone{display:none}
+.bodies,.presets{grid-template-columns:repeat(4,minmax(0,1fr))}
+.bodies button,.presets button{font-size:14px}
+.bodies canvas.mini,#panel .presets .mini{width:85%}
+.librarySwitch{display:flex;gap:5px;margin:16px 0 12px;border-bottom:1px solid var(--line)}
+.librarySwitch button[aria-pressed=true]{color:var(--rust);box-shadow:inset 0 -3px var(--rust);border-radius:0}
+.drawer button{overflow-wrap:anywhere}
+
+@media(max-width:820px),(max-width:960px) and (max-height:540px){
+ html,body{margin:0;overflow:hidden;height:100%}
+ body{height:100dvh;display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+ header,main{width:100%;max-width:none}
+ header{padding:7px 12px;display:flex;flex-wrap:nowrap;gap:5px;position:relative}
+ header h1{font-size:0;gap:0;width:auto}
+ header h1 img{display:block;width:32px}
+ header h1:after{content:"Workshop";font-size:19px;margin-left:7px;letter-spacing:-.9px}
+ .actions{width:auto;display:flex;gap:4px;flex-wrap:nowrap}
+ .phone{display:inline-flex;align-items:center;justify-content:center}
+ #save,#open,#proofs,#privacy,body:not(.filesOpen) #save,footer{display:none}
+ .filesOpen #open,.filesOpen #save{display:block;position:absolute;right:10px;width:170px;text-align:left;top:96%;z-index:10;background:#fffdf7;padding:14px 16px;box-shadow:0 9px 22px #08282140;border-radius:9px 9px 0 0}
+ .filesOpen #save{top:calc(96% + 42px);border-radius:0 0 9px 9px}
+ .actions button,#bagOpen,#addBag{padding:10px 8px;font-size:13px;white-space:nowrap}
+ main{display:flex;flex-direction:column;gap:0;flex:1;min-height:0;margin:0;align-items:stretch}
+ main .bench{position:relative;top:auto;padding:0;z-index:1;min-height:0;flex-shrink:0}
+ .bench>.mat{display:flex;align-items:center;justify-content:center;padding:0;border-radius:0;height:clamp(148px,26dvh,245px);position:relative;overflow:hidden}
+ .bench .stage{margin:0;width:auto;max-width:94%;height:88%;aspect-ratio:1200/790;flex:none}
+ .bench .toggle,.bench #hint{display:none}
+ .bench .tools,.bench:has(#back.editing) .tools{display:flex;flex-wrap:nowrap;gap:3px;margin:0;padding:4px 8px;justify-content:space-between;background:#e9eadf;border-bottom:1px solid var(--line)}
+ .bench .tools button{font-size:13px;border:none;min-height:36px;border-radius:7px;padding:6px 9px;white-space:nowrap}
+ #expand{background:var(--green);color:white}
+ #rollOpen{background:transparent;color:var(--green);box-shadow:none}
+ body:not(.photoMode) #compare,body:not(.photoMode) #pick,body:not(.photoMode) #cat,body.photoMode #stepBack,body.photoMode #rollOpen{display:none}
+ body.photoMode .bench>.mat{background:#102421;height:clamp(167px,31dvh,320px)}
+ .photoMode .bench .stage{height:100%;max-width:100%;width:100%;aspect-ratio:auto}
+ .photoMode #print{width:100%!important;height:100%;padding:0;background:transparent;transform:none;box-shadow:none;display:grid;place-items:center}
+ .photoMode #photo{width:auto;height:auto;max-width:100%;max-height:100%;position:absolute}
+ #print:before,#caption{display:none}
+ .photoMode:is([data-panel="Body"],[data-panel="Parts"]) .toggle{display:flex;position:absolute;bottom:8px;left:8px;z-index:2}
+ .photoMode:is([data-panel="Body"],[data-panel="Parts"]) #paper{display:none}
+ main .desk{overflow:auto;flex:1;min-height:0;padding:0 14px 12px;overscroll-behavior:contain;scroll-padding-top:54px}
+ #tabs{position:sticky;z-index:2;top:0;background:#faf7ee}
+ #tabs button{font-size:16px;min-height:45px}
+ #panel{margin:13px 0}
+ #panel .row{min-height:43px}
+ #panel input[type=range]{min-height:28px}
+ .partHead select{min-height:42px}
+ .drawer,.presets,.bodies{grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
+ .grid button,.drawer button{font-size:12px}
+ .drawer button{padding-inline:1px}
+ .drawer button canvas{width:90%}
+ #panel:has(#by) .label{font-size:14px}
+ .bench .tools:has(#cat:not([hidden])) button{font-size:12px;padding-inline:5px}
+ .full header,.full #tabs,.full .bench .tools #pick,.full .bench #rollOpen,.full .bench #cat{display:none}
+ .full .bench>.mat{height:min(68vw,46dvh)}
+ .full .bench .stage{height:auto;width:95%;max-width:min(95%,65dvh)}
+ .full.photoMode .bench>.mat{height:min(93vw,53dvh)}
+ .full.photoMode .bench .stage{height:100%;width:100%;max-width:none}
+ .full .desk{scroll-padding-top:10px}
+ body[data-panel="Recipe"] .bench{display:none}
+ body[data-panel="Recipe"] #proofs{display:block}
+ .status:not(:empty){position:sticky;bottom:0;pointer-events:none;background:#fff4db;padding:10px;z-index:1;border-radius:8px}
+ @media(max-width:375px){
+   header h1:after{display:none}
+   .drawer,.presets,.bodies{grid-template-columns:repeat(3,minmax(0,1fr))}
+   .bench .tools button{font-size:12px;padding:6px}
+   .swatches{gap:6px}
+ }
+ @media(orientation:landscape) and (max-height:540px){
+   body:not([data-panel="Recipe"]) main{display:grid;grid-template-columns:minmax(0,1fr) minmax(310px,44%);height:100%;overflow:hidden}
+   body:not([data-panel="Recipe"]) .bench{display:flex;flex-direction:column}
+   .bench>.mat,.full .bench>.mat,.photoMode .bench>.mat,.full.photoMode .bench>.mat{height:auto;flex:1;min-height:0}
+   .bench .stage,.full .bench .stage{height:auto;width:93%;max-width:min(93%,calc((100dvh - 128px)*1.51))}
+   .full .bench .stage{max-width:min(93%,calc((100dvh - 76px)*1.51))}
+   .photoMode .bench .stage{width:100%;height:100%;max-width:100%}
+   .desk{max-height:100%}
+   .drawer,.presets,.bodies{grid-template-columns:repeat(3,minmax(0,1fr))}
+ }
+}
+#flareTypes{grid-template-columns:repeat(4,minmax(0,1fr))}
+#zoomPart{display:none}
+@media(max-width:820px),(max-width:960px) and (max-height:540px){
+ .full[data-panel="Parts"] #zoomPart{display:inline-flex}
+ .full.detail .stage{transform:scale(2)}
+ .full.detail #selection{outline-width:1px;box-shadow:0 0 0 2px #112f30aa}
+ .full.detail #selection:after{transform:scale(.65)}
+ .bench>.mat{height:clamp(145px,22dvh,215px)}
+ body.photoMode .bench>.mat{height:clamp(154px,27dvh,265px)}
+ body.full.photoMode .bench>.mat{height:min(86vw,51dvh)}
+
+ #panel .row span{font-size:15px}
+ body:has(input[type=text]:focus):not(.full) .bench{display:none}
+ #feedback{margin-top:8px}
+ @media(orientation:landscape) and (max-height:540px){
+   body .bench>.mat,body.full.photoMode .bench>.mat,body.photoMode .bench>.mat{height:auto}
+ }
+}

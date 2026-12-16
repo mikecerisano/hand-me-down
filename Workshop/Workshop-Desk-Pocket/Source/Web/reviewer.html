@@ -1,0 +1,47 @@
+<!doctype html><html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Workshop review · HandMeDown</title><link rel="stylesheet" href="style.css">
+<style>
+#openReview,#sendBack{background:#1b5447;color:white}
+#entry{overflow-wrap:anywhere}#entry h2{font-size:30px;margin:0}
+#art{width:100%;filter:drop-shadow(0 10px 8px #031815ad);margin:6% auto 4%}
+#resultPrint{width:100%;display:block}
+#paperDesk{width:76%;padding:12px;background:#fffefa;box-shadow:2px 4px 9px #06242166;transform:rotate(-2deg);margin:7% auto}
+#maker{font:24px Hand;margin:4px 0 20px}
+#reason{height:110px;font:16px Grotesque}
+#revision{width:80px;padding:10px}#handle{font-size:16px}
+#status{width:min(1240px,94%);margin:20px auto}
+#status:empty{display:none}
+details{margin-top:20px;border-top:1px solid var(--line);padding-top:16px}
+#facts{max-height:200px}
+#reviewGrid .bench{position:static}
+@media(max-width:820px){#entry{margin-top:12px}#reviewGrid .bench{display:grid;grid-template-columns:1fr 1fr;align-items:center}#paperDesk{width:95%}header h1{font-size:18px}}
+</style></head>
+<body>
+<header><h1><img src="assets/handmedown.png" alt="">Workshop review</h1>
+<button id="openReview">Open candidate</button></header>
+<input type="file" hidden id="candidate" accept=".json,application/json">
+<p id="status" role="status">Choose a camera recipe to inspect its body, print and creator credit. All decisions stay on this computer.</p>
+<main hidden id="reviewGrid">
+<section class="bench"><div class="mat"><canvas width="1200" height="790" id="art" aria-label="Camera body"></canvas></div>
+<div id="paperDesk"><canvas id="resultPrint" aria-label="Candidate print"></canvas></div></section>
+<section id="entry"><h2 id="title"></h2><p id="maker"></p>
+<p id="summary"></p>
+<p class="note">Check the name and credit, legibility, spacing, the look and permission to distribute. A credit is supplied by the creator and may be an alias.</p>
+<details><summary>See every setting</summary><pre id="facts"></pre></details>
+<details open><summary>Return for changes</summary>
+<label class="label" for="reason">What should the maker change?</label>
+<textarea id="reason" maxlength="420" placeholder="Explain what needs work and how to fix it."></textarea>
+<button id="sendBack" disabled>Save camera with feedback</button>
+<p class="note">Send this file back yourself. Opening it in Workshop restores the camera and your note.</p></details>
+<details><summary>Prepare approval</summary>
+<div class="row"><label for="handle">Catalogue ID</label><input id="handle" type="text" maxlength="56" pattern="[a-z][a-z0-9-]{1,55}"><label for="revision">Revision</label><input type="number" id="revision" value="1" min="1"></div>
+<p class="note" id="approvalTip"></p>
+<button id="approve">Save approval record</button>
+<p class="note">Only the maintainer can include this record in the reviewed catalogue. Nothing publishes from this page.</p></details>
+</section></main>
+<footer>HandMeDown by Mike Cerisano · AI-generated pier reference
+<details><summary>Font licences</summary><pre>See the two OFL licenses in the assets folder.</pre></details></footer>
+<script src="layout.js"></script><script src="recipe.js"></script><script src="flare.js"></script><script src="look.js"></script><script src="body.js"></script><script src="reviewer.js"></script>
+</body></html>

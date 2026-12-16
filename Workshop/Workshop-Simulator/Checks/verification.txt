@@ -1,0 +1,20 @@
+131 shell and finder cases passed across 8 body families
+Booth passed: direct saved design, failed write, retry, repeated taps, original bytes, return to editor
+Draft checks passed: unchanged, ordered writes, exit waits, failure prompts, retry succeeds
+HandMeDown-Camera-93fabbdc.json Gumdrop restored in both recipe validators 811 bytes
+HandMeDown-Camera-93fabbdc.json Gumdrop restored in both recipe validators 811 bytes
+HandMeDown-Camera-540b0e5c.json Pier 88 restored in both recipe validators 821 bytes
+Gumdrop 64 64 peak 0 of 255 changed channels 0
+Pier 88 64 27 peak 0 of 255 changed channels 0
+Gumdrop 64 64 peak 0 of 255 changed channels 0
+Gumdrop 64 64 peak 0 of 255 changed channels 0
+15 framing checks passed with the app’s actual finder and crop functions.
+Draft files: independent identical designs, relaunch, stale removal and discard passed
+Renderer eviction: back, drawer, repeat loss, save success and failure passed
+["live", "capturing", "saved", "stopped", "resumed"]
+Re-checking archived evidence from the previous sample simulator build
+phone-viewer Gumdrop 1:1 recipe digest and render passed number pending
+phone-viewer Gumdrop 1:1 recipe digest and render passed number pending
+duo-viewer Pier 88 2.39:1 recipe digest and render passed number pending
+One new print for two immediate shutter events. All records retained after removal and relaunch.
+Focused simulator SDK type checks passed

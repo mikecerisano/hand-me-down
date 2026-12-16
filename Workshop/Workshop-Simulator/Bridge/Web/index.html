@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Camera Workshop · HandMeDown</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="opening" role="status">
+  <strong>Camera Workshop</strong><span>Loading the sample scene…</span>
+  <button id="cancelLoad">Back to bag</button>
+</div>
+<header><h1><img src="assets/handmedown.png" alt="">Camera Workshop</h1>
+<div class="actions"><button id="files" aria-expanded="false" class="phone">Files</button><button id="bagOpen">Saved</button><button id="open">Open recipe</button><button id="transfer">Transfer</button><button id="save">Save recipe</button><button id="addBag">Add to bag</button></div></header>
+<main>
+<section class="bench" aria-label="Camera preview">
+<div class="mat">
+<div class="toggle" aria-label="Preview mode" role="group"><button id="camera">Camera</button><button id="paper">Print</button></div>
+<div class="stage">
+<canvas width="1200" height="790" id="back" aria-label="Camera body with the selected look"></canvas><div hidden id="selection"></div>
+<button id="trigger" aria-label="Press shutter to see print" title="Press shutter to see print"></button>
+<div id="print" hidden><canvas id="photo" aria-label="Sample print"></canvas><div id="caption"></div></div>
+</div>
+<div id="hint">Press the shutter to see your print.</div>
+</div>
+<div class="tools"><button class="phone" id="expand">Expand</button><button class="phone" id="zoomPart" aria-pressed="false">2× detail</button><button id="rollOpen">Proof roll</button><button id="compare">Show original</button><button id="proofs">Versions</button><button id="pick">Try your photo</button><button id="cat" hidden>Use sample</button><button id="stepBack" class="phone">Undo</button></div>
+<p class="note" id="privacy">Pier sample · AI-generated. Your photos stay on this device.</p>
+</section>
+<section class="desk" aria-label="Workshop controls">
+<aside id="feedback" hidden><strong id="returned"></strong><p id="reason"></p><button id="dismiss">Dismiss note</button></aside>
+<nav id="tabs" aria-label="Controls"></nav>
+<div id="panel"></div>
+<div class="status" role="status" id="msg"></div>
+<div class="foot"><button id="undo" disabled>Undo</button><button id="reset">Reset camera</button></div>
+</section>
+</main>
+<dialog id="pair" aria-labelledby="compareTitle">
+<div class="row"><h2 id="compareTitle">Same recipe, two prints</h2><button id="done">Close ×</button></div>
+<p class="note" id="pairNote"></p>
+<div class="prints">
+<figure><figcaption>Workshop 2</figcaption><canvas id="oldPrint" aria-label="Earlier render"></canvas></figure>
+<figure><figcaption>Workshop 3</figcaption><canvas id="newPrint" aria-label="New render"></canvas></figure>
+</div>
+<div class="tools"><button id="target">Show test chart</button><button id="convert">Use Workshop 3</button></div>
+<p class="note" id="pairHelp"></p>
+</dialog>
+<dialog id="roll" aria-labelledby="rollTitle">
+<div class="rollBar"><h2 id="rollTitle">Proof roll</h2><span id="rollHeading"></span><button id="rollDone" autofocus>Close ×</button></div>
+<div class="rollGrid">
+<div class="mat"><div id="emptyProof">Developing…</div><div id="paperProof"><canvas id="large" aria-label="Full print"></canvas><div id="rollSignature"></div></div></div>
+<aside>
+<h2 id="rollLabel"></h2><p class="note" id="rollHint"></p>
+<div id="strip" role="group" aria-label="Sample scenes"></div>
+<div id="engines" role="group" aria-label="Print source"><button>Original</button><button>Workshop</button><button>Swift</button></div>
+<p id="rollStatus" class="note" role="status"></p>
+<button id="saveProof" disabled>Save print</button><p role="status" id="saveNote"></p>
+</aside></div></dialog>
+<dialog id="bag" aria-labelledby="bagTitle">
+<div class="rollBar"><h2 id="bagTitle">Camera Bag</h2><button id="bagDone">Close ×</button></div>
+<div class="bagBody">
+<div class="bagTabs"><button id="mine">My cameras</button><button id="catalog">Workshop</button></div>
+<p class="note" id="bagHelp"></p>
+<p role="status" id="bagStatus"></p>
+<div id="shelf"></div>
+</div>
+</dialog>
+<dialog id="decision" aria-labelledby="decisionTitle"><h2 id="decisionTitle"></h2><p id="decisionCopy"></p><div class="row"><button id="cancelChoice">Cancel</button><button id="okChoice"></button></div></dialog>
+<dialog id="handoff" aria-labelledby="handoffTitle">
+  <div class="row"><h2 id="handoffTitle">Transfer camera</h2><button id="closeTransfer" autofocus>Close ×</button></div>
+  <div class="filters"><button id="outbound">Send</button><button id="inbound">Receive</button></div>
+  <div id="receiveTools" hidden>
+    <button id="browseRecipe">Choose recipe file</button>
+    <textarea id="incoming" placeholder="Or paste a recipe here" aria-label="Paste camera recipe" spellcheck="false" maxlength="8193"></textarea>
+  </div>
+  <figure id="parcel" hidden><div class="mat"><canvas id="parcelCamera" width="660" height="435"></canvas></div>
+    <figcaption><strong id="parcelName"></strong><span id="parcelInfo"></span></figcaption>
+  </figure>
+  <div id="sendTools">
+    <p>On your phone, open Workshop and choose Files → Transfer → Receive. The recipe carries your camera name, credit and settings. Photos stay here.</p>
+    <div class="actions"><button id="shareFile">Share file</button><button id="downloadFile">Save file</button><button id="copyText">Copy recipe</button><button id="copyLink" hidden>Copy link</button></div>
+    <textarea id="manualCopy" aria-label="Copy selected text" readonly hidden></textarea>
+  </div>
+  <button id="loadTransfer" hidden>Use this camera</button>
+  <div id="transferNote" class="note" role="status"></div>
+  <input type="file" id="transferFile" accept=".json,application/json" hidden>
+</dialog>
+<footer><details><summary>HandMeDown · Local prototype &amp; credits</summary>
+<p>The bag stores your designs. The shutter saves a framed copy and the camera settings to this simulator’s drawer. Sharing a recipe leaves the photo behind. Nothing is posted publicly.</p>
+<p>HandMeDown by Mike Cerisano. The pier scene is an AI-generated test image. Portrait of Leland Melvin with Jake and Scout by NASA, public domain. English pub by 55belgianbeerfan and Dotonbori night scene by Tokumeigakarinoaoshima, CC0. Cropped and processed here. Typography uses Bricolage Grotesque and Gochi Hand.</p>
+<pre id="licenses">See the two OFL licenses in the assets folder.</pre></details></footer>
+<input hidden type="file" id="recipeFile" accept=".json,application/json"><input hidden type="file" id="imageFile" accept="image/jpeg,image/png,image/webp">
+<script src="layout.js"></script><script src="recipe.js"></script><script src="legacy.js"></script><script src="flare.js"></script><script src="look.js"></script><script src="body.js"></script><script src="parts.js"></script><script src="phone.js"></script><script src="editor.js"></script><script src="proof.js"></script><script src="roll.js"></script><script src="catalog.js"></script><script src="bag.js"></script><script src="transfer.js"></script>
+</body></html>

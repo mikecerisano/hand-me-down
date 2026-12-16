@@ -1,0 +1,42 @@
+[
+  {
+    "id": "workshop.pier-88",
+    "revision": 1,
+    "sha256": "e473c54fce052f79af8efe668cf2ebed4e3bc63837e957728fc0b26d05391e8e"
+  },
+  {
+    "id": "workshop.breakwater",
+    "revision": 1,
+    "sha256": "dbe0c42909131a2bca38f5c28b2d84d6d81e1a56e22dbaec9fa0b964998e88e2"
+  },
+  {
+    "id": "workshop.gumdrop",
+    "revision": 1,
+    "sha256": "23d61e68b7b76cfc4a773d703af57e6fc40a7056f4f687fdc1b81303eeb7b295"
+  },
+  {
+    "id": "workshop.belmont",
+    "revision": 1,
+    "sha256": "0b88ef124b4bce2294114bede8b3e6f07a55dbac7d7ff0b6bf9c027deb3e8d43"
+  },
+  {
+    "id": "workshop.tape-deck",
+    "revision": 1,
+    "sha256": "707b6167fb15323c485d5ff9b8503ae5326bff52b272f3ee159a734c5ab9df02"
+  },
+  {
+    "id": "workshop.rink-rat-98",
+    "revision": 1,
+    "sha256": "50422cbdc650c5258619ce59dc02886e2d57040130bea617a6a09fa8926ed49e"
+  },
+  {
+    "id": "workshop.sunroom",
+    "revision": 1,
+    "sha256": "54e9518652bf54362c0f09bce124f0eff8439901a63a7c6fd188dc2d55ba6d17"
+  },
+  {
+    "id": "workshop.night-shift",
+    "revision": 1,
+    "sha256": "ed86fbad1b127450b88febbd4b526649f5635537e6ac94a3004a2767d06f0bf1"
+  }
+]

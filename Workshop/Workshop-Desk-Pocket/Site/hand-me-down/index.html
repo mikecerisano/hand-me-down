@@ -1,0 +1,445 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HandMeDown | Ten free vintage cameras for iPhone and iPad</title>
+  <meta name="description" content="Take photos and videos with ten vintage cameras on your iPhone or iPad. All ten are free. Try HandMeDown on TestFlight or read the code on GitHub.">
+  <meta name="theme-color" content="#103f37">
+  <link rel="canonical" href="https://mikecerisano.github.io/hand-me-down/">
+  <link rel="icon" type="image/png" href="icon/handmedown.png">
+  <link rel="icon" type="image/png" media="(prefers-color-scheme: dark)" href="icon/handmedown-dark.png">
+  <link rel="apple-touch-icon" href="icon/handmedown.png">
+  <link rel="preload" as="font" type="font/woff2" crossorigin href="fonts/bricolage-grotesque-latin-wght-normal.woff2">
+  <link rel="stylesheet" href="site.css">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="HandMeDown | Ten free vintage cameras for iPhone and iPad">
+  <meta property="og:description" content="Start with a pink digicam, a disposable and an instant camera. Find the other seven as you shoot. All ten are free.">
+  <meta property="og:url" content="https://mikecerisano.github.io/hand-me-down/">
+  <meta property="og:image" content="https://mikecerisano.github.io/hand-me-down/social.jpg">
+  <meta property="og:image:alt" content="Six of the cameras in HandMeDown">
+  <meta name="twitter:card" content="summary_large_image">
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "MobileApplication",
+      "name": "HandMeDown",
+      "alternateName": "Hand-Me-Down Cameras",
+      "operatingSystem": "iOS 27 or later, iPadOS 27 or later",
+      "applicationCategory": "MultimediaApplication",
+      "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+      "description": "Ten vintage cameras for photos and videos, with a drawer of prints to edit and share.",
+      "url": "https://mikecerisano.github.io/hand-me-down/",
+      "downloadUrl": "https://testflight.apple.com/join/16udURQ9",
+      "image": "https://mikecerisano.github.io/hand-me-down/icon/handmedown.png"
+    }
+  </script>
+  <script>
+    // A missing file should leave its camera name and the rest of the gallery usable.
+    document.addEventListener('error', function (event) {
+      const image = event.target;
+      if (!(image instanceof HTMLImageElement)) return;
+      const frame = image.closest('.frame');
+      if (frame) {
+        const note = document.createElement('span');
+        note.className = image.className + ' unavailable';
+        note.textContent = image.classList.contains('sample') ? 'Photo unavailable' : 'Camera image unavailable';
+        image.replaceWith(note);
+      } else if (image.closest('.print')) {
+        image.closest('.print').hidden = true;
+      } else if (image.closest('.duo')) {
+        const duo = image.closest('.duo');
+        duo.disabled = true;
+        duo.classList.remove('ready');
+        duo.setAttribute('aria-expanded', 'false');
+        if (image.closest('.cover')) duo.classList.add('print-only');
+      } else if (image.closest('picture')) {
+        image.closest('picture').hidden = true;
+      } else if (image.closest('.drawer')) {
+        image.hidden = true;
+      }
+    }, true);
+  </script>
+</head>
+<body>
+  <header class="mat">
+    <nav class="wrap" aria-label="Main">
+      <a class="brand" href="./" aria-label="HandMeDown home">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="icon/handmedown-dark.png">
+          <img src="icon/handmedown.png" width="52" height="52" alt="">
+        </picture>
+        HandMeDown
+      </a>
+      <a href="#cameras">Cameras</a>
+      <a class="join-bench" href="#workshop">Workshop</a>
+      <a href="#drawer">Drawer</a>
+      <a href="#privacy">Privacy</a>
+    </nav>
+    <div class="hero wrap">
+      <div class="intro">
+        <h1>Ten old cameras<br>in your pocket.</h1>
+        <p>Start with a pink digicam, a disposable and an instant camera. Find the other seven as you shoot.
+          <strong class="free-note">All ten cameras are free!
+            <svg aria-hidden="true" width="68" height="9" viewBox="0 0 68 9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <path d="M2 6Q29 1 65 4M15 8Q40 4 57 6"/>
+            </svg>
+          </strong>
+        </p>
+        <a class="beta" href="https://testflight.apple.com/join/16udURQ9">
+          Try it on TestFlight
+          <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 16 16 4H5m11 0v11"/>
+          </svg>
+        </a>
+        <small>iOS 27+ and iPadOS 27+ · <a href="https://github.com/mikecerisano/hand-me-down">Read the code</a></small>
+      </div>
+      <button type="button" class="duo" aria-expanded="true" aria-label="The open Duo showing a drawer of prints" disabled>
+        <span class="hinge">
+          <span class="base"><img src="screenshots/drawer.jpg" width="1100" height="756" alt=""></span>
+          <span class="flap">
+            <span class="inside"><img src="screenshots/drawer.jpg" width="1100" height="756" alt=""></span>
+            <span class="cover"><img src="screenshots/pink-compact.jpg" alt="The pink Pixie P80 with a tabby cat in the viewfinder" width="1100" height="756" fetchpriority="high"></span>
+          </span>
+        </span>
+        <span class="print">
+          <img src="examples/pink-compact.jpg" width="1100" height="825" alt="The finished photo of the cat in a Christmas tree">
+          <span class="signature">Pixie P80
+            <svg aria-hidden="true" viewBox="0 0 29 26" width="29" height="26" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 23C10 18 1 11 3 6c2-6 10-4 12 3C23-3 31 5 24 13c-3 4-8 8-11 11" stroke-width="2.6"/>
+            </svg>
+          </span>
+        </span>
+        <span class="hint">
+          <svg aria-hidden="true" viewBox="0 0 42 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M40 18Q18 26 6 4m-3 12L6 3l13 4"/>
+          </svg>
+          <span>Open the Duo</span>
+        </span>
+      </button>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section id="workshop" aria-labelledby="workshop-title">
+      <div class="parts-display mat">
+        <img src="workbench/gumdrop.webp" width="1200" height="790" class="toy" alt="Gumdrop, a pink camera with its purple shutter on the left">
+        <img src="workbench/dial.webp" alt="" class="dial">
+        <img src="workbench/screw.webp" alt="" class="screw">
+        <img src="workbench/meter.webp" alt="" class="meter">
+        <img src="workbench/play.webp" alt="" class="play-key">
+        <span aria-hidden="true">Lefty edition
+          <svg width="75" height="65" viewBox="0 0 75 65" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2.5">
+            <path d="M70 57Q6 61 13 6 M3 17L14 4L23 20"/>
+          </svg>
+        </span>
+      </div>
+      <div>
+        <p class="workshop-kicker">Camera Workshop</p>
+        <h2 id="workshop-title">Make one of <br>your own.</h2>
+        <p>Put the shutter on the left. Give the lights a blue streak. Sign your name and send the recipe to your phone.</p>
+        <a href="workshop/index.html#try=gumdrop" class="make">Build a camera <span aria-hidden="true">→</span></a>
+        <small>Browser preview · No account needed</small>
+      </div>
+    </section>
+    <section id="cameras" aria-labelledby="gallery-title">
+      <div class="gallery-heading">
+        <h2 id="gallery-title">One very patient cat.</h2>
+        <p>Pick a camera to see its photo. Pick it again to flip back.</p>
+      </div>
+      <ul class="gallery">
+        <li>
+          <details>
+            <summary>
+              <span class="frame">
+                <img class="camera" src="screenshots/pink-compact.jpg" alt="pink digital compact" width="1100" height="756" loading="lazy">
+                <img class="sample" src="examples/pink-compact.jpg" alt="Tabby in a Christmas tree, bright colour and a crisp flash" width="1100" height="825" loading="lazy">
+              </span>
+              <span class="label">Pixie P80 <small>2008</small></span>
+            </summary>
+          </details>
+        </li>
+        <li>
+          <details>
+            <summary>
+              <span class="frame">
+                <img class="camera" src="screenshots/disposable.jpg" alt="green and yellow disposable camera" width="1100" height="756" loading="lazy">
+                <img class="sample" src="examples/disposable.jpg" alt="Tabby in a Christmas tree, warm grain and dark corners" width="1100" height="825" loading="lazy">
+              </span>
+              <span class="label">FunSnap 27 <small>1996</small></span>
+            </summary>
+          </details>
+        </li>
+        <li>
+          <details>
+            <summary>
+              <span class="frame">
+                <img class="camera" src="screenshots/instant.jpg" alt="mint instant camera" width="1100" height="756" loading="lazy">
+                <img class="sample" src="examples/instant.jpg" alt="Tabby in a Christmas tree, a soft, square instant print" width="1100" height="1100" loading="lazy">
+              </span>
+              <span class="label">Popprint <small>1999</small></span>
+            </summary>
+          </details>
+        </li>
+        <li>
+          <details>
+            <summary>
+              <span class="frame">
+                <img class="camera" src="screenshots/toy.jpg" alt="blue toy camera with eyes" width="1100" height="756" loading="lazy">
+                <img class="sample" src="examples/toy.jpg" alt="Tabby in a Christmas tree, chunky pixels and vivid colours" width="1100" height="825" loading="lazy">
+              </span>
+              <span class="label">Bloop Jr. <small>2006</small></span>
+            </summary>
+          </details>
+        </li>
+        <li>
+          <details>
+            <summary>
+              <span class="frame">
+                <img class="camera" src="screenshots/flip-phone.jpg" alt="purple handheld console camera" width="1100" height="756" loading="lazy">
+                <img class="sample" src="examples/flip-phone.jpg" alt="Tabby in a Christmas tree, four shades of green" width="1100" height="825" loading="lazy">
+              </span>
+              <span class="label">Pocketron <small>2001</small></span>
+            </summary>
+          </details>
+        </li>
+        <li>
+          <details>
+            <summary>
+              <span class="frame">
+                <img class="camera" src="screenshots/tough.jpg" alt="yellow adventure camera" width="1100" height="756" loading="lazy">
+                <img class="sample" src="examples/tough.jpg" alt="Tabby in a Christmas tree, bright holiday colours" width="1100" height="825" loading="lazy">
+              </span>
+              <span class="label">Rhino WP <small>2009</small></span>
+            </summary>
+          </details>
+        </li>
+        <li>
+          <details>
+            <summary>
+              <span class="frame">
+                <img class="camera" src="screenshots/silver-brick.jpg" alt="silver two-megapixel compact" width="1100" height="756" loading="lazy">
+                <img class="sample" src="examples/silver-brick.jpg" alt="Tabby in a Christmas tree, soft, cool colour" width="1100" height="825" loading="lazy">
+              </span>
+              <span class="label">Argenta 2.0 <small>2002</small></span>
+            </summary>
+          </details>
+        </li>
+        <li>
+          <details>
+            <summary>
+              <span class="frame">
+                <img class="camera" src="screenshots/camcorder.jpg" alt="black tape camcorder" width="1100" height="756" loading="lazy">
+                <img class="sample" src="examples/camcorder.jpg" alt="Tabby in a Christmas tree, faint video scan lines" width="1100" height="825" loading="lazy">
+              </span>
+              <span class="label">TapeMate DV <small>2001</small></span>
+            </summary>
+          </details>
+        </li>
+        <li>
+          <details>
+            <summary>
+              <span class="frame">
+                <img class="camera" src="screenshots/superzoom.jpg" alt="champagne 35 mm camera" width="1100" height="756" loading="lazy">
+                <img class="sample" src="examples/superzoom.jpg" alt="Tabby in a Christmas tree, golden film tones" width="1100" height="825" loading="lazy">
+              </span>
+              <span class="label">Vesper 35 <small>1994</small></span>
+            </summary>
+          </details>
+        </li>
+        <li>
+          <details>
+            <summary>
+              <span class="frame">
+                <img class="camera" src="screenshots/bw-rangefinder.jpg" alt="chrome and leather rangefinder" width="1100" height="756" loading="lazy">
+                <img class="sample" src="examples/bw-rangefinder.jpg" alt="Tabby in a Christmas tree, grainy black and white" width="1100" height="825" loading="lazy">
+              </span>
+              <span class="label">Kestrel II <small>1957</small></span>
+            </summary>
+          </details>
+        </li>
+      </ul>
+    </section>
+
+    <section id="drawer" class="drawer" aria-labelledby="drawer-title">
+      <div>
+        <h2 id="drawer-title">The print drawer</h2>
+        <p>Pick up a print, write on it or try a different camera’s look. Your original stays in the drawer.</p>
+        <p>Pick a few favourites and share them as a photo booth strip.</p>
+      </div>
+      <img src="screenshots/edit.jpg" alt="A cat photo in the print editor, with controls to change the camera look, lighting, paper and crop" width="1100" height="756" loading="lazy">
+    </section>
+  </main>
+
+  <footer id="privacy" class="mat">
+    <div class="wrap">
+      <div>
+        <h2>Privacy</h2>
+        <p>Photos and videos stay on your device unless you save or share them. If you allow location access, HandMeDown uses Apple to look up place names.</p>
+      </div>
+      <div class="links">
+        <a href="https://github.com/mikecerisano/hand-me-down/blob/main/docs/CREDITS.md">Photo and sound credits</a>
+        <a href="https://github.com/mikecerisano/hand-me-down">GitHub</a>
+      </div>
+    </div>
+  </footer>
+  <script>
+    const duo = document.querySelector('.duo');
+    const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+    const startOpen = location.hash === '#open';
+    let observer, frame;
+    let finished = startOpen;
+
+    function showDrawer(open, animate = true) {
+      duo.classList.toggle('animated', animate && !reduceMotion.matches);
+      duo.setAttribute('aria-expanded', String(open));
+      duo.querySelector('.hint span').textContent = open ? 'Close the Duo' : 'Open the Duo';
+      duo.setAttribute('aria-label', open
+        ? 'Close the Duo to return to the Pixie P80 camera'
+        : 'Open the Duo to see the print drawer');
+    }
+
+    // A script-free preview shows the drawer. Paint the camera first when interactive.
+    showDrawer(startOpen, false);
+
+    function stopWatching() {
+      finished = true;
+      observer?.disconnect();
+      cancelAnimationFrame(frame);
+      document.removeEventListener('visibilitychange', checkPosition);
+      window.removeEventListener('scroll', checkPosition);
+      window.removeEventListener('resize', checkPosition);
+      window.removeEventListener('pageshow', checkPosition);
+    }
+
+    function inView() {
+      const rect = duo.getBoundingClientRect();
+      return !document.hidden && rect.width > 0 && rect.height > 0 &&
+        rect.bottom > 0 && rect.top < innerHeight && rect.right > 0 && rect.left < innerWidth;
+    }
+
+    function checkPosition() {
+      if (finished || frame || !inView()) return;
+      // Allow one paint of the folded camera, then turn it as it enters the viewport.
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          if (finished || !inView()) return;
+          stopWatching();
+          showDrawer(true);
+        });
+      });
+    }
+
+    function previewOnce() {
+      if (finished) return;
+      if ('IntersectionObserver' in window) {
+        observer = new IntersectionObserver(checkPosition, {threshold: [0, .01]});
+        observer.observe(duo);
+      }
+      document.addEventListener('visibilitychange', checkPosition);
+      window.addEventListener('scroll', checkPosition, {passive: true});
+      window.addEventListener('resize', checkPosition);
+      window.addEventListener('pageshow', checkPosition);
+      checkPosition();
+    }
+
+    duo.addEventListener('click', () => {
+      stopWatching();
+      showDrawer(duo.getAttribute('aria-expanded') !== 'true');
+    });
+
+    // Keep the closed camera as a still if either side fails to load.
+    const sides = Array.from(duo.querySelectorAll('.hinge img'));
+    function enableDuo() {
+      if (!duo.disabled || !sides.every(image => image.complete && image.naturalWidth)) return;
+      duo.disabled = false;
+      duo.classList.add('ready');
+      if (!startOpen) previewOnce();
+    }
+    for (const image of sides) image.addEventListener('load', enableDuo, { once: true });
+    enableDuo();
+  </script>
+  <script>
+    const gallery = document.querySelector('.gallery');
+    const cameras = Array.from(gallery.querySelectorAll('details'));
+    const instructions = document.querySelector('.gallery-heading p');
+    const manualHint = instructions.textContent;
+    const canHover = matchMedia('(hover: hover)');
+    const scrollPreview = matchMedia('(hover: none) and (pointer: coarse) and (prefers-reduced-motion: no-preference)');
+    let current, pending;
+
+    // Only a click, tap or keypress changes the native open state.
+    function preview(camera) {
+      if (current === camera) return;
+      current?.removeAttribute('data-preview');
+      current = camera;
+      if (current && !current.open) current.setAttribute('data-preview', '');
+    }
+
+    for (const camera of cameras) {
+      // Leave the camera in place while a lazy-loaded print is on its way.
+      const photo = camera.querySelector('img.sample');
+      if (photo && !photo.complete) {
+        camera.classList.add('loading');
+        const ready = () => camera.classList.remove('loading');
+        photo.addEventListener('load', ready, {once: true});
+        photo.addEventListener('error', ready, {once: true});
+      }
+      camera.addEventListener('pointerenter', event => {
+        if (event.pointerType === 'mouse') preview(camera);
+      });
+      camera.addEventListener('pointerleave', event => {
+        if (event.pointerType === 'mouse' && current === camera) preview();
+      });
+      // Closing a print wins until the pointer or scroll position moves on.
+      camera.addEventListener('toggle', () => camera.removeAttribute('data-preview'));
+    }
+
+    function cameraAtCenter() {
+      const screen = window.visualViewport;
+      const center = screen ? screen.offsetTop + screen.height / 2 : innerHeight / 2;
+      const bounds = gallery.getBoundingClientRect();
+      if (center < bounds.top || center >= bounds.bottom) return;
+
+      // Share each row's travel across the midpoint from left to right.
+      const halfGap = parseFloat(getComputedStyle(gallery).rowGap) / 2;
+      const row = cameras.filter(camera => {
+        const rect = camera.getBoundingClientRect();
+        return rect.top - halfGap <= center && center < rect.bottom + halfGap;
+      });
+      if (!row.length) return;
+      const {top, height} = row[0].getBoundingClientRect();
+      const progress = (center - top + halfGap) / (height + 2 * halfGap);
+      return row[Math.floor(progress * row.length)];
+    }
+
+    function trackCenter() {
+      if (!scrollPreview.matches || pending) return;
+      pending = requestAnimationFrame(() => {
+        pending = 0;
+        if (scrollPreview.matches) preview(cameraAtCenter());
+      });
+    }
+
+    function setPreviewMode() {
+      preview();
+      instructions.textContent = canHover.matches
+        ? 'Hover over a camera to see its photo. Click to keep it open.'
+        : scrollPreview.matches
+          ? 'Scroll to see each camera’s photo. Tap to keep it open.'
+          : manualHint;
+      trackCenter();
+    }
+
+    canHover.addEventListener('change', setPreviewMode);
+    scrollPreview.addEventListener('change', setPreviewMode);
+    window.addEventListener('scroll', trackCenter, {passive: true});
+    window.addEventListener('resize', trackCenter);
+    window.addEventListener('pageshow', trackCenter);
+    window.visualViewport?.addEventListener('resize', trackCenter);
+    document.fonts.ready.then(trackCenter);
+    setPreviewMode();
+  </script>
+</body>
+</html>

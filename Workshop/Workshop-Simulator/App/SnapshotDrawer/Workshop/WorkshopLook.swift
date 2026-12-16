@@ -1,0 +1,95 @@
+import CoreImage
+
+extension WorkshopRecipe {
+    var aspect: Double {
+        switch frame {
+        case "1:1": 1
+        case "4:3": 4.0 / 3
+        default: 1000.0 / 418
+        }
+    }
+}
+
+// A print owns its recipe. The mutable bag is never consulted to render it.
+extension PhotoRecord {
+    var handmade: WorkshopRecipe? {
+        guard cameraID.hasPrefix("workshop."), let workshopData,
+              let rev = try? RecipeRevision(workshopData), cameraID == "workshop." + rev.id else { return nil }
+        return try? WorkshopRecipe(json: rev.data)
+    }
+
+    var handmadeSpec: CameraSpec? {
+        guard let recipe = handmade else {return nil}
+        // Only used for this print’s look sheet. Never add to the global catalog.
+        return CameraSpec(body:.pointAndShoot,look:WorkshopLook(id:cameraID,recipe:recipe),
+                          name:recipe.name,era:"Workshop",trait:recipe.palette + " · " + recipe.frame,
+                          shutterSound:(.digitalShutter,0.6),hasDateStamp:false,hasFlash:false)
+    }
+
+    var appliedSpec: CameraSpec {
+        if cameraID == lookID, let spec = handmadeSpec {return spec}
+        return CameraCatalog.camera(id:lookID)
+    }
+
+    var printLook: any Look {
+        if lookID == cameraID, let handmade { return WorkshopLook(id: cameraID, recipe: handmade) }
+        return LookRegistry.look(id: lookID)
+    }
+}
+
+struct WorkshopLook: Look {
+    let id: String
+    let recipe: WorkshopRecipe
+    let workingLongEdge: CGFloat = 1000
+    var liveCurve: [Float]? = nil
+
+    func applyingGate(_ edits: Edits?) -> Edits {
+        var result = edits ?? Edits()
+        if result.aspect == nil { result.aspect = recipe.aspect }
+        return result
+    }
+    func frame(_ image: CIImage, _ request: RenderRequest) -> CIImage { image }
+
+    func treatment(_ image: CIImage, _ request: RenderRequest) -> CIImage {
+        let box = image.extent.integral
+        guard box.width > 0, box.height > 0, max(box.width,box.height) <= 1002,
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let source = LookRenderer.context.createCGImage(image, from: box, format: .RGBA8, colorSpace: space)
+        else { return image }
+        let w = source.width, h = source.height
+        var raw = [UInt8](repeating:0, count:w*h*4)
+        let drawn = raw.withUnsafeMutableBytes { ptr in
+            guard let ctx = CGContext(data:ptr.baseAddress,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,
+                                      space:space,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.draw(source, in:CGRect(x:0,y:0,width:w,height:h))
+            return true
+        }
+        guard drawn, let engine = try? WorkshopPrint(rgba:raw,width:w,height:h),
+              let provider = CGDataProvider(data: Data(engine.render(recipe, preparedCurve:liveCurve)) as CFData),
+              let output = CGImage(width:w,height:h,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:w*4,space:space,
+                                   bitmapInfo:CGBitmapInfo(rawValue:CGImageAlphaInfo.noneSkipLast.rawValue),
+                                   provider:provider,decode:nil,shouldInterpolate:false,intent:.defaultIntent) else {return image}
+        return CIImage(cgImage:output).transformed(by:CGAffineTransform(translationX:box.minX,y:box.minY))
+    }
+}
+
+import CoreTransferable
+import UniformTypeIdentifiers
+
+// A print can give its camera back even when the bag no longer has it.
+// Only the approved field set travels. Never export the surrounding PhotoRecord.
+struct CameraRecipeFile: Transferable {
+    private let revision: RecipeRevision
+
+    init?(_ record: PhotoRecord) {
+        guard let data = record.workshopData,
+              let revision = try? RecipeRevision(data),
+              record.cameraID == "workshop." + revision.id else { return nil }
+        self.revision = revision
+    }
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .json) { item in item.revision.data }
+            .suggestedFileName { "HandMeDown-Camera-\($0.revision.id.prefix(8)).json" }
+    }
+}

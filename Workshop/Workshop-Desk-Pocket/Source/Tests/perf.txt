@@ -1,0 +1,34 @@
+ if(process.env.SLOW)await send("Emulation.setCPUThrottlingRate",{rate:4});
+ const result=await run(`(async()=>{
+ await document.fonts.ready;
+ const metrics={},work=[],baseRefresh=refresh;refresh=(...args)=>{const t=performance.now();baseRefresh(...args);work.push(performance.now()-t)};
+ const measure=(key,fn)=>{const t=performance.now();fn();metrics[key]=performance.now()-t};
+ const waitFrame=()=>new Promise(r=>requestAnimationFrame(r));
+ const bytes=()=>Array.from(document.querySelectorAll("canvas")).reduce((s,c)=>s+c.width*c.height*4,0);
+ const fingerprint=()=>{const c=$("photo"),d=c.getContext("2d").getImageData(0,0,c.width,c.height).data;let s=17;for(let j=0;j<d.length;j++)s=(Math.imul(s,31)+d[j])>>>0;return s};
+ set({...approvedSamples.find(p=>p.recipe.name==="Pier 88").recipe, frame:"4:3"});
+ for(const [tab,id] of [[2,"exposure"],[3,"span"],[3,"halation"]]){
+  measure("open"+id,()=>$("tabs").children[tab].click());
+  const slider=$(id),samples=[],size=[],costs=[];slider.focus({preventScroll:true});
+  for(let i=0;i<17;i++){
+   const t=performance.now();
+   slider.value=id==="exposure"?i-7:17+i*4;
+   slider.dispatchEvent(new Event("input"));
+   await waitFrame();
+   if(i>=3){samples.push(performance.now()-t);costs.push(work.at(-1))}
+   size.push($("photo").width)
+  }
+  const end=performance.now();
+  slider.dispatchEvent(new Event("change"));await waitFrame();await waitFrame();
+  samples.sort((a,b)=>a-b);
+  metrics[id]={work:costs.sort((a,b)=>a-b)[7],median:samples[7],worst:samples.at(-1),settle:performance.now()-end,hash:fingerprint(),width:$("photo").width,draft:Math.min(...size)};
+ }
+ $("bagOpen").click();measure("openCatalog",()=>$("catalog").click());$("bagDone").click();await waitFrame();await waitFrame();
+ metrics.afterBagClose=bytes();
+ $("rollOpen").click();
+ for(let i=0;i<100&&!$("strip").lastChild.querySelector("canvas").height;i++)await waitFrame();
+ await new Promise(r=>setTimeout(r,1300));
+ metrics.stripBytes=[...$("strip").querySelectorAll("canvas")].reduce((s,c)=>s+c.width*c.height*4,0);
+ $("rollDone").click();return metrics
+})()`);
+ console.log(JSON.stringify(result,null,2))

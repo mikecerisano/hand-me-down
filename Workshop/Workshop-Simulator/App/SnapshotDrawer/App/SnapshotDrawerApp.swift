@@ -1,0 +1,151 @@
+import SwiftUI
+
+@main
+struct SnapshotDrawerApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @State private var services = Services()
+    @State private var unlockCount = 0
+
+    var body: some Scene {
+        WindowGroup {
+            RootView {
+                CameraScreen(model: services.model)
+                    .background {
+                        // An iPad is used every way up, and the camera must know which.
+                        if Device.isPad { TurnReader { turn in Task { await services.camera.turned(to: turn) } } }
+                    }
+            } scrapbook: {
+                #if DEBUG
+                // `-canvas YES` draws the drawer at the open inner screen's size (951 x 669 points), scaled to
+                // fit, so its layout can be checked in the simulator, which cannot be unfolded from a script.
+                if UserDefaults.standard.bool(forKey: "canvas") {
+                    GeometryReader { geometry in
+                        let scale = min(geometry.size.width / 951, geometry.size.height / 669)
+                        ScrapbookView(library: services.library, cameras: services.model)
+                            .frame(width: 951, height: 669)
+                            .scaleEffect(scale)
+                            .frame(width: geometry.size.width, height: geometry.size.height)
+                            .task { OrientationLock.set(OrientationLock.camera) }
+                    }
+                    .ignoresSafeArea()
+                } else {
+                    ScrapbookView(library: services.library, cameras: services.model)
+                }
+                #else
+                ScrapbookView(library: services.library, cameras: services.model)
+                #endif
+            }
+            .task { handOverCamera() }
+            #if targetEnvironment(simulator)
+            .task {
+                guard UserDefaults.standard.bool(forKey:"inspectLab") else{return}
+                do {try await WorkshopCheck.run(services.library)}
+                catch {FileHandle.standardError.write(Data("AUDIT failed \(error)\n".utf8))}
+            }
+            #endif
+            // A session can be listed while its originals are still protected. A fresh
+            // subscription gets the outstanding folders again after the phone unlocks.
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+                unlockCount &+= 1
+            }
+            .task(id: unlockCount) {
+                guard PhotoLibrary.scratchDirectory == nil else { return }
+                try? await services.library.finishPendingSaves()
+                await LockScreenShots.collect(into: services.library)
+            }
+            // The drawer's prints are read back in while the camera is in hand, so they are there when it opens.
+            .task {
+                if let records = try? await services.library.checkedRecords() { await PrintCache.warm(records) }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                PrintCache.releaseMemory()
+                BodySceneCache.releaseMemory()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in handOverCamera() }
+        }
+    }
+
+    private func handOverCamera() {
+        guard PhotoLibrary.scratchDirectory == nil else { return }
+        let inHand = services.model.camera.id
+        CaptureContext.handOver(inHand: inHand, still: BodyStills.small(inHand), selection: CameraLineup.current.selection)
+    }
+}
+
+/// Watches which way up the screen is.
+struct TurnReader: UIViewControllerRepresentable {
+    var onTurn: (ScreenTurn) -> Void
+
+    func makeUIViewController(context: Context) -> Controller { Controller(onTurn: onTurn) }
+    func updateUIViewController(_ controller: Controller, context: Context) {}
+
+    final class Controller: UIViewController {
+        private let onTurn: (ScreenTurn) -> Void
+        private var last: ScreenTurn?
+
+        init(onTurn: @escaping (ScreenTurn) -> Void) {
+            self.onTurn = onTurn
+            super.init(nibName: nil, bundle: nil)
+            view.isUserInteractionEnabled = false
+        }
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            report()
+        }
+        override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {
+            super.viewWillTransition(to: size, with: coordinator)
+            coordinator.animate(alongsideTransition: nil) { [weak self] _ in self?.report() }
+        }
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            report()
+        }
+
+        private func report() {
+            guard let scene = view.window?.windowScene else { return }
+            let turn: ScreenTurn = switch scene.effectiveGeometry.interfaceOrientation {
+            case .portrait: .portrait
+            case .portraitUpsideDown: .upsideDown
+            case .landscapeLeft: .landscapeLeft
+            default: .landscapeRight
+            }
+            guard turn != last else { return }
+            last = turn
+            onTurn(turn)
+        }
+    }
+}
+
+/// The long-lived pieces of the app.
+@MainActor final class Services {
+    let library: PhotoLibrary
+    let model: CameraModel
+    let camera: any CameraCapturing
+
+    init() {
+        library = PhotoLibrary.scratchDirectory.map(PhotoLibrary.init(directory:)) ?? PhotoLibrary.shared()
+        camera = Self.makeCamera()
+        model = CameraModel(camera: camera, library: library)
+        guard PhotoLibrary.scratchDirectory == nil else { return }
+        let library = library
+        Task {
+            // Cameras are given credit for the pictures they took before wear was counted.
+            guard let records = try? await library.checkedRecords() else { return }
+            let taken = Dictionary(grouping: records.filter { !$0.isVideo }, by: \.cameraID).mapValues(\.count)
+            Wear.catchUp(taken: taken)
+        }
+    }
+
+    private static func makeCamera() -> any CameraCapturing {
+        #if DEBUG
+        #if targetEnvironment(simulator)
+        return DemoCamera()
+        #else
+        if ProcessInfo.processInfo.arguments.contains("-fakeCamera") { return DemoCamera() }
+        #endif
+        #endif
+        return DeviceCamera()
+    }
+}

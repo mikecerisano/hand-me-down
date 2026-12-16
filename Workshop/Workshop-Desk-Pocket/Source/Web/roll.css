@@ -1,0 +1,44 @@
+#rollOpen,#saveProof{background:var(--green);color:#fff;box-shadow:0 2px #10372e;border-color:var(--green)}
+#rollOpen:hover,#saveProof:hover:not(:disabled){background:#113d32}
+#roll{width:min(1180px,96vw);max-height:94svh;border:0;color:var(--ink,#202923);background:#faf7ee;padding:0;border-radius:15px;box-shadow:0 24px 70px #01100e69}
+#roll::backdrop{background:#09231fcf}
+.rollBar{display:flex;align-items:center;gap:14px;padding:13px 23px;border-bottom:1px solid var(--line)}
+.rollBar h2{font-size:24px;margin:0;letter-spacing:-.8px}
+.rollBar span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#62675e}
+#rollDone{margin-left:auto}
+.rollGrid{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:22px;padding:22px}
+.rollGrid .mat{display:grid;place-items:center;padding:24px;min-height:380px;height:min(69svh,690px);border-radius:9px}
+#paperProof{position:relative;display:flex;flex-direction:column;align-items:center;background:#fffcf4;max-width:100%;padding:13px 13px 5px;box-shadow:0 8px 22px #06241ca8,0 2px 3px #00140e80}
+#paperProof:before{content:"";position:absolute;top:-10px;height:22px;width:min(34%,140px);background:repeating-linear-gradient(90deg,#dcca97d9 0 2px,#f5e1afd9 2px 6px);transform:rotate(-2deg)}
+#large{display:block;max-width:100%;max-height:max(270px,calc(min(69svh,690px) - 116px));object-fit:contain}
+#rollSignature{font:25px Hand;color:#132345;padding:6px 0 4px;width:0;min-width:100%;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rollGrid aside{display:flex;flex-direction:column;align-items:stretch;min-width:0}
+#rollLabel{font-size:24px;margin:0}
+#rollHint{margin:4px 0 14px;min-height:40px}
+#strip{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:22px}
+#strip button{padding:6px 6px 7px;box-shadow:0 2px 6px #3c362223;background:#fffdf8;font-size:14px;border-radius:3px}
+#strip button[aria-pressed=true]{background:var(--green);color:white}
+#strip canvas{width:100%;aspect-ratio:4/3;height:auto;object-fit:cover;display:block;margin:0 0 5px;background:#deded3}
+#engines{display:flex;background:#e4e5d9;padding:3px;border-radius:8px}
+#engines button{font-size:14px;padding:8px 5px;flex:auto}
+#engines [aria-pressed=true]{background:#fffdf8;box-shadow:0 1px 4px #15271836}
+#rollStatus{color:#155444;min-height:40px;margin-bottom:8px;font-weight:650}
+#rollStatus.warn{color:#8b401f}
+#saveProof{margin-top:auto}
+#saveNote{text-align:center;font-size:14px;margin:8px 0 0;min-height:17px}
+@media(min-width:821px){.tools button{padding:10px 12px}.stage{margin:7% 0 6%}}
+@media(max-width:820px){
+ .rollBar{padding:7px 12px;gap:6px}.rollBar h2{font-size:18px}.rollBar span{display:none}
+ .rollGrid{display:block;padding:12px}.rollGrid .mat{padding:15px;height:41svh;min-height:0}
+ #large{max-height:calc(41svh - 85px)}
+ #rollSignature{font-size:19px;padding:4px}
+ #paperProof{padding:8px 8px 2px}
+ #strip{order:-1;grid-template-columns:repeat(var(--count,3),minmax(0,1fr));margin:12px 0 6px;gap:5px}
+ #strip:has(button:nth-child(4)){--count:4}
+ #strip button{font-size:12px;padding:4px}
+ #strip canvas{max-height:10svh}
+ #rollHint,#rollLabel{display:none}
+ #rollStatus{min-height:0;margin:7px 0}
+ #engines{margin-top:5px}
+ #saveNote:empty{display:none}
+}

@@ -1,0 +1,30 @@
+#save,#save:hover{background:transparent;color:var(--green);padding:10px 8px;box-shadow:none}
+#save:hover{background:#102f2412}
+#addBag,#okChoice{background:var(--rust);color:white;box-shadow:0 2px 0 #68291c;padding:12px 15px}
+#addBag:hover,#okChoice:hover{background:#992f19}
+#bagOpen{color:var(--green);background:#e4eae0}
+#bag,#decision{color:inherit;border:0;background:#faf7ee;box-shadow:0 18px 80px #001a18aa;border-radius:16px}
+#bag{padding:0;width:min(960px,95vw);max-height:90svh}
+#bag::backdrop,#decision::backdrop{background:#09231fc9}
+#bagDone{margin-left:auto}
+#bag .rollBar{position:sticky;top:0;background:#faf7ee;z-index:2}
+.bagBody{padding:20px 24px 26px}
+.bagTabs{display:flex;gap:6px}
+.bagTabs button[aria-pressed=true]{background:var(--green);color:white}
+#bagStatus{font-size:15px;margin:8px 0;color:#8b401f}
+#shelf{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(255px,100%),1fr));gap:15px}
+#shelf article{background:#fffdf8;padding:0 0 11px;border-radius:9px;box-shadow:0 2px 4px #102c2426;overflow:hidden;display:flex;flex-direction:column}
+#shelf .cover{width:100%;padding:7% 12%;border-radius:0;background:radial-gradient(ellipse at 44% 15%,#327365,#103e34)}
+#shelf .cover canvas{display:block;width:100%;filter:drop-shadow(1px 7px 4px #052523b8)}
+#shelf .cover:focus-visible{outline-offset:-4px}
+#shelf h3,#shelf p{padding:0 12px;overflow-wrap:anywhere;margin:12px 0 0}
+#shelf p{font-size:14px;color:#535c54;margin:5px 0 11px}
+#shelf article div{display:flex;flex-wrap:wrap;margin-top:auto;padding:0 6px;gap:1px}
+#shelf article div button{font-size:14px;padding:9px}
+#shelf article div button:first-child{color:var(--green);background:#e4eae0}
+#shelf .empty{grid-column:1/-1;text-align:center;padding:45px 4%;background:#e4eae0;border-radius:10px}
+#decision{max-width:min(440px,93vw);padding:20px 24px}
+#decision h2{font-size:22px;margin-top:5px;overflow-wrap:anywhere}
+#decision p{line-height:1.5}
+@media(max-width:820px){header{flex-wrap:wrap;gap:7px}header h1{max-width:none}.actions{flex-wrap:wrap}#addBag,#bagOpen,#save,.actions button{font-size:13px;padding:9px 7px}.bagBody{padding:14px}}
+@media(max-width:430px){header h1{max-width:none}.actions{width:100%;justify-content:space-between}}

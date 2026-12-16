@@ -1,0 +1,62 @@
+html,body{height:100%;-webkit-text-size-adjust:100%}
+body{padding:0}
+#returnBag{background:#e3eae0;color:#124b40;font-size:15px}
+header{gap:6px}
+#testCamera{background:#175144;color:#fff}
+@media(max-width:1099px){
+ header h1{display:none}
+ header .actions{margin-left:auto}
+}
+@media(max-width:480px){
+ header{padding:6px 8px}
+ header .actions button,#returnBag,#bagOpen,#addBag{font-size:13px;min-height:40px;padding:9px 7px}
+}
+@media(max-width:364px){header .actions{gap:0}header .actions button,#returnBag,#bagOpen,#addBag{padding-inline:5px;font-size:12px}}
+#booth{height:100dvh;display:flex;flex-direction:column;background:radial-gradient(ellipse at 36% 32%,#385a51,#102922);color:#faf7ee;padding:12px}
+body.shooting{display:block;overflow:hidden}
+.shooting>header,.shooting>main,.shooting>footer{display:none}
+#mount{display:flex;justify-content:center;align-items:center;flex:1;min-height:0;container-type:size}
+#mount .stage{margin:0;width:min(96cqw,138cqh);height:auto;max-width:none;min-width:0;aspect-ratio:1200/790}
+#mount #back{cursor:default;filter:drop-shadow(0 6px 6px #0006)}
+#mount #trigger:active{background:#0003;box-shadow:inset 0 4px 16px #0003}
+#booth .rail{display:flex;justify-content:space-between;align-items:center;gap:6px;width:min(100%,990px);margin:auto}
+#booth button:not(#trigger){font-size:15px;min-height:42px;background:#fcf8eb1c;color:white;border-radius:10px;padding:9px 14px;white-space:nowrap}
+#booth #drawerExit{background:#ffce60;color:#2f2820}
+#shotMsg{font-size:16px;text-align:center;line-height:1.2;margin:0 auto}
+#cameraTitle{font-weight:800;text-overflow:ellipsis;white-space:nowrap;overflow:hidden;letter-spacing:-.45px;font-size:21px}
+#proofCard{width:min(90cqw,75cqh);padding:2.5%;box-shadow:0 10px 24px #00191680;transform:rotate(-3deg);background:#fffefa;color:#12233c;text-align:center;margin:0}
+#proofCard canvas{width:100%;display:block}
+#proofCard figcaption{font:clamp(19px,4vw,32px) Hand;margin-top:4%;overflow-wrap:anywhere}
+@media(prefers-reduced-motion:no-preference){#proofCard{animation:print-in .36s ease-out}@keyframes print-in{from{transform:translateY(25px) rotate(2deg);opacity:0.3}}}
+@media(max-width:560px){
+ #booth{padding:10px 6px 18px}
+ #cameraTitle{font-size:18px}
+ #booth button:not(#trigger){font-size:14px;padding:9px 10px}
+ #shotMsg{font-size:14px}
+ #mount .stage{width:min(100cqw,146cqh)}
+}
+@media(max-height:520px){
+ #booth{padding:4px 9px}
+ #booth #cameraTitle{font-size:16px}
+ #booth button:not(#trigger){min-height:38px;padding:6px 12px}
+ #mount .stage{width:min(98cqw,145cqh)}
+ #proofCard{padding:1%;width:min(84cqw,79cqh)}
+ #proofCard figcaption{font-size:19px;margin-top:4px}
+}
+#opening{position:fixed;inset:0;display:grid;place-content:center;justify-items:center;gap:12px;z-index:120;color:#fdf9ee;background:#102922}
+#opening strong{font-size:26px;letter-spacing:-1px}
+#opening span{text-align:center;padding-inline:20px}
+#opening button{min-height:44px;margin-top:8px;color:#16352a;background:#ffce60}
+#cameraTitle{min-width:0;flex:1 1 auto;text-align:center}
+#booth .rail button{flex:none}
+#booth button:not(#trigger),header .actions button,#returnBag,#bagOpen,#addBag,#tabs button,.tools button,#partName,#partSize,.partHead button,.nudge button{min-height:44px}
+#booth #liveCamera{background:#ffce60;color:#1d3028}
+#booth #trigger{min-height:44px;min-width:44px;transform:translate(-50%,-50%)}
+#booth #proofCard:focus{outline:none}
+.nudge{display:flex;gap:6px;margin:8px 0}
+.nudge button{flex:1;min-width:44px;font-size:21px;background:#e4eae0}
+.nudgeBox summary{padding:11px 0;font-weight:600;font-size:14px;min-height:44px}
+@media(max-width:480px){
+ #booth .rail button:not(#trigger){padding:6px 9px;font-size:14px}
+ #booth #cameraTitle{font-size:16px}
+}

@@ -1,0 +1,84 @@
+{
+  "format": "handmedown-workshop-5",
+  "name": "Tape Deck",
+  "body": "VHS",
+  "finish": "Rubber",
+  "shell": "#333b63",
+  "accent": "#e64b33",
+  "shutter": "Round",
+  "detail": "Stripes",
+  "frame": "4:3",
+  "palette": "Colour",
+  "exposure": 0,
+  "contrast": 9,
+  "shadows": 8,
+  "highlights": -14,
+  "warmth": 19,
+  "tint": -8,
+  "saturation": 8,
+  "fade": 16,
+  "grain": 52,
+  "bloom": 24,
+  "halation": 12,
+  "vignette": 23,
+  "by": "",
+  "parts": [
+    {
+      "kind": "Finder",
+      "x": 411,
+      "y": 337,
+      "size": 91
+    },
+    {
+      "kind": "Shutter",
+      "x": 1040,
+      "y": 596,
+      "size": 125
+    },
+    {
+      "kind": "Badge",
+      "x": 395,
+      "y": 683,
+      "size": 100
+    },
+    {
+      "kind": "Cassette",
+      "x": 946,
+      "y": 129,
+      "size": 100
+    },
+    {
+      "kind": "Record",
+      "x": 869,
+      "y": 338,
+      "size": 100
+    },
+    {
+      "kind": "Play",
+      "x": 1050,
+      "y": 338,
+      "size": 100
+    },
+    {
+      "kind": "Date",
+      "x": 797,
+      "y": 708,
+      "size": 100
+    },
+    {
+      "kind": "Grille",
+      "x": 827,
+      "y": 541,
+      "size": 78
+    },
+    {
+      "kind": "Lamp",
+      "x": 67,
+      "y": 683,
+      "size": 100
+    }
+  ],
+  "flare": "Amber",
+  "streak": 56,
+  "span": 40
+}
