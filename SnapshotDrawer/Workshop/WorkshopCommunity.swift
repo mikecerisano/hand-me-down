@@ -169,13 +169,16 @@ actor WorkshopCommunity {
 
 struct WorkshopLink: ViewModifier {
     let library: PhotoLibrary
+    let cameraModel: CameraModel
     let trial: HingeRouting
     @Binding var drawer: Bool
     @State private var failed = false
 
     func body(content: Content) -> some View {
         let router = trial.workshop
-        let next = failed ? nil : router.next
+        // Observe capture state only while a link is waiting. Cancellation can
+        // race a completed fetch, so check again before either presentation.
+        let next = failed || trial.reading == nil || router.next == nil || cameraModel.captureInProgress ? nil : router.next
         return content
             .onOpenURL { url in
                 if let id = WorkshopCommunity.cameraID(url) { router.enqueue(id) }
@@ -184,10 +187,11 @@ struct WorkshopLink: ViewModifier {
                 guard let id = next else { return }
                 do {
                     let result = try await WorkshopCommunity.shared.camera(id)
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, !cameraModel.captureInProgress, router.next == id else { return }
+                    if trial.reading == .absent { drawer = true }
                     router.finishLink(id, camera:result)
                 } catch {
-                    guard !Task.isCancelled, router.next == id else { return }
+                    guard !Task.isCancelled, !cameraModel.captureInProgress, router.next == id else { return }
                     failed = true
                     router.finishLink(id, camera:nil)
                 }
@@ -198,7 +202,7 @@ struct WorkshopLink: ViewModifier {
             .fullScreenCover(item:Binding(get:{router.session},set:{ if $0 == nil {router.close(drawer:false)} }),
                              onDismiss:{router.didDismiss()}) { current in
                 let panel = WorkshopPanel(library:library, trial:trial, camera:current.camera,
-                    slot:current.id, resume:current.resume) { showDrawer in
+                    slot:current.id, resume:current.resume, editorFolds:trial.editorFolds) { showDrawer in
                     if showDrawer { drawer = true }
                     router.close(drawer:showDrawer)
                 }

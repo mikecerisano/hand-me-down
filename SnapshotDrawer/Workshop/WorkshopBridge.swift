@@ -101,9 +101,12 @@ struct WorkshopPanel: UIViewControllerRepresentable {
     var camera: HandmadeCamera?
     let slot:UUID
     var resume: Bool
+    let editorFolds: Int
     var exit: (Bool)->Void
     func makeUIViewController(context:Context) -> Controller { Controller(owner:self) }
-    func updateUIViewController(_ uiViewController:Controller,context:Context) {}
+    func updateUIViewController(_ controller:Controller,context:Context) {
+        controller.handleFold(editorFolds)
+    }
     static func dismantleUIViewController(_ c:Controller,coordinator:()) {
         c.owner.trial.end(c.owner.slot)
         c.web.configuration.userContentController.removeScriptMessageHandler(forName:"workshop",contentWorld:.page)
@@ -116,6 +119,7 @@ struct WorkshopPanel: UIViewControllerRepresentable {
         private let start = Date()
         private var loading = true
         private var draftSlot: UUID
+        private var lastFold: Int
         private var pending = 0
         private var remote = 0
         private var recovery = WorkshopRecovery()
@@ -124,6 +128,7 @@ struct WorkshopPanel: UIViewControllerRepresentable {
         init(owner:WorkshopPanel) {
             self.owner = owner
             draftSlot = owner.slot
+            lastFold = owner.editorFolds
             let configuration = WKWebViewConfiguration()
             configuration.websiteDataStore = .nonPersistent()
             web = WKWebView(frame:.zero,configuration:configuration)
@@ -147,6 +152,16 @@ struct WorkshopPanel: UIViewControllerRepresentable {
                web.bottomAnchor.constraint(equalTo:view.keyboardLayoutGuide.topAnchor),
                web.leadingAnchor.constraint(equalTo:safe.leadingAnchor),web.trailingAnchor.constraint(equalTo:safe.trailingAnchor)])
             loadEditor()
+        }
+        func handleFold(_ count: Int) {
+            guard count != lastFold else { return }
+            lastFold = count
+            guard owner.trial.reading == .closed, owner.trial.phase == .idle,
+                  !recovery.exited, presentedViewController == nil else { return }
+            // Use the editor's normal exit so the last slider write is flushed
+            // and an unsaved or invalid recipe still gets a choice.
+            web.callAsyncJavaScript("await exitWorkshop('leave')", arguments:[:],
+                                    in:nil, in:.page, completionHandler:nil)
         }
         private func loadEditor() {
             loading=true

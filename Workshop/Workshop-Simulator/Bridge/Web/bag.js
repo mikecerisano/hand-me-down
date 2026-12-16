@@ -88,7 +88,7 @@
     return result
   }
   const labels={pending:"Submitted for review",approved:"In the gallery",returned:"Changes requested",removed:"Removed from the gallery"};
-  function decision(r){return (labels[r.state]||"Check again later")+(r.reason?" · "+r.reason:"")}
+  function decision(r){return (labels[r.state]||"Check again later")+(r.reason?" · "+r.reason:"")+(r.state==="returned"?" · Edit a copy before submitting again.":"")}
   function published(p){
     const recipe=canonical(Recipe.withLayout(p));
     return [...approvedSamples,...community,window.gallerySource].some(row=>
@@ -113,7 +113,7 @@
     }
     const credit=p.by?" and credit “"+p.by+"”":"";
     decide("Submit "+p.name+" for review?",
-      "Send this camera’s name, body, settings"+credit+" for private review. Photos and location stay here. By submitting, you confirm it’s your work and allow others to use and adapt it if approved. Check Saved → Reviews on this device for feedback.",
+      "Send this camera’s name, body, settings"+credit+" for private review. Photos and location stay here. If approved, the design and any credit become public. By submitting, you confirm it’s your work and allow others to use and adapt it if approved. Check Saved → Reviews on this device for feedback.",
       "Submit camera",async()=>{
         if(submitting)return;
         submitting=true;

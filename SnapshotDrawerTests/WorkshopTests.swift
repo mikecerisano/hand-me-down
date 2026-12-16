@@ -31,6 +31,24 @@ import Testing
         #expect(router.links.isEmpty)
     }
 
+    @MainActor @Test func onlyANewFoldLeavesTheEditor() {
+        let trial = HingeRouting()
+        trial.hingeChanged(.closed)
+        trial.workshop.open(camera:nil)
+        trial.hingeChanged(.closed)
+        #expect(trial.editorFolds == 0)
+        trial.hingeChanged(.fullyOpen)
+        trial.hingeChanged(.partiallyOpen)
+        trial.hingeChanged(.closed)
+        trial.hingeChanged(.closed)
+        #expect(trial.editorFolds == 1)
+        trial.hingeChanged(.fullyOpen)
+        trial.begin(UUID())
+        trial.hingeChanged(.closed)
+        #expect(trial.phase == .cover)
+        #expect(trial.editorFolds == 1)
+    }
+
     @MainActor @Test func onlyALiveTrialClaimsTheCover() {
         let trial = HingeRouting()
         let slot = UUID()

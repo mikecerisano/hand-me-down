@@ -362,7 +362,8 @@ async function read(str){
         grain:texture===2?50:0,bloom:texture===1?72:0,halation:0})))return;
       say("First workshop recipe adapted. The new renderer approximates the old look.");return
     }
-    if(!await switchDesign(Recipe.check(parsed)))return;say("Recipe loaded.")
+    if(!await switchDesign(Recipe.check(parsed)))return;
+    say(parsed.format.endsWith("-2")?"Opened a Workshop 3 copy. Compare the old look in Versions.":"Recipe loaded.")
   }catch(e){say(e instanceof SyntaxError?"Check the JSON syntax. Your current camera is unchanged.":e.message)}
 }
 function blocked(){

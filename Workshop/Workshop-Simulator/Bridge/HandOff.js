@@ -48,7 +48,10 @@ function armDesign(){
 const boundaries=new WeakSet();
 let switching=false;
 async function switchDesign(value,preview=false,undoing=false){
- const replacement=Recipe.check(value);
+ // V2 had the same controls, but only the web renderer can play it back.
+ // Import a V3 copy so native drafts, Try, and the bag all read it.
+ const input=Recipe.check(value);
+ const replacement=input.format.endsWith("-2")?{...input,format:"handmedown-workshop-3"}:input;
  if(!watchDesign){set(replacement);return true}
  if(switching||exiting||locked)return false;
  switching=true;
@@ -61,7 +64,7 @@ async function switchDesign(value,preview=false,undoing=false){
    clearTimeout(designTimer);
    // Imported designs must be durable before we leave the old workbench.
    // A gallery preview or return via Undo only needs a fresh identity.
-   const store=!preview&&!replacement.format.endsWith("-2");
+   const store=!preview;
    await post("branch",{recipe,store:store?"yes":"no"});
    lastDesign=nextDesign=recipe;
    if(undoing){

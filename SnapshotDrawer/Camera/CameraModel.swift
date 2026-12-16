@@ -196,6 +196,12 @@ private actor LiveRenderer {
 
     // MARK: Choosing a camera
 
+    /// A gallery link may finish loading while the photographer is already shooting.
+    /// The drawer and cold start have no running camera, but can still accept links.
+    var captureInProgress: Bool {
+        timerRemaining != nil || buttonIsDown || startingRecording || status == .recording || status == .saving
+    }
+
     var canSwipeCamera: Bool {
         wanted && running && (status == .ready || status == .reviewing) && !buttonIsDown && !startingRecording
     }

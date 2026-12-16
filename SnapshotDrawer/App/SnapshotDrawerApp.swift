@@ -8,7 +8,7 @@ struct SnapshotDrawerApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView(library: services.library) {
+            RootView(library: services.library, cameraModel: services.model) {
                 CameraScreen(model: services.model)
                     .background {
                         // An iPad is used every way up, and the camera must know which.

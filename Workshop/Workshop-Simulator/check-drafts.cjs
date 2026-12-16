@@ -87,10 +87,14 @@ async function imports(){
  await context.keepDesign();
  assert.equal(branches.at(-1),original.name);
  assert.equal(writes.at(-1),"My variation","Undo across cameras must not overwrite a draft");
+ const old={...context.Recipe.examples[0],name:"Earlier look",format:"handmedown-workshop-2"};
+ await open()(old);
+ assert.deepEqual(JSON.parse(context.json()),{...old,format:"handmedown-workshop-3"});
+ assert.equal(writes.at(-1),"Earlier look");
  failImport=true;
  await open()({...original,name:"Disk full"});
- assert.equal(JSON.parse(context.json()).name,original.name);
- assert.equal(writes.at(-1),"My variation");
+ assert.equal(JSON.parse(context.json()).name,"Earlier look");
+ assert.equal(writes.at(-1),"Earlier look");
  // Editing a lens with the body visible should only redraw the small
  // finder while dragging. Restore detail and variants on release.
  const sizes=[], frames=new Map();

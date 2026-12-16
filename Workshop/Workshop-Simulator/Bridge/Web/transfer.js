@@ -23,7 +23,7 @@
      if(new Blob([raw]).size>8192)throw Error("Choose a recipe up to 8 KB.");
      const p=Recipe.check(JSON.parse(raw));
      stage(p);candidate=p;$("loadTransfer").hidden=false;
-     note("Your camera stays put until you choose this one. Undo brings it back.")
+     note(p.format.endsWith("-2")?"This opens a Workshop 3 copy. Compare the old look in Versions.":"Your camera stays put until you choose this one. Undo brings it back.")
    }catch(e){note(e instanceof SyntaxError?"Paste the whole recipe or select a JSON file.":e.message)}
  }
  function mode(send){
@@ -94,7 +94,7 @@
  };
  $("loadTransfer").onclick=async()=>{
    if(!candidate||blocked())return;
-   panel="Body";proof=false;if(!await switchDesign(candidate))return;modal.close();say("Camera loaded. Undo restores your previous design.")
+   panel="Body";proof=false;if(!await switchDesign(candidate))return;modal.close();say(candidate.format.endsWith("-2")?"Opened a Workshop 3 copy. Compare the old look in Versions.":"Camera loaded. Undo restores your previous design.")
  };
  function link(){
    if(!web||!location.hash.startsWith("#camera=")||!start(false))return;

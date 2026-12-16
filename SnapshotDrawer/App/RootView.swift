@@ -11,6 +11,7 @@ import UIKit
     private var owner: UUID?
     #if !LOCKSCREEN
     let workshop = WorkshopRouter()
+    private(set) var editorFolds = 0
     #endif
 
     func begin(_ slot: UUID) {
@@ -22,6 +23,14 @@ import UIKit
         // A presenting view can lose its hinge during the screen handoff.
         // A Duo in Try remains a Duo until its screen reports the new angle.
         if phase != .idle, reading == .absent, self.reading != .absent { return }
+        #if !LOCKSCREEN
+        // A cover opened via Safari can already be closed. Only a new fold
+        // from the inner editor should save and leave. Try owns its own fold.
+        if phase == .idle, workshop.session != nil, reading == .closed,
+           self.reading == .fullyOpen || self.reading == .partiallyOpen {
+            editorFolds += 1
+        }
+        #endif
         self.reading = reading
         switch (phase, reading) {
         case (.inside, .closed), (.returning, .closed): phase = .cover
@@ -41,6 +50,7 @@ import UIKit
 struct RootView<Camera: View, Scrapbook: View>: View {
     #if !LOCKSCREEN
     let library: PhotoLibrary
+    let cameraModel: CameraModel
     #endif
     @ViewBuilder var camera: () -> Camera
     @ViewBuilder var scrapbook: () -> Scrapbook
@@ -66,6 +76,10 @@ struct RootView<Camera: View, Scrapbook: View>: View {
                 let plain = reading == .absent
                 let pad = Device.isPad && plain
                 let mode = reading.map { state -> AppMode in
+                    #if !LOCKSCREEN
+                    // Never leave the ordinary finder running under a linked Workshop.
+                    if trial.workshop.session != nil { return .scrapbook }
+                    #endif
                     if plain { return padDrawer ? .scrapbook : .camera }
                     if trial.phase != .idle { return .scrapbook }
                     return appMode(for: state, sideways: sideways)
@@ -122,7 +136,7 @@ struct RootView<Camera: View, Scrapbook: View>: View {
             .onChange(of: sideways, initial: true) { _, sideways in Device.padUpright = Device.isPad && !sideways }
         }
         #if !LOCKSCREEN
-        .modifier(WorkshopLink(library:library, trial:trial, drawer:$padDrawer))
+        .modifier(WorkshopLink(library:library, cameraModel:cameraModel, trial:trial, drawer:$padDrawer))
         #endif
         .onChange(of: reading, initial: true) { _, new in
             guard let new else { return }

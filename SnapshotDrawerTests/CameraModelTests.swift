@@ -176,6 +176,7 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
         model.prepareFinder(for: CameraCatalog.camera(id: "disposable"))
         model.shutterDown()
         #expect(!model.canSwipeCamera)
+        #expect(model.captureInProgress)
         model.step(1)
         #expect(model.camera.id == original)
         await model.shutterUp()
@@ -229,7 +230,9 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
         let countdown = Task { await model.selfTimer(seconds: 3) }
         try await Task.sleep(for: .milliseconds(5))
         #expect(model.timerRemaining != nil)
+        #expect(model.captureInProgress)
         await countdown.value
+        #expect(!model.captureInProgress)
         #expect(model.timerRemaining == nil)
         #expect(await library.all().count == 1)
     }
@@ -415,6 +418,7 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
         model.shutterDown()
         try await Task.sleep(for: .milliseconds(120))
         #expect(model.status == .recording)
+        #expect(model.captureInProgress)
         for _ in 0..<6 { try await sendFrame() }
         await model.shutterUp()
         try await Task.sleep(for: .milliseconds(60))
