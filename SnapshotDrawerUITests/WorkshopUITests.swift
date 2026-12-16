@@ -27,6 +27,27 @@ final class WorkshopUITests: XCTestCase {
         XCTAssertTrue(shutter.wait(for: \.isEnabled, toEqual: true, timeout: 12), file: file, line: line)
     }
 
+    // Opt in on a networked simulator. Only fetch the public starter recipe.
+    func testGalleryStarterOpensAndTries() throws {
+        guard ProcessInfo.processInfo.environment["HMD_GALLERY"] == "1" else {
+            throw XCTSkip("Set TEST_RUNNER_HMD_GALLERY=1 for the public gallery smoke test.")
+        }
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-library", UUID().uuidString, "-hinge", "absent", "-padDrawer", "NO"]
+        defer { app.terminate() }
+        app.open(try XCTUnwrap(URL(string: "handmedown://camera/rink-rat-98")))
+        tap(control(app, "Lens"), timeout: 40)
+        XCTAssertGreaterThan(app.frame.height, app.frame.width)
+        photo("Gallery link in portrait")
+        tap(control(app, "Try"))
+        expectLive(app)
+        XCTAssertTrue(app.staticTexts["Rink Rat 98"].exists)
+        tap(app.buttons["workshop-edit"])
+        XCTAssertTrue(control(app, "Lens").waitForExistence(timeout: 15))
+    }
+
     func testHandmade() throws {
         continueAfterFailure=false
         let app = XCUIApplication()
