@@ -202,7 +202,16 @@
       loading??=service("community").finally(()=>{loading=null});
       const {items}=await loading;
       if(tab!==current||!dialog.open)return;
-      community=CameraGallery.readable(items)
+      const fresh=CameraGallery.readable(items);
+      // A published recipe is immutable. Keep focused buttons and in-flight
+      // taps attached when a background refresh returns the same cards.
+      if(fresh.length===community.length&&fresh.every(({id,adds,downloads},i)=>
+        id===community[i].id&&adds===community[i].adds&&downloads===community[i].downloads)){
+        checking=false;
+        if(notice.textContent==="Checking for community cameras…")notice.textContent="";
+        return
+      }
+      community=fresh
     }catch{
       if(tab!==current||!dialog.open)return;
       community=[];offline=true
