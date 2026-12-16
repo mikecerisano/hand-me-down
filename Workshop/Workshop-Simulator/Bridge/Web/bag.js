@@ -41,7 +41,10 @@
   function requestReview(p){
     const status=text=>dialog.open?message(text):statusLine(text);
     let recipe;
-    try{recipe=canonical(p)}catch(e){status(e.message);return}
+    try{
+      p=Recipe.withLayout(Recipe.check(p));
+      recipe=canonical(p)
+    }catch(e){status(e.message);return}
     if(!p.parts){status("Edit the parts and save this design before submitting.");return}
     if(p.parts.filter(v=>["Flash","Flashbulb"].includes(v.kind)).length>1){
       status("Remove the extra flash or bulb before submitting.");return
@@ -53,7 +56,7 @@
         try{
           if(!dialog.open&&!await keepDesign()){status("Save your design before submitting.");return}
           await native.postMessage({action:"review",recipe});
-          status("Check GitHub for your submission. Only created issues reach review.")
+          status("Only issues you create on GitHub go to review.")
         }catch{status("Couldn’t open the draft. Save the recipe and try again.")}
       })
   }

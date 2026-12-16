@@ -16,6 +16,20 @@ struct WorkshopShell {
     }
     let controls: [Control]
 
+    struct Part: Decodable { let kind: String; let x, y, size: CGFloat }
+
+    static func captureParts(for revision: RecipeRevision, defaults: String?) throws -> [Part] {
+        struct Layout: Decodable { let parts: [Part]? }
+        let decoder = JSONDecoder()
+        if let parts = try decoder.decode(Layout.self, from: revision.data).parts { return parts }
+        // Only validated v3 revisions lack explicit parts. Check the renderer’s
+        // standard layout separately so prints keep their original camera ID.
+        guard let defaults, defaults.utf8.count <= 8192 else { throw ProofError.badFrame }
+        let data = Data(defaults.utf8)
+        try WorkshopRecipe.validateParts(JSONSerialization.jsonObject(with: data), latest: false)
+        return try decoder.decode([Part].self, from: data)
+    }
+
     init(_ payload: [String:String]) throws {
         let revision = try RecipeRevision(Data((payload["recipe"] ?? "").utf8))
         self.revision = revision
@@ -37,12 +51,7 @@ struct WorkshopShell {
         }
         finder = try rect("finder")
         shutter = try rect("shutter")
-        struct Parts: Decodable {
-            struct Part: Decodable { let kind: String; let x, y, size: CGFloat }
-            let parts: [Part]?
-        }
-        // Read hit regions from the same validated design that drew the body.
-        let parts = try JSONDecoder().decode(Parts.self, from: revision.data).parts ?? []
+        let parts = try Self.captureParts(for: revision, defaults: payload["defaultParts"])
         // Legacy bodies with both pieces keep their artwork. Only the
         // switch is interactive when present.
         let hasSwitch = parts.contains { $0.kind == "Flash" }

@@ -84,9 +84,10 @@ function drawSample(){
 }
 function sampleButtons(){
  demo={zoom:1};
- for(const part of model.parts||[]){
+ const {parts=[]}=Recipe.withLayout(model);
+ for(const part of parts){
    const {kind,x,y,size}=part;
-   if(kind==="Flashbulb"&&model.parts.some(p=>p.kind==="Flash"))continue;
+   if(kind==="Flashbulb"&&parts.some(p=>p.kind==="Flash"))continue;
    if(!["Flash","Flashbulb","Grid","Timer","Play","Zoom","Flip","Record","Focus"].includes(kind))continue;
    const [w,h]=Layout.specs[kind].map(v=>v*size/100);
    for(const id of kind==="Zoom"?["Wide","Tele"]:[kind==="Flashbulb"?"Flash":kind]){

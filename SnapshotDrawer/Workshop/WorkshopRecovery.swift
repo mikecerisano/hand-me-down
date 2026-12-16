@@ -7,8 +7,16 @@ struct WorkshopRecovery {
     private(set) var terminated = false
     private(set) var exited = false
     private(set) var reloaded = false
-    var lastRecipe: String?
+    private(set) var lastRecipe: String?
     var leavingForDrawer = false
+
+    mutating func didSave(_ request: [String: String]) {
+        // Adding a camera from the catalogue can happen without opening it.
+        // Only a draft write identifies the active workbench.
+        if request["action"] == "draft", let recipe = request["recipe"] {
+            lastRecipe = recipe
+        }
+    }
 
     mutating func lostPage() { terminated = true }
 

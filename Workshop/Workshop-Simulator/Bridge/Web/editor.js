@@ -1,6 +1,6 @@
 const $=id=>document.getElementById(id);
 const sample="assets/pier.png";
-const starter=()=>({...Recipe.examples[0],format:"handmedown-workshop-4",parts:Layout.standard("Compact"),by:""});
+const starter=()=>Recipe.withLayout(Recipe.examples[0]);
 let model=starter(),panel="Body",undo=[],image,source,smaller,ticket=0,proof=false,original=false,queued=false,swatchCanvas=[];
 let draft="",dirty=false;
 let clearNotice;
@@ -82,7 +82,7 @@ function refresh(drag=false){
   $("print").style.width=({"4:3":"70%","1:1":"55%","2.39:1":"90%"})[model.frame];
   if(panel==="Lens"&&proof)$("hint").textContent="Tap the print to choose a close-up.";
   if(!proof){
-    const [x,y,w,h]=Surface($("back"),panel==="Parts"&&!model.parts?{...model,parts:Layout.standard(model.body)}:model,$("photo"));
+    const [x,y,w,h]=Surface($("back"),model,$("photo"));
     Parts.outline();
     Object.assign($("trigger").style,{left:x/12+"%",top:y/7.9+"%",width:w/6+"%",height:2*h/7.9+"%"})
   }
@@ -326,7 +326,7 @@ function controls(){
     area.oninput=()=>{dirty=true;draft=area.value;say("Apply your edits before saving or switching tabs.")};
     button(desk,"Apply recipe",()=>read(area.value)).id="apply";
     button(desk,"Discard edits",()=>{dirty=false;controls();say("")});
-    item("p",desk,"The file contains the name, credit, layout and settings. It never includes the preview photo. This prototype has no public submission service.","note")
+    item("p",desk,"The recipe includes the camera name, optional credit and settings. Your preview photo stays out of the file.","note")
   }
 }
 function read(str){
@@ -367,10 +367,24 @@ for(const title of ["Body","Parts","Film","Lens","Recipe"]){
   })
 }
 $("open").onclick=()=>{if(!blocked())$("recipeFile").click()};
+let recipeTicket=0;
 $("recipeFile").onchange=async function(){
   const f=this.files[0];this.value="";if(!f)return;
+  const stamp=++recipeTicket,previous=model,before=JSON.stringify(model);
   if(f.size>8192)return say("Recipes must fit in 8 KB.");
-  try{const str=await f.text();if(!blocked())read(str)}catch{say("Couldn’t read this file.")}
+  let str;
+  try{str=await f.text()}catch{
+    if(stamp===recipeTicket)say("Couldn’t read this file.");
+    return
+  }
+  if(stamp!==recipeTicket||blocked())return;
+  if(previous!==model||before!==JSON.stringify(model)||document.body.classList.contains("shooting")){
+    say("Camera changed while the file was opening. Open the recipe again to use it.");
+    return
+  }
+  read(str);
+  // File reads can finish after the input event's autosave has already run.
+  if(model!==previous&&typeof keepDesign==="function")await keepDesign(true)
 };
 $("save").onclick=()=>{
   if(blocked())return;

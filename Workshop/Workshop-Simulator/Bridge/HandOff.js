@@ -3,16 +3,18 @@ function nativeShell(p){
  const body=document.createElement("canvas"),black=document.createElement("canvas");
  body.width=1200;body.height=790;black.width=black.height=1;
  black.getContext("2d").fillRect(0,0,1,1);
- const [x,y,w,h]=Surface(body,p,black);
+ const layout=Recipe.withLayout(p);
+ const [x,y,w,h]=Surface(body,layout,black);
  if(!body.finderBox)throw Error("Missing finder");
  const data={recipe:JSON.stringify(p),body:body.toDataURL("image/png").split(",")[1],
   finder:JSON.stringify(body.finderBox),shutter:JSON.stringify([x-w,y-h,2*w,2*h])};
- const flash=p.parts?.find(v=>v.kind==="Flash")||p.parts?.find(v=>v.kind==="Flashbulb");
+ if(layout!==p)data.defaultParts=JSON.stringify(layout.parts);
+ const flash=layout.parts?.find(v=>v.kind==="Flash")||layout.parts?.find(v=>v.kind==="Flashbulb");
  if(flash){
    const [w,h]=Layout.specs[flash.kind];
    const sprite=document.createElement("canvas");
    sprite.width=2*w;sprite.height=2*h;sprite.flashSprite=flash.kind;sprite.flashOn=true;
-   Surface(sprite,p,black);
+   Surface(sprite,layout,black);
    data.flashArt=sprite.toDataURL("image/png").split(",")[1]
  }
  body.width=body.height=1;
@@ -61,9 +63,20 @@ function keepDesign(quiet=false){
  }
  return pendingDesign||Promise.resolve(true)
 }
+let exiting=false;
 async function exitWorkshop(action){
- if(locked||blocked())return;
- if(!await keepDesign()){
+ if(exiting||locked||blocked())return;
+ exiting=true;
+ try{
+   // A file read or final gesture can finish while the native write is in flight.
+   while(await keepDesign()){
+     if(locked||blocked())return;
+     if(watchDesign){
+       try{if(json()!==lastDesign)continue}catch{break}
+     }
+     await post(action);
+     return
+   }
    if(!booth.hidden)backToEditor();
    const dialog=$("decision");
    $("decisionTitle").textContent="Leave without saving?";
@@ -71,13 +84,12 @@ async function exitWorkshop(action){
    $("okChoice").textContent="Leave without saving";
    $("okChoice").onclick=()=>{dialog.close();post(action)};
    dialog.showModal();$("cancelChoice").focus();
-   return
- }
- await post(action)
+ }finally{exiting=false}
 }
 window.addEventListener("pagehide",()=>keepDesign(true));
 document.addEventListener("visibilitychange",()=>{if(document.hidden)keepDesign()});
 document.addEventListener("input",changedDesign,true);
 document.addEventListener("click",changedDesign,true);
-document.addEventListener("pointerup",changedDesign,true);
+for(const event of ["pointerup","pointercancel","lostpointercapture","gestureend"])
+ document.addEventListener(event,changedDesign,true);
 document.addEventListener("keydown",changedDesign,true);

@@ -12,11 +12,12 @@ function $(id){
   });
   return widgets.get(id);
 }
-const states = new Set(), calls = [];
+const states = new Set(), calls = [], buttons=new Map();
 let draws=0;
 const env = {
-  $,Recipe,console,armDesign(){},keepDesign(){return true},clearTimeout,setTimeout,requestAnimationFrame:queueMicrotask,btoa,
-  model:null,Surface(){},Layout:require("./Bridge/Web/layout.js"),item:()=>$("booth"),button:() => ({focus(){},setAttribute(){},style:{}}),
+  $,Recipe,console,pressed(){},armDesign(){},keepDesign(){return true},clearTimeout,setTimeout,requestAnimationFrame:queueMicrotask,btoa,
+  model:null,Surface(){},Layout:require("./Bridge/Web/layout.js"),item:()=>$("booth"),
+  button:(_,label,tap)=>({focus(){},setAttribute(k,v){if(k==="aria-label")buttons.set(v,tap)},style:{}}),
   window:{webkit:{messageHandlers:{workshop:{async postMessage(data){
     if(data.action!=="capture")return;
     calls.push(data);
@@ -46,5 +47,25 @@ vm.runInContext(fs.readFileSync("Bridge/Mobile.js","utf8"),env);
  $("exitCamera").onclick();
  assert.equal(draws,1);
  assert(!states.has("shooting"));
- console.log("Booth passed: saved camera, preview only, repeated taps, return to editor");
+ $("shot").getContext=()=>({drawImage(){},save(){},restore(){},fillRect(){}});
+ for(const example of Recipe.examples){
+   buttons.clear();
+   env.model=example;
+   env.shootCamera();
+   buttons.get("Sample Flash")();
+   assert.equal($("back").flashOn,true);
+   buttons.get("Sample Flash")();
+   assert.equal($("back").flashOn,false);
+   if(example.body==="Compact"){
+     buttons.get("Sample Tele")();
+     assert.equal($("shotMsg").textContent,"1.5× zoom");
+     buttons.get("Sample Wide")();
+     assert.equal($("shotMsg").textContent,"1× zoom")
+   }else{
+     assert(buttons.has("Sample Timer"));
+     assert(buttons.has("Sample Flip"))
+   }
+   $("exitCamera").onclick()
+ }
+ console.log("Booth passed: saved camera, preview only, repeated taps, return to editor, classic controls");
 })().catch(e=>{console.error(e);process.exitCode=1});

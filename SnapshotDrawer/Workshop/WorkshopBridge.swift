@@ -272,7 +272,7 @@ struct WorkshopPanel: UIViewControllerRepresentable {
                 do {
                     switch try await WorkshopShelf.shared.perform(payload,slot:owner.slot,library:owner.library) {
                     case .text(let result):
-                        if action=="draft" || action=="add" {recovery.lastRecipe=payload["recipe"]}
+                        recovery.didSave(payload)
                         replyHandler(result,nil)
                     case .file(let file):
                         guard presentedViewController==nil,view.window != nil else{throw ProofError.busy}

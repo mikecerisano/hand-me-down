@@ -78,6 +78,12 @@ const Recipe = (() => {
     detail:"Tape",frame:"1:1",warmth:24,contrast:-18,saturation:-18,fade:26,bloom:55,halation:18,grain:15};
   const range={...base,name:"Night Shift",body:"Rangefinder",shell:"#b4bac3",accent:"#bc3223",shutter:"Pill",detail:"Plain",
     finish:"Aluminium",frame:"2.39:1",palette:"Silver",contrast:48,shadows:-12,grain:62,fade:3,vignette:54,bloom:8};
-  return {fields,knobs,schema,flares,legacySchema,check,examples:[base,instant,range].map(check)};
+  // V3 stored the body family alone. Resolve it for drawing and hit testing
+  // without changing the saved recipe, which is also the camera's identity.
+  function withLayout(p){
+    if(p.format!=="handmedown-workshop-3"||p.parts)return p;
+    return {...p,format:"handmedown-workshop-4",by:"",parts:geometry.standard(p.body)}
+  }
+  return {fields,knobs,schema,flares,legacySchema,check,withLayout,examples:[base,instant,range].map(check)};
 })();
 if(typeof module!=="undefined") module.exports=Recipe;

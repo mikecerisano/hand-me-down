@@ -32,12 +32,23 @@ for(const candidate of cases){
    assert(x>=0&&y>=0&&w>0&&h>0&&x+w<=1200&&y+h<=790,JSON.stringify([p.name,x,y,w,h]));
  }
  assert(sh[0]>=f[0]+f[2]||sh[1]>=f[1]+f[3]||f[0]>=sh[0]+sh[2]||f[1]>=sh[1]+sh[3]);
- if(p.parts)for(const [kind,[x,y,w,h]] of [['Shutter',sh],['Finder',f]]){
-   const part=p.parts.find(q=>q.kind===kind);
+ const layout=Recipe.check(Recipe.withLayout(p));
+ if(p.parts){
+   assert.equal(s.defaultParts,undefined);
+   assert.deepEqual(layout,p)
+ }else{
+   assert.deepEqual(JSON.parse(s.defaultParts),Layout.standard(p.body));
+   assert(s.flashArt);
+   assert.equal(p.format,"handmedown-workshop-3")
+ }
+ for(const [kind,[x,y,w,h]] of [['Shutter',sh],['Finder',f]]){
+   const part=layout.parts.find(q=>q.kind===kind);
    assert(Math.abs(x+w/2-part.x)<0.001&&Math.abs(y+h/2-part.y)<0.001);
  }
  assert.deepEqual(JSON.parse(s.recipe),p);
 }
+const old={...Recipe.examples[0],format:"handmedown-workshop-2"};
+assert.equal(Recipe.withLayout(old),old);
 console.log(cases.length,"shell and finder cases passed across",Layout.bodies.length,"body families")
 
 for (const [body,second] of [["Compact","Flashbulb"],["Toy","Flash"]]){

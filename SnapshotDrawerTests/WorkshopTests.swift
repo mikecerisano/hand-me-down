@@ -35,6 +35,43 @@ import Testing
         try RecipeRevision(Data(contentsOf: fixture("gumdrop.json")))
     }
 
+    @Test func addingACatalogueCameraDoesNotReplaceTheRecoveredDraft() {
+        var recovery = WorkshopRecovery()
+        recovery.didSave(["action":"add", "recipe":"Sunroom"])
+        #expect(recovery.lastRecipe == nil)
+        recovery.didSave(["action":"draft", "recipe":"My camera"])
+        recovery.lostPage()
+        #expect(recovery.resume(busy:true) == .wait)
+        recovery.didSave(["action":"add", "recipe":"Night Shift"])
+        #expect(recovery.resume(busy:false) == .reload)
+        #expect(recovery.lastRecipe == "My camera")
+    }
+
+    @Test func legacyControlsKeepTheirCameraIdentityAndValidateGeometry() throws {
+        let current = try gumdrop()
+        let row = try #require(JSONSerialization.jsonObject(with: current.data) as? [String: Any])
+        var fields = row.filter { WorkshopRecipe.fields.contains($0.key) }
+        fields["format"] = "handmedown-workshop-3"
+        fields["body"] = "Compact"
+        let legacy = try RecipeRevision(JSONSerialization.data(withJSONObject: fields))
+        let defaults = """
+        [{"kind":"Finder","x":388,"y":462,"size":98},
+         {"kind":"Shutter","x":1060,"y":100,"size":85},
+         {"kind":"Flash","x":917,"y":670,"size":100}]
+        """
+        let controls = try WorkshopShell.captureParts(for: legacy, defaults: defaults)
+        #expect(controls.map(\.kind) == ["Finder", "Shutter", "Flash"])
+        #expect(try RecipeRevision(legacy.data).id == legacy.id)
+        #expect(throws: (any Error).self) {
+            try WorkshopShell.captureParts(for: legacy, defaults: defaults.replacingOccurrences(of: "917", with: "388"))
+        }
+        #expect(throws: (any Error).self) {
+            try WorkshopShell.captureParts(for: legacy, defaults: nil)
+        }
+        let explicit = try WorkshopShell.captureParts(for: current, defaults: defaults)
+        #expect(explicit.contains { $0.kind == "Flashbulb" })
+    }
+
     @Test func aPrivateDrawerKeepsItsOwnBagAndDraftsAcrossRelaunch() async throws {
         let root = tempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

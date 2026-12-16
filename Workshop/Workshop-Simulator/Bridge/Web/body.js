@@ -363,6 +363,6 @@ const Surface=(()=>{
     const ctx=canvas.getContext("2d");
     ctx.save();
     if(!canvas.previewPart&&!canvas.flashSprite&&canvas.width!==1200)ctx.scale(canvas.width/1200,canvas.height/790);
-    try{return render(canvas,p,photo)}finally{ctx.restore()}
+    try{return render(canvas,Recipe.withLayout(p),photo)}finally{ctx.restore()}
   };
 })();
