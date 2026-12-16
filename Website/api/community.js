@@ -4,7 +4,10 @@ const {get, put, BlobPreconditionFailedError} = require('@vercel/blob');
 const {randomBytes, createHash, createHmac, timingSafeEqual} = require('node:crypto');
 const Recipe = require('../public/workshop/recipe.js');
 const catalogue = 'workshop/catalogue-v1.json';
-const activity = 'workshop/activity-v1.json';
+// Keep the original bucket in the sum. New events spread across eight
+// independent conditional writes, even for a single popular camera.
+const activity = Array.from({length:8},(_,i)=>i?'workshop/activity-v2-'+i+'.json':'workshop/activity-v1.json');
+const starters = new Set(require('../starters.json').map(({recipe})=>JSON.stringify(Recipe.check(Recipe.withLayout(recipe)))));
 const sha = s => createHash('sha256').update(s).digest('hex');
 const error = (code,message) => { throw Object.assign(new Error(message), {publicCode:code}); };
 const invalid = () => error(400,'Check your recipe and try again.');
@@ -21,7 +24,8 @@ async function read(key=catalogue){
   return {data,etag:result.blob.etag.replace(/^(?:W\/)?"(.+)"$/, '$1')};
 }
 async function change(mutate,key=catalogue) {
-  for(let attempt=0;attempt<4;attempt++){
+  for(let attempt=0;attempt<7;attempt++){
+    if(attempt)await new Promise(done=>setTimeout(done,Math.random()*Math.min(250,12*2**attempt)));
     const {data,etag}=await read(key);
     const result=mutate(data);
     if(result.unchanged)return result.value;
@@ -35,7 +39,7 @@ async function change(mutate,key=catalogue) {
       if(!(e instanceof BlobPreconditionFailedError) && etag)throw e;
     }
   }
-  error(409,'The queue changed. Refresh and try again.');
+  error(503,'The queue changed. Refresh and try again.');
 }
 function recipeOf(input) {
   let p;
@@ -55,10 +59,16 @@ async function count(req,b){
   const day=Math.floor(Date.now()/86400000);
   const tag=createHmac('sha256',process.env.WORKSHOP_ADMIN_HASH)
     .update([day,b.kind,b.id,address(req)].join('|')).digest('hex').slice(0,24);
+  const lane=parseInt(tag[0],16)%activity.length;
+  if(lane){
+    // A pre-upgrade event today could still be in the original bucket.
+    const original=(await read(activity[0])).data;
+    if(original.day===day&&original.rates.includes(tag))return {counted:false};
+  }
   return change(stats=>{
+    if(stats.day>day)return {unchanged:true,value:{counted:false}};
     if(stats.day!==day){stats.day=day;stats.rates=[]}
     if(stats.rates.includes(tag))return {unchanged:true,value:{counted:false}};
-    if(stats.rates.length>=10000)limit();
     let row=stats.items.find(i=>i.id===b.id);
     if(!row){
       const live=new Set(data.items.filter(i=>i.state==='approved').map(i=>i.id));
@@ -68,16 +78,24 @@ async function count(req,b){
     row[b.kind]++;
     stats.rates.push(tag);
     return {value:{counted:true}};
-  },activity);
+  },activity[lane]);
 }
 async function gallery(){
   const {data}=await read();
-  const rows=data.items.filter(i=>i.state==='approved');
+  const rows=data.items.filter(i=>i.state==='approved')
+    .sort((a,b)=>(b.approvedAt??b.created)-(a.approvedAt??a.created));
   const totals=new Map();
   if(rows.length){
-    try{
-      for(const row of (await read(activity)).data.items)totals.set(row.id,row);
-    }catch{console.warn('Activity totals temporarily unavailable')}
+    await Promise.all(activity.map(async key=>{
+      try{
+        for(const row of (await read(key)).data.items){
+          const sum=totals.get(row.id)||{adds:0,downloads:0};
+          sum.adds+=row.adds;
+          sum.downloads+=row.downloads;
+          totals.set(row.id,sum);
+        }
+      }catch{console.warn('Activity totals temporarily unavailable')}
+    }));
   }
   return {items:rows.map(({id,recipe})=>{
     const {adds=0,downloads=0}=totals.get(id)||{};
@@ -97,6 +115,7 @@ function moderate(b,req) {
     if(b.action==='approve'&&item.state==='pending'){
       recipeOf(item.recipe);
       item.state='approved';
+      item.approvedAt=Date.now();
     } else if(b.action==='dismiss' && item.reported && item.state==='approved'){
       delete item.reported;
     } else if((b.action==='return'&&item.state==='pending')||(b.action==='remove'&&item.state==='approved')){
@@ -139,7 +158,7 @@ async function handle(req){
     const {data}=await read();
     const r=data.items.find(i=>i.owner===owner);
     if(!r)error(404,'No submission found for this receipt.');
-    return receipt(r);
+    return {...receipt(r),recipe:r.recipe};
   }
   if(b.consent!==true||Object.keys(b).sort().join()!=='action,consent,recipe,token')invalid();
   const recipe=recipeOf(b.recipe), digest=sha(JSON.stringify(recipe));
@@ -149,6 +168,7 @@ async function handle(req){
       if(existing.digest!==digest)error(409,'Receipt already in use.');
       return {unchanged:true,value:receipt(existing)};
     }
+    if(starters.has(JSON.stringify(recipe)))error(409,'Make a variation of this starter before submitting.');
     const now=Date.now();
     data.items=data.items.filter(i=>!i.closed||i.closed>now-90*86400000);
     if(data.items.some(i=>i.digest===digest&&!i.closed))error(409,'That camera is already in review or in the gallery.');
@@ -167,6 +187,15 @@ module.exports=async(req,res)=>{
     return res.status(200).json(result);
   }catch(e){
     if(!e.publicCode)console.error('Workshop storage failure',e.name);
-    return res.status(e.publicCode||503).json({error:e.publicCode?e.message:'Workshop is temporarily unavailable. Please retry.'});
+    const result={error:e.publicCode?e.message:'Workshop is temporarily unavailable. Please retry.'};
+    if(req.body?.action==='submit'&&[400,409,429].includes(e.publicCode))result.rejected=true;
+    if(req.body?.action==='status'&&e.publicCode===404)result.missing=true;
+    return res.status(e.publicCode||503).json(result);
   }
+};
+
+// Detail pages must never draw from the moderation projection.
+module.exports.approvedRecipe=async id=>{
+  const {data}=await read();
+  return data.items.find(i=>i.id===id&&i.state==='approved')?.recipe;
 };

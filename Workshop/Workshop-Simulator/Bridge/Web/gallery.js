@@ -1,9 +1,9 @@
 // Shared by the public gallery, web editor and bundled Workshop.
 const CameraGallery=(()=>{
-  const choices=[['new','Newest'],['popular','Most popular'],['adds','Most added'],['downloads','Most downloaded'],['name','Name A–Z']];
+  const choices=[['new','Newest'],['popular','Most popular'],['adds','Most added'],['downloads','Most download requests'],['name','Name A–Z']];
   const row=({id,recipe,adds,downloads})=>({id,recipe:Recipe.check(recipe),
     adds:Number.isSafeInteger(adds)?adds:0,downloads:Number.isSafeInteger(downloads)?downloads:0});
-  const caption=r=>r.adds+(r.adds===1?' bag add':' bag adds')+' · '+r.downloads+(r.downloads===1?' download':' downloads');
+  const caption=r=>r.adds+(r.adds===1?' app bag add':' app bag adds')+' · '+r.downloads+(r.downloads===1?' download request':' download requests');
   function sorted(entries,key){
     const score=r=>key==='popular'?r.adds+r.downloads:r[key];
     if(key==='new')return entries;

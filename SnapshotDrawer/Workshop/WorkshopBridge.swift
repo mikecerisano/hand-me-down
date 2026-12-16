@@ -115,12 +115,15 @@ struct WorkshopPanel: UIViewControllerRepresentable {
         let web: WKWebView
         private let start = Date()
         private var loading = true
+        private var draftSlot: UUID
         private var pending = 0
+        private var remote = 0
         private var recovery = WorkshopRecovery()
         private var sharing = false
 
         init(owner:WorkshopPanel) {
             self.owner = owner
+            draftSlot = owner.slot
             let configuration = WKWebViewConfiguration()
             configuration.websiteDataStore = .nonPersistent()
             web = WKWebView(frame:.zero,configuration:configuration)
@@ -200,7 +203,7 @@ struct WorkshopPanel: UIViewControllerRepresentable {
         func userContentController(_ controller:WKUserContentController,didReceive message:WKScriptMessage,
                                    replyHandler:@escaping @MainActor (Any?,String?)->Void) {
             guard !recovery.exited, !recovery.terminated, message.frameInfo.isMainFrame, message.webView===web,
-               let payload=message.body as? [String:String], let action=payload["action"],pending<3 else{replyHandler(nil,"Unavailable");return}
+               let payload=message.body as? [String:String], let action=payload["action"] else{replyHandler(nil,"Unavailable");return}
             if action=="leave" || action=="drawer" {
                 replyHandler("ok",nil);route(recovery.exit(drawer:action=="drawer"));return
             }
@@ -227,6 +230,42 @@ struct WorkshopPanel: UIViewControllerRepresentable {
                 replyHandler("ok",nil)
                 return
             }
+            if action == "branch" {
+                guard let raw = payload["recipe"], raw.utf8.count <= 8192 else {
+                    replyHandler(nil,"Invalid camera"); return
+                }
+                let newSlot = UUID()
+                pending += 1
+                Task { [self] in
+                    defer { pending -= 1; restoreIfNeeded() }
+                    let draft = ["action":"draft","recipe":raw]
+                    if payload["store"] == "yes" {
+                        do {
+                            _ = try await WorkshopShelf.shared.perform(draft,slot:newSlot,library:owner.library)
+                        } catch {
+                            replyHandler(nil,"Couldn’t save the imported camera.")
+                            return
+                        }
+                    }
+                    draftSlot = newSlot
+                    recovery.didSave(draft)
+                    replyHandler("ok",nil)
+                }
+                return
+            }
+            // Network latency must never consume a local write or dismissal slot.
+            if ["submit","community","status","report"].contains(action) {
+                guard remote < 6 else { replyHandler(nil,"Please try again."); return }
+                remote += 1
+                Task { [self] in
+                    defer { remote -= 1 }
+                    do { replyHandler(try await WorkshopCommunity.shared.perform(payload),nil) }
+                    catch { replyHandler(nil,"Couldn’t reach the gallery.") }
+                }
+                return
+            }
+            guard pending < 3 || action == "draft" else { replyHandler(nil,"Please try again.");return }
+            let slot = draftSlot
             pending+=1
             Task { [self] in
                 defer {
@@ -234,14 +273,14 @@ struct WorkshopPanel: UIViewControllerRepresentable {
                     restoreIfNeeded()
                 }
                 do {
-                    if ["remember","receipts","submit","community","status","report"].contains(action) {
+                    if ["remember","receipts","forget","confirmReceipt"].contains(action) {
                         let response = try await WorkshopCommunity.shared.perform(payload)
                         replyHandler(response,nil)
                         return
                     }
-                    switch try await WorkshopShelf.shared.perform(payload,slot:owner.slot,library:owner.library) {
+                    switch try await WorkshopShelf.shared.perform(payload,slot:slot,library:owner.library) {
                     case .text(let result):
-                        recovery.didSave(payload)
+                        if slot == draftSlot { recovery.didSave(payload) }
                         replyHandler(result,nil)
                         if action == "add", let id = payload["communityID"] {
                             Task { await WorkshopCommunity.shared.countAddition(id) }

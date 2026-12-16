@@ -85,7 +85,7 @@
         headers:{'Content-Type':'application/json'},
         body:JSON.stringify({action:'activity',id,kind:'downloads'})}).catch(()=>{});
     });
-    add(text,'p','If your app doesn’t open, download the recipe and import it with Transfer → Receive.','instructions');
+    add(text,'p','Older betas can’t open camera links. Download the recipe and choose Workshop → Transfer → Receive in the app.','instructions');
     action(text,'Report this camera',async button=>{
       if(!confirm('Flag this camera for another review?'))return;
       await api({action:'report',id});
@@ -123,7 +123,8 @@
     });
   }
   const filters=['pending','flagged','approved','returned','removed'];
-  let filter='pending',rows=[];
+  let filter='pending',rows=[],generation=0,session=0;
+  const feedback=new Map();
   function show(){
     const list=$('queue'),nav=$('filters');
     list.replaceChildren();nav.replaceChildren();
@@ -157,6 +158,8 @@
       const reason=add(controls,'textarea');
       reason.placeholder='Feedback for the creator';
       reason.maxLength=420;
+      reason.value=feedback.get(row.id)||'';
+      reason.oninput=()=>feedback.set(row.id,reason.value);
       reason.setAttribute('aria-label',reason.placeholder);
       const buttons=add(controls,'div','','buttons');
       const note=add(controls,'p');
@@ -165,10 +168,18 @@
         action(buttons,label,async()=>{
           if(needsReason&&!reason.value.trim()){reason.focus();note.textContent='Please explain the decision.';return}
           if(!confirm(label+' — '+p.name+'?'))return;
+          const signedIn=session;
           controls.inert=true;
           try{
             await api({action:verb,state:row.state,id:row.id,reason:needsReason?reason.value.trim():''});
-            await load();
+            if(signedIn!==session)return;
+            // The decision was committed. Never invite a second decision if
+            // refreshing the rest of the queue fails.
+            rows=rows.filter(r=>r.id!==row.id);
+            show();
+            try{await load()}
+            catch{status('Decision saved. Refresh to see the latest queue.')}
+            if(signedIn===session&&verb!=='dismiss')feedback.delete(row.id);
           }catch(e){note.textContent=e.message}
           finally{controls.inert=false}
         });
@@ -179,8 +190,11 @@
     }
   }
   async function load() {
-    const result=await api({action:'queue'});
-    if(!access)return;
+    const request=++generation;
+    let result;
+    try{result=await api({action:'queue'})}
+    catch(e){if(request!==generation)return;throw e}
+    if(!access||request!==generation)return;
     rows=result.items;
     $('signin').hidden=true;$('desk').hidden=false;show();
   }
@@ -189,6 +203,7 @@
     return;
   }
   function logout(){
+    generation++;session++;feedback.clear();
     access='';rows=[];$('queue').replaceChildren();$('desk').hidden=true;$('signin').hidden=false;status('');
   }
   $('signin').onsubmit=async event=>{

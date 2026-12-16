@@ -4,6 +4,33 @@ import Testing
 @testable import SnapshotDrawer
 
 @Suite struct WorkshopTests {
+    @MainActor @Test func workshopLinksWaitForEditsAndDismissal() {
+        let router = WorkshopRouter()
+        let example = HandmadeCamera(id:"test",json:"{}",name:"Test",illustration:nil)
+        router.open(camera:nil)
+        let editing = router.session?.id
+        router.enqueue("one")
+        router.enqueue("two")
+        router.enqueue("one")
+        router.finishLink("one",camera:example)
+        #expect(router.session?.id == editing)
+        #expect(router.next == nil)
+        router.close(drawer:true)
+        #expect(router.next == nil)
+        router.didDismiss()
+        #expect(router.returnToDrawer)
+        #expect(router.next == "one")
+        router.finishLink("one",camera:example)
+        #expect(router.session?.camera?.id == "test")
+        #expect(router.next == nil)
+        router.close(drawer:false)
+        router.didDismiss()
+        #expect(!router.returnToDrawer)
+        #expect(router.next == "two")
+        router.finishLink("two",camera:nil)
+        #expect(router.links.isEmpty)
+    }
+
     @MainActor @Test func onlyALiveTrialClaimsTheCover() {
         let trial = HingeRouting()
         let slot = UUID()

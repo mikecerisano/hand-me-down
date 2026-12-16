@@ -61,6 +61,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve,ms));
       assert(link.startsWith(url+'/workshop/#camera='));
       await page.click('#submitCamera');
       await page.waitForSelector('#decision[open]');
+      assert(await page.$eval('#okChoice',el=>el.disabled));
       await page.click('#cancelChoice');
       await page.evaluate(()=>document.querySelector('#transfer').click());
       await page.click('#inbound');

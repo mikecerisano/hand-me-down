@@ -15,8 +15,9 @@ if (!process.argv[2] || stage.startsWith(root) || !fs.statSync(stage).isDirector
   throw Error('Pass an empty staging directory outside this checkout.');
 }
 const out=path.join(stage,'public');
+fs.writeFileSync(path.join(stage,'starters.json'),JSON.stringify(samples.map(({id,recipe})=>({id:id.slice('workshop.'.length),recipe}))));
 fs.mkdirSync(path.join(stage,'api'));
-for(const file of ['package.json','package-lock.json','vercel.json','api/community.js']){
+for(const file of ['package.json','package-lock.json','vercel.json','api/community.js','api/card.js']){
   fs.copyFileSync(path.join(__dirname,file),path.join(stage,file));
 }
 const read = (file, dir=__dirname) => fs.readFileSync(path.join(dir, file), 'utf8');
@@ -105,18 +106,21 @@ for (const {id,recipe:p} of samples) {
     <a class="make" href="/workshop/#try=${slug}">Try in Workshop</a>
     <a class="download" href="handmedown://camera/${slug}">Open in HandMeDown</a>
     <a class="download" download href="/recipes/${slug}.json">Download camera recipe</a>
-    <p class="instructions">If the link doesn’t open your app, download the recipe. Open Workshop and choose Transfer, then Receive. On a phone, look under Files. Choose the recipe and tap Use this camera.</p>
-    </div></div>`, shot+'.webp');
+    <p class="instructions">Older betas can’t open camera links. Download the recipe. Open Workshop and choose Transfer, then Receive. On a phone, look under Files. Choose the recipe and tap Use this camera.</p>
+    </div></div>`, '/cards/'+slug+'.png');
 }
 const scripts=['layout','recipe','gallery','legacy','flare','look','body'].map(n=>'<script src="/workshop/'+n+'.js"></script>').join('')+'<script src="/community.js"></script>';
 const status='<p id="galleryStatus" role="status"></p>';
 page('/community/','Camera gallery · HandMeDown Workshop','Browse community cameras and take a starter design apart in the Workshop.',
   `<h1>Camera gallery</h1><p class="lead">Pick a camera. Try it as it is or take it apart in the Workshop.</p>
-  ${status}<section id="fromMakers" hidden><h2>Community cameras</h2><p>Popularity combines bag adds and recipe downloads.</p><div id="sortTools"></div><ul class="collection" id="makers"></ul></section>
+  ${status}<section id="fromMakers" hidden><h2>Community cameras</h2><p>Popularity combines app bag adds and download requests.</p><div id="sortTools"></div><ul class="collection" id="makers"></ul></section>
   <h2>Starter cameras</h2><ul class="collection starters">${cards.join('')}</ul>
   <section class="invite"><h2>Made one you love?</h2><p>In the <a href="/workshop/">Workshop</a>, choose Transfer, then Submit for review. <a href="/support/#review">How it works</a></p></section>${scripts}`);
 page('/shared/','Community camera · HandMeDown Workshop','Try a community camera or take a copy with you.',
   `<a class="back" href="/community/">← Camera gallery</a>${status}<div class="showcase" id="communityCamera"></div>${scripts}`);
+// The function supplies the metadata before any crawler runs JavaScript.
+fs.writeFileSync(path.join(stage,'card-template.json'),JSON.stringify(read('shared/index.html',out)));
+fs.unlinkSync(path.join(out,'shared/index.html'));
 page('/admin/','Review desk · HandMeDown','Private Workshop review desk.',
   `<h1>Review desk</h1><form id="signin"><label for="secret">Workshop password</label>
   <input id="secret" type="password" autocomplete="current-password" required><button>Sign in</button></form>
@@ -141,6 +145,15 @@ for(const {1:file} of editor.matchAll(/<script src="(\w+\.js)">/g)) {
   if(file==='editor.js') {
     js=replaceOnce(js,' This prototype has no public submission service.','');
     js=replaceOnce(js,'function json(){return JSON.stringify(Recipe.check(model),null,2)}','function json(){return JSON.stringify(Recipe.check(model))}');
+  }
+  if(file==='body.js'){
+    // Reuse the same body renderer on the server. Only trusted, bundled code goes here.
+    fs.writeFileSync(path.join(stage,'surface.cjs'),
+      'const Layout=require("./public/workshop/layout.js");\n'+
+      'const document={createElement:()=>require("@napi-rs/canvas").createCanvas(1,1)};\n'+
+      read('look.js',web).replace('require("./flare.js")','require("./public/workshop/flare.js")')+'\n'+
+      js+'\nmodule.exports=(body,p,image)=>{const proof=document.createElement("canvas");'+
+      'develop(proof,developSource(image,p.frame,360),p,false);Surface(body,p,proof)};\n');
   }
   write('workshop/'+file,js);
   assets+=js;

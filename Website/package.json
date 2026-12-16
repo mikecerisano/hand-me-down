@@ -1,5 +1,6 @@
 {
   "dependencies": {
+    "@napi-rs/canvas": "1.2.1",
     "@vercel/blob": "2.9.0"
   }
 }

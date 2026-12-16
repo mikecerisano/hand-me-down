@@ -35,15 +35,23 @@ async function finalEditDuringCompletion(){
  assert.deepEqual(Array.from(results),[0,1,2,3].flatMap(i=>["first"+i,"last"+i]))
 }
 async function imports(){
- const nodes={},writes=[];
+ const nodes={},writes=[],branches=[];
+ let failImport=false;
  const document={
    getElementById:id=>nodes[id]??={append(){},setAttribute(){},style:{setProperty(){}}},
    addEventListener(){},createElement:()=>({}),body:{classList:{contains:()=>false}}
  };
  const context=vm.createContext({
-   document,window:{addEventListener(){}},Blob,Phone:{top(){}},
+   document,locked:false,window:{addEventListener(){}},Blob,Phone:{top(){}},
    Recipe:require("./Bridge/Web/recipe.js"),Layout:require("./Bridge/Web/layout.js"),
-   post:async(action,{recipe})=>{assert.equal(action,"draft");writes.push(JSON.parse(recipe).name)},
+   post:async(action,{recipe,store})=>{
+     if(action==="branch"){
+       if(failImport)throw Error("storage");
+       branches.push(JSON.parse(recipe).name);
+       if(store!=="yes")return
+     }else assert.equal(action,"draft");
+     writes.push(JSON.parse(recipe).name)
+   },
    setTimeout,clearTimeout
  });
  for(const file of ["Web/editor","HandOff"])vm.runInContext(fs.readFileSync("Bridge/"+file+".js","utf8"),context);
@@ -67,8 +75,22 @@ async function imports(){
  await open()({format:"invalid"});
  assert.deepEqual(writes,["Newest"]);
  await open()({format:"handmedown-return-1",recipe:original,reason:"Please adjust the credit."});
- assert.deepEqual(writes,["Newest",original.name]);
+ assert.deepEqual(writes,["Newest","New edit",original.name]);
  assert.equal(nodes.feedback.hidden,false);
+ await context.switchDesign({...original,name:"Gallery preview"},true);
+ await context.keepDesign();
+ assert.deepEqual(writes,["Newest","New edit",original.name],"trying a camera should not create or overwrite a draft");
+ vm.runInContext('model.name="My variation"',context);
+ await context.keepDesign();
+ assert.equal(writes.at(-1),"My variation");
+ await nodes.undo.onclick();
+ await context.keepDesign();
+ assert.equal(branches.at(-1),original.name);
+ assert.equal(writes.at(-1),"My variation","Undo across cameras must not overwrite a draft");
+ failImport=true;
+ await open()({...original,name:"Disk full"});
+ assert.equal(JSON.parse(context.json()).name,original.name);
+ assert.equal(writes.at(-1),"My variation");
  // Editing a lens with the body visible should only redraw the small
  // finder while dragging. Restore detail and variants on release.
  const sizes=[], frames=new Map();

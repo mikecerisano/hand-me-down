@@ -31,7 +31,7 @@ actor WorkshopCommunity {
 
     func perform(_ input: [String:String]) async throws -> String {
         let action = input["action"]
-        if action == "remember" || action == "receipts" {
+        if let action, ["remember","receipts","confirmReceipt","forget"].contains(action) {
             var list = UserDefaults.standard.array(forKey: receipts) as? [[String:String]] ?? []
             if action == "remember" {
                 guard let recipe = input["recipe"], recipe.utf8.count <= 8192 else { throw ProofError.invalidRecipe }
@@ -39,12 +39,28 @@ actor WorkshopCommunity {
                 let name = try WorkshopRecipe(json: bytes).name
                 let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
                 if let prior = list.first(where: { $0["hash"] == hash })?["token"] { return prior }
+                guard list.count < 200 else { return "full" }
                 let token = SymmetricKey(size: .bits256).withUnsafeBytes { buffer in
                     buffer.map { String(format: "%02x", $0) }.joined()
                 }
-                list.insert(["token":token,"hash":hash,"name":name],at:0)
-                UserDefaults.standard.set(Array(list.prefix(100)),forKey:receipts)
+                list.insert(["token":token,"hash":hash,"name":name,"recipe":recipe,"uncertain":"yes"],at:0)
+                UserDefaults.standard.set(list,forKey:receipts)
                 return token
+            }
+            if action != "receipts" {
+                guard let token = input["token"], let index = list.firstIndex(where: { $0["token"] == token })
+                else { return "ok" }
+                if action == "confirmReceipt" {
+                    list[index].removeValue(forKey:"uncertain")
+                    if let recipe = input["recipe"], recipe.utf8.count <= 8192 {
+                        _ = try WorkshopRecipe(json:Data(recipe.utf8))
+                        list[index]["recipe"] = recipe
+                    }
+                } else if input["explicit"] == "yes" || list[index]["uncertain"] == "yes" {
+                    list.remove(at:index)
+                }
+                UserDefaults.standard.set(list,forKey:receipts)
+                return "ok"
             }
             return String(decoding:try JSONSerialization.data(withJSONObject:list),as:UTF8.self)
         }
@@ -106,41 +122,107 @@ actor WorkshopCommunity {
     }
 }
 
-/// A link only previews an approved design. Adding it or using the camera
-/// requires a separate tap. Never replace a draft or fire the shutter on open.
+/// A single presenter per window. A Safari handoff never interrupts editing,
+/// an active shutter, or a transition between the two Duo screens.
+@MainActor @Observable final class WorkshopRouter {
+    struct Session: Identifiable {
+        let id: UUID
+        let camera: HandmadeCamera?
+        let resume: Bool
+    }
+    var session: Session?
+    private(set) var links: [String] = []
+    private(set) var dismissing = false
+    private(set) var dismissals = 0
+    private(set) var returnToDrawer = false
+
+    var next: String? { session == nil && !dismissing ? links.first : nil }
+
+    func enqueue(_ id: String) {
+        if !links.contains(id) { links.append(id) }
+    }
+
+    func open(id: UUID = UUID(), camera: HandmadeCamera?, resume: Bool = false) {
+        guard session == nil, !dismissing else { return }
+        returnToDrawer = false
+        session = Session(id:id, camera:camera, resume:resume)
+    }
+
+    func finishLink(_ id: String, camera: HandmadeCamera?) {
+        guard next == id else { return }
+        links.removeFirst()
+        if let camera { open(camera:camera, resume:true) }
+    }
+
+    func close(drawer: Bool) {
+        guard session != nil else { return }
+        returnToDrawer = drawer
+        dismissing = true
+        session = nil
+    }
+
+    func didDismiss() {
+        dismissing = false
+        dismissals += 1
+    }
+}
+
 struct WorkshopLink: ViewModifier {
     let library: PhotoLibrary
     let trial: HingeRouting
-    @State private var incoming: String?
-    @State private var camera: HandmadeCamera?
-    @State private var slot = UUID()
+    @Binding var drawer: Bool
     @State private var failed = false
 
     func body(content: Content) -> some View {
-        content
+        let router = trial.workshop
+        let next = failed ? nil : router.next
+        return content
             .onOpenURL { url in
-                guard camera == nil, trial.phase == .idle, let id=WorkshopCommunity.cameraID(url) else { return }
-                incoming = id
+                if let id = WorkshopCommunity.cameraID(url) { router.enqueue(id) }
             }
-            .task(id: incoming) {
-                guard let id=incoming else { return }
+            .task(id: next) {
+                guard let id = next else { return }
                 do {
                     let result = try await WorkshopCommunity.shared.camera(id)
                     guard !Task.isCancelled else { return }
-                    slot = UUID()
-                    camera = result
+                    router.finishLink(id, camera:result)
                 } catch {
-                    if !Task.isCancelled { failed=true }
+                    guard !Task.isCancelled, router.next == id else { return }
+                    failed = true
+                    router.finishLink(id, camera:nil)
                 }
-                if !Task.isCancelled { incoming=nil }
             }
             .alert("Camera unavailable",isPresented:$failed) {
                 Button("OK",role:.cancel) {}
             } message: { Text("Check your connection or choose another camera from the gallery.") }
-            .fullScreenCover(item:$camera) { design in
-                WorkshopPanel(library:library,trial:trial,camera:design,slot:slot,resume:true) { _ in
-                    camera=nil
-                }.ignoresSafeArea().statusBarHidden()
+            .fullScreenCover(item:Binding(get:{router.session},set:{ if $0 == nil {router.close(drawer:false)} }),
+                             onDismiss:{router.didDismiss()}) { current in
+                let panel = WorkshopPanel(library:library, trial:trial, camera:current.camera,
+                    slot:current.id, resume:current.resume) { showDrawer in
+                    if showDrawer { drawer = true }
+                    router.close(drawer:showDrawer)
+                }
+                ZStack(alignment:.bottom) {
+                    #if targetEnvironment(simulator) && DEBUG
+                    if UserDefaults.standard.bool(forKey:"innerPreview") {
+                        GeometryReader { geo in
+                            let scale = min(1, min(geo.size.width/951,geo.size.height/669))
+                            panel.frame(width:951,height:669).scaleEffect(scale)
+                                .frame(width:geo.size.width,height:geo.size.height)
+                        }.background(Color.black).ignoresSafeArea().statusBarHidden()
+                    } else {
+                        panel.ignoresSafeArea().statusBarHidden()
+                    }
+                    #else
+                    panel.ignoresSafeArea().statusBarHidden()
+                    #endif
+                    if !router.links.isEmpty {
+                        Text("Close Workshop to open the next camera.")
+                            .font(.footnote.bold()).padding(9)
+                            .background(.regularMaterial, in: Capsule())
+                            .padding(.bottom, 48).allowsHitTesting(false)
+                    }
+                }
             }
     }
 }

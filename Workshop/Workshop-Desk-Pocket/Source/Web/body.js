@@ -52,6 +52,21 @@ const Surface=(()=>{
       g.restore()
     }
     function text(str,x,y,size,col,max=240,align="center",face="Grotesque"){
+      // Link previews have no system fallback fonts. Draw the two hardware
+      // markings as paths so the dial and flash never show missing glyphs.
+      if(str==="ϟ"||str==="★"){
+        g.save();g.translate(x,y);g.scale(size,size);g.beginPath();
+        if(str==="ϟ"){
+          g.moveTo(.06,-.42);g.lineTo(-.26,.06);g.lineTo(-.03,.06);
+          g.lineTo(-.12,.43);g.lineTo(.26,-.09);g.lineTo(.03,-.09)
+        }else{
+          for(let i=0;i<10;i++){
+            const r=i%2?.21:.49,a=Math.PI*i/5;
+            g.lineTo(Math.sin(a)*r,-Math.cos(a)*r)
+          }
+        }
+        g.closePath();g.fillStyle=col;g.fill();g.restore();return
+      }
       g.save();g.textAlign=align;g.textBaseline="middle";g.font=(face==="Hand"?"":"bold ")+size+"px "+face+",sans-serif";
       g.fillStyle="#ffffff44";g.fillText(str,x,y+1.6,max);
       g.fillStyle=col;g.fillText(str,x,y,max);g.restore();

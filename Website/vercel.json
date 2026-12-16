@@ -36,10 +36,19 @@
       ]
     }
   ],
+  "functions": {
+    "api/card.js": {
+      "includeFiles": "{surface.cjs,public/fonts/*.woff2,public/workshop/assets/pier.png}"
+    }
+  },
   "rewrites": [
     {
       "source": "/cameras/:id(c-[0-9a-f]{20})/",
-      "destination": "/shared/index.html"
+      "destination": "/api/card?id=:id"
+    },
+    {
+      "source": "/cards/:id([a-z][a-z0-9-]{1,55}).png",
+      "destination": "/api/card?id=:id&image=1"
     }
   ]
 }

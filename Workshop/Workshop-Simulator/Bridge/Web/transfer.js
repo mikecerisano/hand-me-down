@@ -92,9 +92,9 @@
    try{const raw=await f.text();if(token===serial)receive(raw)}
    catch{if(token===serial)note("Couldn’t open that file.")}
  };
- $("loadTransfer").onclick=()=>{
+ $("loadTransfer").onclick=async()=>{
    if(!candidate||blocked())return;
-   panel="Body";proof=false;set(candidate);modal.close();say("Camera loaded. Undo restores your previous design.")
+   panel="Body";proof=false;if(!await switchDesign(candidate))return;modal.close();say("Camera loaded. Undo restores your previous design.")
  };
  function link(){
    if(!web||!location.hash.startsWith("#camera=")||!start(false))return;

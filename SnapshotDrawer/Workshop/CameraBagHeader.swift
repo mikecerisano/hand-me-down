@@ -6,18 +6,13 @@ struct CameraBagHeader: View {
     var close:()->Void
     @State private var saved: [HandmadeCamera]=[]
     @State private var drafts: [HandmadeDraft] = []
-    private struct Session: Identifiable {
-        var id = UUID()
-        let camera: HandmadeCamera?
-        var resume = false
-    }
-    @State private var session: Session?
+    private var workshopRouter: WorkshopRouter { trial.workshop }
     @State private var error=false
     private var title: some View {
         Text("CAMERA BAG").modifier(Taped(tape: .blue, size: 18, lean: -1)).accessibilityAddTraits(.isHeader)
     }
     private var workshop: some View {
-        Button("+ WORKSHOP") { session = Session(camera: nil) }
+        Button("+ WORKSHOP") { workshopRouter.open(camera: nil) }
             .buttonStyle(LabelTape(tape: .black, size: 13, lean: -0.7, minimumHitHeight: 44))
             .accessibilityIdentifier("open-workshop")
             .accessibilityHint("Design a camera, preview a sample, then try it live.")
@@ -46,7 +41,7 @@ struct CameraBagHeader: View {
                         ForEach(saved){ camera in
                             VStack(spacing: 0) {
                                 Button{
-                                    session=Session(camera:camera)
+                                    workshopRouter.open(camera:camera)
                                 }label:{
                                     VStack(spacing:5){
                                         if let data=camera.illustration,let ui=UIImage(data:data) {
@@ -74,7 +69,7 @@ struct CameraBagHeader: View {
                     LazyHStack(spacing:20) {
                         ForEach(drafts) { draft in
                             HStack {
-                                Button {session=Session(id:draft.id,camera:draft.camera,resume:true)} label:{
+                                Button {workshopRouter.open(id:draft.id,camera:draft.camera,resume:true)} label:{
                                     VStack(alignment:.leading) {
                                         Label("Resume "+draft.camera.name,systemImage:"pencil").lineLimit(1)
                                         Text(draft.date,format:.dateTime.month().day().hour().minute()).font(.caption)
@@ -95,26 +90,12 @@ struct CameraBagHeader: View {
             }
 
         }
+        .disabled(workshopRouter.dismissing)
         .foregroundStyle(Color(red:0.25,green:0.16,blue:0.09))
         .task { await load(first:true) }
-        .fullScreenCover(item:$session,onDismiss:{Task{await load(first:false)}}) { current in
-            let panel = WorkshopPanel(library:model.library,trial:trial,camera:current.camera,slot:current.id,resume:current.resume){drawer in
-                session=nil
-                if drawer{close()}
-            }
-            #if targetEnvironment(simulator) && DEBUG
-            if UserDefaults.standard.bool(forKey:"innerPreview") {
-                GeometryReader { geo in
-                    let scale = min(1, min(geo.size.width/951,geo.size.height/669))
-                    panel.frame(width:951,height:669).scaleEffect(scale)
-                        .frame(width:geo.size.width,height:geo.size.height)
-                }.background(Color.black).ignoresSafeArea().statusBarHidden()
-            } else {
-                panel.ignoresSafeArea().statusBarHidden()
-            }
-            #else
-            panel.ignoresSafeArea().statusBarHidden()
-            #endif
+        .onChange(of: workshopRouter.dismissals) { _, _ in
+            if workshopRouter.returnToDrawer { close() }
+            else { Task { await load(first:false) } }
         }
     }
     private func load(first:Bool) async {
@@ -125,7 +106,7 @@ struct CameraBagHeader: View {
         } catch {self.error=true}
         #if targetEnvironment(simulator) && DEBUG
         if first,let mode=UserDefaults.standard.string(forKey:"workshopTest"),!mode.isEmpty,mode != "shelf" {
-            session=Session(camera:mode == "saved" ? saved.first : nil)
+            workshopRouter.open(camera:mode == "saved" ? saved.first : nil)
         }
         #endif
     }

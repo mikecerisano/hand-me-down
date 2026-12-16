@@ -40,6 +40,7 @@
   function decide(title,text,label,next){
     $("decisionTitle").textContent=title;
     $("decisionCopy").textContent=text;
+    $("okChoice").disabled=false;
     $("okChoice").textContent=label;
     $("okChoice").onclick=()=>{$("decision").close();next()};
     $("decision").showModal();$("cancelChoice").focus()
@@ -53,12 +54,24 @@
     if(native)return await native.postMessage({action:"remember",recipe});
     const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(recipe));
     const hash=hex(new Uint8Array(digest));
-    const list=await records();
+    const list=JSON.parse(localStorage.getItem(receiptKey)||"[]");
     const previous=list.find(r=>r.hash===hash);
     if(previous)return previous.token;
-    const entry={hash,token:hex(crypto.getRandomValues(new Uint8Array(32))),name:JSON.parse(recipe).name};
-    localStorage.setItem(receiptKey,JSON.stringify([entry,...list].slice(0,100)));
+    if(list.length>=200)return "full";
+    const entry={hash,recipe,uncertain:"yes",token:hex(crypto.getRandomValues(new Uint8Array(32))),name:JSON.parse(recipe).name};
+    localStorage.setItem(receiptKey,JSON.stringify([entry,...list]));
     return entry.token
+  }
+  async function updateReceipt(action,token,fields={}){
+    if(native)return native.postMessage({action,token,...fields});
+    const list=JSON.parse(localStorage.getItem(receiptKey)||"[]");
+    const row=list.find(r=>r.token===token);
+    if(!row)return;
+    if(action==="confirmReceipt"){
+      delete row.uncertain;
+      if(fields.recipe)row.recipe=fields.recipe
+    }else if(row.uncertain||fields.explicit)list.splice(list.indexOf(row),1);
+    localStorage.setItem(receiptKey,JSON.stringify(list))
   }
   async function service(action,fields={}){
     let result;
@@ -71,11 +84,16 @@
       const response=await fetch("/api/community/",{...options,credentials:"omit",signal:AbortSignal.timeout(15000)});
       result=await response.json()
     }
-    if(result.error)throw Object.assign(Error(result.error),{notice:result.error});
+    if(result.error)throw Object.assign(Error(result.error),{notice:result.error,rejected:result.rejected,missing:result.missing});
     return result
   }
   const labels={pending:"Submitted for review",approved:"In the gallery",returned:"Changes requested",removed:"Removed from the gallery"};
   function decision(r){return (labels[r.state]||"Check again later")+(r.reason?" · "+r.reason:"")}
+  function published(p){
+    const recipe=canonical(Recipe.withLayout(p));
+    return [...approvedSamples,...community,window.gallerySource].some(row=>
+      row&&canonical(Recipe.withLayout(row.recipe))===recipe)
+  }
   let submitting=false;
   function requestReview(p){
     if(submitting)return;
@@ -88,6 +106,11 @@
     if(p.parts.filter(v=>["Flash","Flashbulb"].includes(v.kind)).length>1){
       message("Remove the extra flash before submitting.");return
     }
+    if(published(p)){
+      decide("Already in the gallery","Make a change to this camera before submitting your own variation.","Submit camera",()=>{});
+      $("okChoice").disabled=true;
+      return
+    }
     const credit=p.by?" and credit “"+p.by+"”":"";
     decide("Submit "+p.name+" for review?",
       "Send this camera’s name, body, settings"+credit+" for private review. Photos and location stay here. By submitting, you confirm it’s your work and allow others to use and adapt it if approved. Check Saved → Reviews on this device for feedback.",
@@ -98,9 +121,19 @@
           if(native&&!dialog.open&&!await keepDesign()){message("Save your design before submitting.");return}
           message("Sending camera…");
           const token=await receiptFor(recipe);
-          const result=await service("submit",{recipe,token});
+          if(token==="full"){message("Saved → Reviews is full. Save a copy and remove an old receipt first.");return}
+          let result;
+          try{result=await service("submit",{recipe,token})}
+          catch(e){
+            // A timeout can follow a committed write. Keep that token for retries.
+            if(e.rejected)await updateReceipt("forget",token);
+            throw e
+          }
+          await updateReceipt("confirmReceipt",token,{recipe});
           message(p.name+" · "+decision(result))
-        }catch(e){message(e.notice||"Couldn’t confirm submission. Check Saved → Reviews or retry on this device.")}
+        }catch(e){
+          message(e.name==="QuotaExceededError"?"Browser storage is full. Back up your designs and free space in Saved → Reviews.":e.notice||"Couldn’t confirm submission. Check Saved → Reviews or retry on this device.")
+        }
         finally{submitting=false}
       })
   }
@@ -112,7 +145,7 @@
     if(picker)picker.hidden=true;
     pressed($("reviews"),true);pressed($("mine"),false);pressed($("catalog"),false);
     releaseCanvases(shelf);shelf.replaceChildren();
-    $("bagHelp").textContent="Private receipts on this device. To make changes, edit your saved camera and submit it again.";
+    $("bagHelp").textContent="Private on this device. Edit a copy to make changes and submit it again.";
     try{
       const list=await records();
       if(current!==tab)return;
@@ -120,12 +153,23 @@
       for(const row of list){
         const card=item("article",shelf);
         item("h3",card,row.name);
-        const note=item("p",card,"");
+        const note=item("p",card,row.uncertain?"Submission unconfirmed. Check status before retrying.":"");
+        let copy;
+        function offerCopy(recipe){
+          if(!recipe||copy)return;
+          try{
+            const design=Recipe.check(JSON.parse(recipe));
+            copy=button(card,"Edit a copy",()=>use(design,false))
+          }catch{}
+        }
         const check=button(card,"Check status",async()=>{
           check.disabled=true;note.textContent="Checking…";
           try{
             const result=await service("status",{token:row.token});
             note.textContent=decision(result);
+            const recipe=result.recipe?canonical(result.recipe):row.recipe;
+            offerCopy(recipe);
+            await updateReceipt("confirmReceipt",row.token,recipe?{recipe}:{});
             if(result.state==="approved"&&/^c-[a-f0-9]{20}$/.test(result.id)){
               const url="https://handmedown.camera/cameras/"+result.id+"/";
               if(native)item("span",note,url,"publishedURL");
@@ -135,32 +179,44 @@
               }
             }
           }
-          catch(e){note.textContent=e.notice||"Couldn’t check. Try again."}
+          catch(e){
+            note.textContent=e.notice||"Couldn’t check. Try again.";
+          }
           finally{check.disabled=false}
-        })
+        });
+        offerCopy(row.recipe);
+        button(card,"Remove receipt",()=>decide(
+          "Remove this receipt?","You’ll lose access to feedback and the local review copy. Save your camera first. This won’t withdraw the submission.","Remove",async()=>{
+            try{await updateReceipt("forget",row.token,{explicit:"yes"});if(current===tab)reviews()}
+            catch{message("Couldn’t remove this receipt.")}
+          }))
       }
     }catch{message("Couldn’t read your receipts.")}
   }
+  let loading;
   async function browse(){
     const current=++tab;
     page=0;browsing=true;draw();message("Checking for community cameras…");
     try{
-      const {items}=await service("community");
+      loading??=service("community").finally(()=>{loading=null});
+      const {items}=await loading;
       if(tab!==current||!dialog.open)return;
       community=items.map(CameraGallery.row);
       draw();
     }catch{if(tab===current)message("Community unavailable. Starter cameras still work.")}
   }
-  function use(p){
+  async function use(p,preview=true){
     if(blocked())return false;
-    dialog.close();panel="Body";proof=false;set(Recipe.check(p));
+    dialog.close();panel="Body";proof=false;
+    if(native){if(!await switchDesign(p,preview))return false}
+    else set(Recipe.check(p));
     if(!matchMedia("(max-width:820px)").matches)say("Loaded "+p.name+". Undo restores your previous camera.");
     return true
   }
   function draw(){
     notice.textContent="";
     pressed($("reviews"),false);pressed($("mine"),!browsing);pressed($("catalog"),browsing);
-    $("bagHelp").textContent=(browsing?"Community cameras first, then starters. Popularity combines bag adds and downloads.":native?
+    $("bagHelp").textContent=(browsing?"Community cameras first, then starters. Popularity combines app bag adds and download requests.":native?
       "Private on this device. Changes create a new copy when you add them to your bag.":
       "This bag lasts until you reload the page. Save a recipe file to keep it.")+
       (skipped?" "+skipped+" unreadable file(s) left untouched.":"");
@@ -197,7 +253,7 @@
       item("p",card,[p.body,p.frame,p.palette,...(id&&!browsing&&entries.some(e=>e.recipe!==p&&e.recipe.name===p.name)?[id.slice(0,6)]:[])].join(" · "));
       if(browsing&&id.startsWith("c-"))item("p",card,CameraGallery.caption(row));
       const actions=item("div",card);
-      button(actions,native?"Try":"Use",()=>{if(use(p)&&native)shootCamera()});
+      button(actions,native?"Try":"Use",async()=>{if(await use(p)&&native)shootCamera()});
       if(browsing){
         const b=button(actions,contains(p)?"In your bag":"Add to bag",()=>change("add",p));
         b.disabled=contains(p);
@@ -206,7 +262,8 @@
           catch{message("Couldn’t send the report. Please retry.")}
         }))
       }else{
-        button(actions,"Submit for review",()=>requestReview(p));
+        if(published(p))item("p",card,"Already in the gallery. Edit to make a variation.");
+        else button(actions,"Submit for review",()=>requestReview(p));
         button(actions,"Remove",()=>decide("Remove "+p.name+"?","This removes only this copy from your bag. Saved recipes and prints stay on disk.","Remove",()=>change("remove",p)))
       }
       thumbnails.add(c,p,240)

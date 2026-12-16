@@ -9,6 +9,9 @@ import UIKit
     private(set) var reading = DebugOverrides.hinge
     private(set) var phase = Phase.idle
     private var owner: UUID?
+    #if !LOCKSCREEN
+    let workshop = WorkshopRouter()
+    #endif
 
     func begin(_ slot: UUID) {
         owner = slot
@@ -119,7 +122,7 @@ struct RootView<Camera: View, Scrapbook: View>: View {
             .onChange(of: sideways, initial: true) { _, sideways in Device.padUpright = Device.isPad && !sideways }
         }
         #if !LOCKSCREEN
-        .modifier(WorkshopLink(library:library,trial:trial))
+        .modifier(WorkshopLink(library:library, trial:trial, drawer:$padDrawer))
         #endif
         .onChange(of: reading, initial: true) { _, new in
             guard let new else { return }

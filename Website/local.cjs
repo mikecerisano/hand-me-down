@@ -39,7 +39,11 @@ createServer(async(req,res)=>{
       res.json=value=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(value))};
       return await api(req,res);
     }
-    if(/^\/cameras\/c-[0-9a-f]{20}\/$/.test(url))url='/shared/';
+    const card=url.match(/^\/cameras\/(c-[0-9a-f]{20})\/$/)||url.match(/^\/cards\/([a-z][a-z0-9-]{1,55})\.png$/);
+    if(card){
+      req.query={id:card[1],image:url.endsWith('.png')?'1':'0'};
+      return await require(resolve(stage,'api/card.js'))(req,res);
+    }
     if(url.endsWith('/'))url+='index.html';
     const file=resolve(root,'.'+url);
     if(!file.startsWith(root+sep))throw Error();

@@ -17,19 +17,24 @@ const native={postMessage:async data=>{
  calls.push(data);
  if(data.action==="list")return JSON.stringify({rows:[],skipped:0});
  if(data.action==="add")return JSON.stringify({rows:[{id:"local",recipe:JSON.parse(data.recipe)}],skipped:0});
+ if(data.action==="confirmReceipt")return "ok";
  if(data.action==="remember")return "1".repeat(64);
  assert.equal(data.action,"submit");
  assert.equal(data.token,"1".repeat(64));
  return JSON.stringify({state:"pending"})
 }};
-const context={$,window:{webkit:{messageHandlers:{workshop:native}}},Recipe,
+const context={$,approvedSamples:source,window:{webkit:{messageHandlers:{workshop:native}}},Recipe,
  blocked:()=>false,tileFor:()=>"local-only",say:s=>message=s,keepDesign:async()=>stored};
 vm.runInNewContext(fs.readFileSync("Bridge/Web/bag.js","utf8"),context);
 const review=context.window.requestReview;
 (async()=>{
  const recipe=Recipe.check({...Recipe.examples[0],format:"handmedown-workshop-4",
   by:"Sample + maker",parts:Layout.standard("Compact")});
+ review(source[0].recipe);
+ assert($("okChoice").disabled);
+ $("cancelChoice").onclick();
  review(recipe);
+ assert(!$("okChoice").disabled);
  assert($("decision").open);
  assert.match($("decisionCopy").textContent,/Sample \+ maker/);
  $("cancelChoice").onclick();
@@ -40,7 +45,7 @@ const review=context.window.requestReview;
  stored=true;review({...recipe,latitude:1});
  assert(!$("decision").open);
  review(recipe);$("okChoice").onclick();await new Promise(setImmediate);
- assert.equal(calls.length,3);
+ assert.equal(calls.length,4);
  assert.deepEqual(Object.keys(calls[1]).sort(),["action","recipe"]);
  assert.deepEqual(JSON.parse(calls[1].recipe),recipe);
  assert.equal(calls[1].action,"remember");
@@ -48,11 +53,11 @@ const review=context.window.requestReview;
  assert.deepEqual(Object.keys(calls[2]).sort(),["action","recipe","token"]);
  assert.equal(calls[1].recipe,calls[2].recipe);
  assert.match(message,/Submitted for review/);
- const legacy=Recipe.examples[0];
+ const legacy={...Recipe.examples[0],name:"Legacy variation"};
  review(legacy);
- assert.equal(calls.length,3);
+ assert.equal(calls.length,4);
  $("okChoice").onclick();await new Promise(setImmediate);
- assert.deepEqual(JSON.parse(calls[4].recipe),Recipe.check(Recipe.withLayout(legacy)));
+ assert.deepEqual(JSON.parse(calls[5].recipe),Recipe.check(Recipe.withLayout(legacy)));
  assert.equal(legacy.parts,undefined);
  review({...legacy,by:"Unexpected"});
  assert(!$("decision").open);

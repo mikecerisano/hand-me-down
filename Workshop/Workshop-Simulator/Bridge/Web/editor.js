@@ -24,8 +24,8 @@ function snapshot(){
   $("undo").disabled=false;$("stepBack").disabled=false;
   say("");
 }
-function set(newModel){
-  $("feedback").hidden=true;Phone.top();snapshot();model={...newModel};original=false;dirty=false;controls();refresh()
+function set(newModel,remember=true){
+  $("feedback").hidden=true;Phone.top();if(remember)snapshot();model={...newModel};original=false;dirty=false;controls();refresh()
 }
 // Only the main print is provisional during continuous input. Proofs always use source.
 let pendingDraft=false,settleTimer;
@@ -321,7 +321,7 @@ function controls(){
     item("h2",desk,"Try a complete camera");
     const row=item("div",desk,undefined,"grid");
     for(const ex of Recipe.examples){
-      const b=button(row,ex.name,()=>set(ex));
+      const b=button(row,ex.name,()=>switchDesign(ex,true));
       const canvas=document.createElement("canvas");
       canvas.className="mini";canvas.width=300;canvas.height=198;
       canvas.setAttribute("aria-hidden","true");b.prepend(canvas);
@@ -340,7 +340,7 @@ function controls(){
     item("p",desk,"The recipe includes the camera name, optional credit and settings. Your preview photo stays out of the file.","note")
   }
 }
-function read(str){
+async function read(str){
   try{
     if(new Blob([str]).size>8192)throw Error("Recipes must fit in 8 KB.");
     const parsed=JSON.parse(str);
@@ -348,7 +348,7 @@ function read(str){
       if(Object.keys(parsed).length!==3||typeof parsed.reason!=="string"||!parsed.reason.trim()||parsed.reason.length>420)
         throw Error("Check the feedback file.");
       const recipe=Recipe.check(parsed.recipe);
-      panel="Body";proof=false;set(recipe);
+      panel="Body";proof=false;if(!await switchDesign(recipe))return;
       $("feedback").hidden=false;$("returned").textContent="Changes requested for "+recipe.name;
       $("reason").textContent=parsed.reason;
       $("dismiss").onclick=()=>{$("feedback").hidden=true};
@@ -357,12 +357,12 @@ function read(str){
     if(parsed?.format==="handmedown-workshop-preview-1"){
       const {light,colour,texture,name}=parsed;
       if(Object.keys(parsed).length!==5||![light,colour,texture].every(v=>[0,1,2].includes(v)))throw Error("Invalid first workshop recipe.");
-      set(Recipe.check({...Recipe.examples[0],name,exposure:[0,0,-5][light],warmth:[0,36,-38][light],
+      if(!await switchDesign(Recipe.check({...Recipe.examples[0],name,exposure:[0,0,-5][light],warmth:[0,36,-38][light],
         palette:colour===2?"Silver":"Colour",saturation:[-30,22,0][colour],fade:colour===0?36:0,
-        grain:texture===2?50:0,bloom:texture===1?72:0,halation:0}));
+        grain:texture===2?50:0,bloom:texture===1?72:0,halation:0})))return;
       say("First workshop recipe adapted. The new renderer approximates the old look.");return
     }
-    set(Recipe.check(parsed));say("Recipe loaded.")
+    if(!await switchDesign(Recipe.check(parsed)))return;say("Recipe loaded.")
   }catch(e){say(e instanceof SyntaxError?"Check the JSON syntax. Your current camera is unchanged.":e.message)}
 }
 function blocked(){
@@ -393,7 +393,7 @@ $("recipeFile").onchange=async function(){
     say("Camera changed while the file was opening. Open the recipe again to use it.");
     return
   }
-  read(str);
+  await read(str);
   // File reads can finish after the input event's autosave has already run.
   if(model!==previous&&typeof keepDesign==="function")await keepDesign(true)
 };
@@ -409,9 +409,10 @@ $("save").onclick=()=>{
 };
 $("undo").onclick=()=>{
   if(blocked()||!undo.length)return;
+  if(boundaries.has(undo.at(-1)))return switchDesign(undo.at(-1),true,true);
   model=undo.pop();original=false;controls();refresh();say("")
 };
-$("reset").onclick=()=>{if(!blocked())set(starter())};
+$("reset").onclick=()=>{if(!blocked())switchDesign(starter(),true)};
 $("pick").onclick=()=>$("imageFile").click();
 $("cat").onclick=()=>chooseImage(sample);
 $("imageFile").onchange=function(){

@@ -43,10 +43,46 @@ function armDesign(){
  try{lastDesign=json()}catch{}
  watchDesign=true
 }
+// Replacing a whole camera forks the draft. Keep the old slot recoverable
+// after Undo is gone, including when the previous slider write is still in flight.
+const boundaries=new WeakSet();
+let switching=false;
+async function switchDesign(value,preview=false,undoing=false){
+ const replacement=Recipe.check(value);
+ if(!watchDesign){set(replacement);return true}
+ if(switching||exiting||locked)return false;
+ switching=true;
+ const roots=Array.from(document.querySelectorAll?.("header,main,dialog[open]")||[]);
+ const restore=roots.map(node=>node.inert);
+ roots.forEach(node=>node.inert=true);
+ try{
+   const recipe=JSON.stringify(replacement);
+   if(!model.format.endsWith("-2")&&!await keepDesign())return false;
+   clearTimeout(designTimer);
+   // Imported designs must be durable before we leave the old workbench.
+   // A gallery preview or return via Undo only needs a fresh identity.
+   const store=!preview&&!replacement.format.endsWith("-2");
+   await post("branch",{recipe,store:store?"yes":"no"});
+   lastDesign=nextDesign=recipe;
+   if(undoing){
+     undo.pop();
+     set(replacement,false)
+   }else{
+     set(replacement);
+     boundaries.add(undo.at(-1))
+   }
+   return true
+ }catch{
+   say("Couldn’t switch cameras. Your saved drafts are safe.");
+   return false
+ }finally{
+   roots.forEach((node,i)=>node.inert=restore[i]);switching=false
+ }
+}
 let designTimer;
 function changedDesign(event){
  // Capture listeners run before the editor's own mutations. Read after this event.
- if(!watchDesign)return;
+ if(!watchDesign||switching)return;
  // Range/colour events often outpace WebKit's bridge and atomic disk writes.
  // Release, cancellation, backgrounding and explicit exits flush the last edit.
  const sliding=event?.type==="input"&&["range","color"].includes(event.target?.type);
@@ -89,7 +125,7 @@ function keepDesign(quiet=false){
 }
 let exiting=false;
 async function exitWorkshop(action){
- if(exiting||locked||blocked())return;
+ if(exiting||switching||locked||blocked())return;
  exiting=true;
  try{
    // A file read or final gesture can finish while the native write is in flight.
@@ -98,12 +134,13 @@ async function exitWorkshop(action){
      if(watchDesign){
        try{if(json()!==lastDesign)continue}catch{break}
      }
-     await post(action);
+     try{await post(action)}catch{say("Couldn’t leave Workshop. Try again.")}
      return
    }
    const dialog=$("decision");
    $("decisionTitle").textContent="Leave without saving?";
    $("decisionCopy").textContent="Your latest changes couldn't be saved. You can keep editing or leave them behind.";
+   $("okChoice").disabled=false;
    $("okChoice").textContent="Leave without saving";
    $("okChoice").onclick=async()=>{
      if(exiting)return;
