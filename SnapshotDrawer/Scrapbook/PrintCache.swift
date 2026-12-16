@@ -24,7 +24,12 @@ import SwiftUI
     /// Everything that changes how a print looks. A print edited or reprinted is a different print.
     nonisolated static func key(_ record: PhotoRecord) -> String {
         // The build is part of it: a new version may draw the same look differently.
-        let words = "\(build) \(record.id.uuidString) \(record.lookID) \(String(describing: record.edits)) \(record.dateStampOn) \(record.flashFired)"
+        let stamp = record.dateStampOn ? String(record.capturedAt.timeIntervalSinceReferenceDate) : "off"
+        let fill = record.shouldBalanceBacklight ? " fill" : ""
+        // A local rebuild can change a prototype's treatment without
+        // advancing the build number. Refresh the flash, grain and optics.
+        let recipe = PackCamera(rawValue: record.lookID) != nil ? " pack-6 \(String(describing: record.finderLight))" : (record.flashFired ? " flash-2" : "")
+        let words = "\(build) \(record.id.uuidString) \(record.lookID) \(String(describing: record.edits)) \(stamp) \(record.flashFired)\(fill)\(recipe)"
         // A plain, stable hash: file names must be the same from one run to the next.
         var hash: UInt64 = 14_695_981_039_346_656_037
         for byte in words.utf8 { hash = (hash ^ UInt64(byte)) &* 1_099_511_628_211 }

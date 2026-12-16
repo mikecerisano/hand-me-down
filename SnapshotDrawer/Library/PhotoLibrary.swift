@@ -68,7 +68,7 @@ actor PhotoLibrary {
 
     func add(original: Data, fileExtension: String, capturedAt: Date,
              cameraID: String, flashFired: Bool, dateStampOn: Bool, edits: Edits? = nil,
-             coordinate: (Double, Double)? = nil) throws -> PhotoRecord {
+             coordinate: (Double, Double)? = nil, finderLight: FinderLight? = nil) throws -> PhotoRecord {
         try ensureIndexAvailable()
         guard !original.isEmpty, !fileExtension.isEmpty,
               fileExtension.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }) else {
@@ -79,6 +79,8 @@ actor PhotoLibrary {
                                  flashFired: flashFired, dateStampOn: dateStampOn,
                                  originalFilename: "\(id.uuidString).\(fileExtension)")
         record.edits = edits
+        record.balanceBacklight = !flashFired
+        record.finderLight = finderLight
         record.latitude = coordinate?.0
         record.longitude = coordinate?.1
         record.numberPending = true
@@ -167,8 +169,13 @@ actor PhotoLibrary {
         guard existing.cameraID == "unknown", incoming.cameraID != "unknown" else { return }
         try addFacts(existing.id) { current in
             var restored = incoming
-            if current.lookID != "unknown" { restored.lookID = current.lookID }
-            if let edits = current.edits { restored.edits = edits }
+            // The bare original started with no edits. Keep only the changes
+            // made since then over the recovered crop and bag settings. A
+            // different look has its own ruler, including a centre stop of zero.
+            var bare = current
+            bare.lookID = "unknown"
+            bare.edits = nil
+            restored.applyEdits(current.edits, from: bare, choosing: current.lookID)
             if !current.dateStampOn { restored.dateStampOn = false }
             restored.caption = current.caption ?? incoming.caption
             restored.finish = current.finish
@@ -272,8 +279,9 @@ actor PhotoLibrary {
     func update(_ edited: PhotoRecord, from before: PhotoRecord) throws {
         guard before.id == edited.id else { throw LibraryError.writeFailed }
         try addFacts(edited.id) { current in
-            if edited.lookID != before.lookID { current.lookID = edited.lookID }
-            if edited.edits != before.edits { current.applyEdits(edited.edits, from: before.edits) }
+            if edited.lookID != before.lookID || edited.edits != before.edits {
+                current.applyEdits(edited.edits, from: before, choosing: edited.lookID)
+            }
             if edited.dateStampOn != before.dateStampOn { current.dateStampOn = edited.dateStampOn }
             if edited.finish != before.finish || edited.finishSeed != before.finishSeed {
                 current.finish = edited.finish
@@ -309,6 +317,10 @@ actor PhotoLibrary {
         do {
             counts = try JSONDecoder().decode([String: Int].self, from: Data(contentsOf: url))
         } catch CocoaError.fileReadNoSuchFile {
+            counts = [:]
+        } catch is DecodingError {
+            // Rebuild from surviving prints below. A read error (e.g. while
+            // protected) must still propagate so we never replace a valid file.
             counts = [:]
         }
         // Count the old unnumbered prints once, even when catching up a whole roll.
@@ -397,17 +409,17 @@ actor PhotoLibrary {
         guard !removed.isEmpty || !keepers.isEmpty else { return [] }
         let removedIDs = Set(removed.map(\.id))
         var remaining = records.filter { !removedIDs.contains($0.id) }
-        // If the chosen original has gone missing, leave all the alternatives alone.
+        // Dismissal only records preferences. A missing file mustn't erase the
+        // other choices. When deleting alternatives every keeper is required.
         var found = 0
         for index in remaining.indices where keepers.contains(remaining[index].id) {
             let record = remaining[index]
-            guard !record.isVideo, Self.hasOriginal(at: originalURL(for: record)) else {
-                throw LibraryError.keeperUnavailable
-            }
+            guard !record.isVideo, Self.hasOriginal(at: originalURL(for: record)) else { continue }
             remaining[index].tidyKept = true
             found += 1
         }
-        guard found == keepers.count else { throw LibraryError.keeperUnavailable }
+        guard removed.isEmpty || found == keepers.count else { throw LibraryError.keeperUnavailable }
+        guard !removed.isEmpty || found > 0 else { return [] }
         // One atomic index write for both halves of "keep one, remove the rest".
         do {
             // Clear any recovery markers first so an interrupted deletion cannot revive a print.

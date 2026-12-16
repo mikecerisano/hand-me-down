@@ -10,7 +10,6 @@ import UIKit
 @MainActor enum Feedback {
     /// The camera in hand, which decides the shutter sound.
     private static var currentBody = CameraCatalog.camera(id: "pink-compact")
-    static var camera: String { currentBody.id }
 
     // The system's own sounds, as used by the built-in Camera app.
     private static let systemBeginRecording: SystemSoundID = 1117
@@ -26,7 +25,25 @@ import UIKit
     static func shutter(for body: CameraSpec) {
         let sound = body.shutterSound
         Clips.shared.play(sound.clip, volume: sound.volume)
-        tap(.medium)
+        switch body.body {
+        case .pack(.blockbuster), .pack(.grindhouse): tap(.heavy)
+        case .pack(.sitter), .pack(.storybook), .pack(.attic), .pack(.ember): tap(.rigid)
+        case .pack(.dreamscape), .pack(.peel), .pack(.midnight): tap(.soft)
+        case .pack(.spark): tap(.light)
+        default: tap(.medium)
+        }
+    }
+
+    static func detent(on camera: PackCamera) {
+        switch camera {
+        case .storybook, .grindhouse:
+            Clips.shared.play(.windClick, volume: 0.26)
+            tap(.rigid)
+        case .dreamscape:
+            Clips.shared.play(.buttonClick, volume: 0.18)
+            tap(.soft)
+        default: button()
+        }
     }
     static func recordStart() { AudioServicesPlaySystemSound(systemBeginRecording); tap(.heavy) }
     static func recordStop() { AudioServicesPlaySystemSound(systemEndRecording); tap(.medium) }
@@ -84,6 +101,9 @@ enum FeedbackAudioSession {
 final class Clips: @unchecked Sendable {
     enum Clip: String, CaseIterable {
         case plasticShutter = "shutter-plastic", windClick = "wind-click", instantEject = "instant-eject"
+        case marquee = "pack-marquee", storybook = "pack-storybook", nocturne = "pack-nocturne"
+        case reverie = "pack-reverie", ripcord = "pack-ripcord", sitter = "pack-sitter"
+        case spark = "pack-spark", attic = "pack-attic", peel = "pack-peel", ember = "pack-ember"
         case digitalShutter = "shutter-digital", phoneShutter = "shutter-phone"
         case camcorderShutter = "shutter-camcorder", zoomMotor = "zoom-motor", zoomMotorLow = "zoom-motor-low", zoomMotorHigh = "zoom-motor-high", zoomMotorTape = "zoom-motor-tape", motorShutter = "shutter-motor"
         case buttonClick = "button-click", lensOpen = "lens-open", timerBeep = "timer-beep"

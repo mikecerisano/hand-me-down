@@ -10,6 +10,7 @@ private func scale(of image: CIImage, for look: any Look) -> CGFloat {
 /// A 2002 two-megapixel silver brick: cool, flat, noisy and blocky.
 struct SilverBrickLook: Look {
     let id = "silver-brick"
+    private static let bulb = Stage.flashTable(extra: (0.52, 0.63, 0.94))
     let workingLongEdge: CGFloat = 1600
     // An early sensor and the first crude processing: a cool, slightly green white balance, primaries
     // turned right up (electric sky, neon grass), a steep curve that stops dead at white. Because red is
@@ -30,7 +31,7 @@ struct SilverBrickLook: Look {
     func treatment(_ image: CIImage, _ r: RenderRequest) -> CIImage {
         let s = scale(of: image, for: self)
         var out = Stage.cornerSmear(image, sigma: 3 * s, clear: 0.6)
-        if r.flashFired { out = Stage.flash(out, lift: (1.25, 1.3, 1.45), edgeLevel: 0.36) }
+        if r.flashFired { out = Stage.flash(out, bulb: Self.bulb, edgeLevel: 0.36) }
         out = Stage.falloff(out, inner: 0.6, outer: 1.05, edgeLevel: 0.80)
         out = Stage.apply(cube: Self.table, to: out)
         out = PinkCompactLook.fringe(out, sigma: 4.5 * s)
@@ -91,7 +92,7 @@ struct DisposableLook: Look {
         // The lens first: a touch soft all over, smeared at the corners, darker at the edges.
         var out = Stage.soften(image, sigma: 1.1 * s)
         out = Stage.cornerSmear(out, sigma: 7 * s, clear: 0.45)
-        if r.flashFired { out = Stage.flash(out, lift: (1.30, 1.30, 1.36), edgeLevel: 0.22) }
+        if r.flashFired { out = Stage.flash(out, bulb: Stage.neutralFlash, edgeLevel: 0.22) }
         out = Stage.falloff(out, inner: 0.40, outer: 1.10, edgeLevel: 0.66)
         // Then the film.
         out = Stage.apply(cube: r.flashFired ? Self.flashed : Self.daylight, to: out)
@@ -131,7 +132,7 @@ struct InstantLook: Look {
         // One plastic element: soft everywhere, softer at the corners.
         var out = Stage.soften(image, sigma: 1.5 * s)
         out = Stage.cornerSmear(out, sigma: 6 * s, clear: 0.5)
-        if r.flashFired { out = Stage.flash(out, lift: (1.32, 1.32, 1.30), edgeLevel: 0.30) }
+        if r.flashFired { out = Stage.flash(out, bulb: Stage.neutralFlash, edgeLevel: 0.30) }
         out = Stage.falloff(out, inner: 0.45, outer: 1.1, edgeLevel: 0.70)
         out = Stage.apply(cube: Self.table, to: out)
         out = Stage.bloom(out, threshold: 0.72, sigma: 8 * s, amount: 0.22)
@@ -212,6 +213,7 @@ struct CamcorderLook: Look {
 /// its cheap chip quantised them, but with enough steps that a face is still a face.
 struct ToyLook: Look {
     let id = "toy"
+    private static let bulb = Stage.flashTable(extra: (0.34, 0.38, 0.33))
     let workingLongEdge: CGFloat = 320
     var pixelated: Bool { true }
     // A sensor the size of a lentil behind a plastic bead: colour turned up as far as it goes, a cold
@@ -231,6 +233,7 @@ struct ToyLook: Look {
         let small = max(image.extent.width, image.extent.height) > edge ? LookRenderer.resize(image, longEdge: edge) : image
         // Pink in the middle and green at the corners, as these always were.
         var out = Stage.colourShading(small, centre: (1.07, 0.97, 1.04), corners: (0.88, 1.04, 0.92))
+        if r.flashFired { out = Stage.flash(out, bulb: Self.bulb, edgeLevel: 0.55) }
         out = Stage.apply(cube: Self.table, to: out)
         out = Stage.noise(out, seed: r.seed, luminance: 0.03, chroma: 0.05, chromaBlur: 0.8)
         // Read out a row at a time, and every row a little different.
@@ -260,7 +263,7 @@ struct RangefinderLook: Look {
     func treatment(_ image: CIImage, _ r: RenderRequest) -> CIImage {
         let s = scale(of: image, for: self)
         var out = image
-        if r.flashFired { out = Stage.flash(out, lift: (1.3, 1.3, 1.3), edgeLevel: 0.35) }
+        if r.flashFired { out = Stage.flash(out, bulb: Stage.neutralFlash, edgeLevel: 0.35) }
         out = Stage.falloff(out, inner: 0.5, outer: 1.1, edgeLevel: 0.68)
         out = Stage.apply(cube: Self.table, to: out)
         out = Stage.bloom(out, threshold: 0.78, sigma: 9 * s, amount: 0.22)
@@ -344,7 +347,7 @@ struct SuperzoomLook: Look {
         let s = scale(of: image, for: self)
         // A real lens: sharp nearly to the corners, a little darker at the edges wide open.
         var out = Stage.cornerSmear(image, sigma: 2.5 * s, clear: 0.7)
-        if r.flashFired { out = Stage.flash(out, lift: (1.30, 1.29, 1.30), edgeLevel: 0.30) }
+        if r.flashFired { out = Stage.flash(out, bulb: Stage.neutralFlash, edgeLevel: 0.30) }
         out = Stage.falloff(out, inner: 0.5, outer: 1.15, edgeLevel: 0.78)
         out = Stage.apply(cube: r.flashFired ? Self.flashed : Self.daylight, to: out)
         out = Stage.halation(out, threshold: 0.82, sigma: 8 * s, amount: 0.40)

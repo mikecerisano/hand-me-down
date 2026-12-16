@@ -25,13 +25,18 @@
 - [ ] Profile total memory on a real phone while scrolling several hundred photos, opening the bench, and returning to capture. Use the measurements to tune the thumbnail budget.
 - [x] Update the English [TestFlight description](https://testflight.apple.com/join/16udURQ9) to explain that photos stay on the phone unless saved or shared and that optional place-name lookup uses Apple.
 - [ ] Install the next beta over the current TestFlight build on a phone with an existing drawer. Reopen a starred, captioned print and an edited print. Check their originals and applied looks, play an existing clip, and take one new photo.
-- [ ] Run the release candidate through TestFlight and submit the existing ten-camera app.
+- [ ] Build a separate ten-camera release candidate using the SnapshotDrawer scheme and test it through TestFlight before App Store submission. Keep the all-camera archive out of App Store review.
 
 ### Next beta checks
 
 Use a test drawer with copies of photos for deletion and recovery checks.
 
 - [ ] On Duo, take one shot and unfold it. Try Edit immediately. On the next print, cancel Delete, then delete it and check that it stays gone. Swipe another print into the drawer.
+- [ ] With mic access denied, record a moving clock for 15 seconds and play the saved clip through the last second. Grant mic access, record again and check sound and duration. Repeat from the Lock Screen.
+- [ ] On the first swipe after launch, hold Camera Control before the next camera settles. Release just after the first video frame appears. Repeat by opening the drawer while recording. Check for one playable clip per take with the original look, no extra still, and a working shutter on return.
+- [ ] On iPad, start a video as you rotate from portrait to landscape. Turn back midway through and play it to the end. Check for continuous motion and the same framing as the finder.
+- [ ] Take a geotagged shot with Allow Once, then flip it after the grant expires. Restore permission and flip it again. Check that the place appears and any handwritten caption stays put.
+- [ ] Drag a ruler continuously on a detailed photo and in camera settings. Check that the image updates during the drag, then hold and release Compare and check the final settings.
 - [ ] Pick a few edited prints and a movie. Save Originals, then save the finished versions. Check that the unfiltered JPEGs have the original framing, the edited copies keep their looks, and the movie only appears once.
 - [ ] From a locked test phone, take two photos with different cameras and a short video. Unlock directly into the drawer, then quit and reopen it. Check for one copy of each, the right camera and flash settings, stable print numbers, and playable audio.
 - [ ] Leave the drawer open, lock the phone, take a photo and unlock as a second shot finishes. Check that both arrive without reopening the drawer. Star and caption one, delete the other, then lock, unlock and relaunch. Only the edited print should remain.
@@ -47,7 +52,7 @@ Use a test drawer with copies of photos for deletion and recovery checks.
 
 ### Editor ideas for later
 
-- [ ] Try a backlit portrait with a dim face and bright background. Compare separate Shadows and Highlights controls with the current Brightness and Punch rulers. Keep the four controls for this beta.
+- [ ] Try Shadows and Highlights on a backlit face in both the editor and Camera Bag. Double-tap each to reset. Check Spark against small lamps, bright signs and faces with Star glints at minimum, default and maximum.
 - [ ] Consider Undo for the most recent edit so a single adjustment can be reversed without resetting the print.
 
 ### Maintenance
@@ -56,6 +61,14 @@ Use a test drawer with copies of photos for deletion and recovery checks.
 - [x] Retry the back of a print when its original becomes readable. Regenerate automatic titles after recovery changes the capture time or location. Keep handwritten captions.
 - [ ] Move the place-name lookup in `PrintMemory` to MapKit. The iOS SDK flags `CLGeocoder` as deprecated. Keep the permission check at the point of lookup and compare place names on existing prints before switching.
 - [ ] Replace the simulator-only `usesCPUOnly` settings in Tidy with Vision's compute device selection. Verify that the simulator still returns feature prints and aesthetic scores.
+
+### Local checks on December 13, 2026
+
+The Duo simulator on iOS 27.1 passed 222 unit tests across 30 suites. A synthetic 12-second movie with no audio samples ended early before the fix. The same test now checks both a denied mic and an audio input that never delivers samples. Both files reached the expected duration. Check actual mic timing and playback on hardware before the next beta.
+
+Lock Screen tests use disposable directories and simulate the system release. On a later import, a session with no tracked changes for an hour can release orphan markers and empty legacy HEICs after every original is accounted for. Unreadable nonempty files still hold the session. A damaged print counter rebuilds from surviving records, so numbers belonging only to deleted prints may be lost.
+
+Five targeted Duo UI tests passed across two runs, including a forced missing snapshot on both swipe directions. Xcode flagged a possible priority inversion during camera changes. Profile a cold swipe on hardware alongside the continuous ruler check.
 
 ### Local checks on December 12, 2026
 
@@ -101,13 +114,41 @@ The same scene was used to compare finder size, case materials and control place
 | TapeMate DV and Rhino WP | Light TapeMate’s REC lamp throughout recording, show DV on the LCD and strengthen the key legends. Keep the Rhino’s black rubber controls and orange release against the yellow shell. |
 | Kestrel II and Vesper 35 | Keep the Kestrel’s bright finder corners and chrome top plate. Give the Vesper a six-digit quartz date back, a wider date window and larger markings around the controls. |
 
-## Camera packs after launch
+## Camera packs
+
+See the [workshop notes](CAMERA-PACKS.md) for Debug launch arguments, reference
+projects, licensing notes and camera-by-camera comparison shots.
+
+- [x] Add opt-in prototypes of the five Cinema cameras and one each for Professional Film, Digicam, Analog, Instant and Experimental. Keep pack access separate from free discoveries and stored look IDs.
+- [x] Give each Cinema prototype a two-position flash switch and a separate look ruler in the bag and editor. Carry camera tuning and shelf choices into the Lock Screen camera.
+- [x] Give the ten prototypes distinct finder layouts, materials, grip shapes and controls. Add drag and VoiceOver adjustment to the Cinema switches.
+- [x] Compare the same portrait, field and night lights across all 20 looks. Tune Cinema colour, grain, diffusion, red halation and horizontal flares.
+- [x] Cut a distinct shutter for each prototype from the existing CC0 recordings.
+- [x] Balance backlit scenes before grading new non-flash photos. Preserve old prints and originals.
+- [x] Give all ten pack prototypes their own paper and fourth ruler. Keep each ruler's value separate while comparing cameras.
+- [x] Draw bag samples on demand and limit the recent sample cache to 12 MiB.
+- [x] Limit swipe snapshots and cached scenes. Drop the full-size bag picture once the thumbnail is ready.
+- [x] Add a dedicated all-camera TestFlight scheme for the app and Lock Screen. Keep the beta selection separate from ordinary discoveries.
+- [x] Use the camera in hand and its tuning for the entire Photos import, even when launching straight into the drawer.
+- [ ] Run the beta transition, import and capture tests. Check both [archive configurations](CAMERA-PACKS.md#choose-the-build) on disposable data. Open the Lock Screen before the first normal launch after switching back.
+- [ ] Swipe through all 20 bodies twice, reverse direction quickly and open the bag. Check peak memory, a memory warning and the first swipe back. Verify every thumbnail has its glass and lettering.
+- [ ] Leave just a pack camera in the bag. Open the Lock Screen without that pack and check that one free camera is available. Reopen the app with the pack and check that the shelf is unchanged.
+- [ ] Switch cameras right after launch, then lock immediately. Check that the latest body and tuning appear. Replay an interrupted import after editing a recovered print and check its look, crop and original after relaunch.
+- [ ] Start a recording from Camera Control as soon as the Lock Screen opens. Check that the startup picture clears and the live finder and recording indicator are visible.
+- [ ] On a restored print with a missing pack, tap Reset and reselect its previous look. Verify the ruler starts at zero and the look stays off unrelated prints.
+- [ ] Compare Sitter's Shadows ruler on a backlit face with the normal exposure. Check Ember on skin beside foliage and Spark on a single bright lamp. Try the four controls on a small phone with VoiceOver.
+- [ ] Check the first tap into a cold bag, returning to a camera, holding a comparison and dismissing during development. Check Spark, Peel and Ember prints with Reduce Motion enabled.
+- [ ] Run the new editor and camera bag regression tests. Compare Marquee with streaks off to Nocturne, return to Marquee, then try a different print. Check Popprint's first pan and its upright iPad framing.
+- [ ] Measure editor sample loading with 20 cameras and a large RAW original. Check memory after leaving the bag and verify the retry button with an unreadable disposable sample.
+- [ ] On device, compare the finder, print and saved copy on a backlit portrait. Pan from indoors to a bright window and watch for exposure jumps, flare flicker or dropped frames.
+- [ ] Review pack bodies on a phone at rest and under tilt. Check switch travel, shutter feel, engraving contrast and each camera’s sound.
+- [ ] Run the [switch and handoff checks](CAMERA-PACKS.md#try-the-cinema-switches) on an iPhone. Verify framing, flash on and off, fast swipes and old prints after changing the camera setting.
 
 - [ ] Try a one-time US $0.99 Cinema Pack. Keep all ten launch cameras and their existing discovery path free. Keep the app ad-free and subscription-free.
-- [ ] Prototype two fictional bodies first. **Blockbuster** gets a wide finder, blue shadows, teal highlights, and restrained horizontal streaks from concentrated lights. Test a headlight, a bright window, and a daylight face. **Storybook** gets a 4:3 finder, warm pastels, softly lifted blacks, and fine grain.
-- [ ] Compare three additional looks against those prototypes and the free cameras. **Midnight** explores tungsten-balanced night film and red halation. **Dreamscape** explores portrait diffusion and highlight bloom. **Grindhouse** explores coarse 16 mm grain and contrast, with gate weave for moving footage. Keep each body only if its pictures offer something distinct.
-- [ ] Use the existing bloom and halation stages for the prototypes. Tune original grades against HandMeDown captures. Give each camera its own body, finder, controls, and sound.
+- [ ] Review **Marquee X** on real headlights, a bright window and a daylight face. Compare **Storybook 35** on the same scenes for warm pastels, softly lifted blacks and fine grain in its 4:3 finder.
+- [ ] Compare three additional looks against those prototypes and the free cameras. **Nocturne 500T** explores tungsten-balanced night film and red halation. **Reverie S** explores portrait diffusion and highlight bloom. **Ripcord 16R** explores coarse 16 mm grain and contrast, with gate weave for moving footage. Keep each body only if its pictures offer something distinct.
+- [ ] Tune the prototype grades against real HandMeDown captures, especially mixed light and darker skin tones.
 - [ ] Decouple carrying a pack camera from rendering past shots. Open and export a saved pack photo after shelving its camera, removing the pack, or restoring a backup on another phone. Check its original, crop and chosen look.
 - [ ] Preview paid cameras on a print from the user's drawer before purchase. Include a sample for an empty drawer. Verify purchase, cancellation, offline use after purchase, and restore across reinstalls before release.
 - [ ] Update the website's “No in-app purchases” wording when the first pack ships. Make clear which cameras are included free.
-- [ ] Revisit a professional film collection next. Keep digital, analog, instant, and experimental themes as candidates. Compare their example photos with the free lineup before committing to another pack.
+- [ ] Compare Sitter 400, Spark S3, Attic 36, Peel 88 and Ember with the free cameras before expanding each collection.

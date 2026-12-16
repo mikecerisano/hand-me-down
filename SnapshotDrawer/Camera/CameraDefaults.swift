@@ -6,15 +6,21 @@ import Observation
 /// here. The live view shows it, and every picture taken with that camera starts from it, as ordinary edits
 /// that can still be changed or undone at the bench.
 @MainActor @Observable final class CameraDefaults {
-    static let shared = CameraDefaults()
+    // A disposable UI-test drawer starts with untuned cameras. Its taps must
+    // never write over the settings of a camera in the real drawer.
+    static let shared = CameraDefaults(defaults: PhotoLibrary.scratchDirectory == nil ? .shelf : nil)
 
-    private(set) var settings: [String: Edits]
-    private let defaults: UserDefaults
-    private static let key = "cameraDefaults"
+    private(set) var settings: [String: Edits] = [:]
+    private let defaults: UserDefaults?
+    private static let key = CaptureContext.tuningKey
 
-    init(defaults: UserDefaults = .shelf) {
+    init(defaults: UserDefaults? = .shelf) {
         self.defaults = defaults
-        if let data = defaults.data(forKey: Self.key), let saved = try? JSONDecoder().decode([String: Edits].self, from: data) {
+        reload()
+    }
+
+    func reload() {
+        if let data = defaults?.data(forKey: Self.key), let saved = try? JSONDecoder().decode([String: Edits].self, from: data) {
             settings = saved.compactMapValues { $0.light.isUntouched ? nil : $0.light }
         } else {
             settings = [:]
@@ -29,7 +35,7 @@ import Observation
     func set(_ edits: Edits, for id: String) {
         let light = edits.light
         settings[id] = light.isUntouched ? nil : light
-        if let data = try? JSONEncoder().encode(settings) { defaults.set(data, forKey: Self.key) }
+        if let defaults, let data = try? JSONEncoder().encode(settings) { defaults.set(data, forKey: Self.key) }
     }
 
     /// The edits a new picture from this camera starts with: its own settings laid onto whatever else it
@@ -53,6 +59,8 @@ extension Edits {
     mutating func adoptLight(from other: Edits) {
         brightness = other.brightness
         contrast = other.contrast
+        shadows = other.shadows
+        highlights = other.highlights
         warmth = other.warmth
         effect = other.effect
     }

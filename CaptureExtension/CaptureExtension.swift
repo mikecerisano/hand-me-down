@@ -1,3 +1,4 @@
+import AppIntents
 import AVFoundation
 import ExtensionKit
 import LockedCameraCapture
@@ -23,8 +24,9 @@ private struct LockScreenCamera: View {
     /// the real one is not spent looking at black. The real body takes its place when it is ready.
     @State private var still: UIImage?
     private func showHandedStill() {
-        guard still == nil, model == nil || model?.status == .starting,
-              let id = UserDefaults.standard.string(forKey: "camera"), let data = UserDefaults.standard.data(forKey: "body-\(id)"),
+        guard still == nil, model?.status == .starting,
+              let id = model?.camera.id, Finds.shared.isCarried(id),
+              let data = UserDefaults.standard.data(forKey: "body-\(id)"),
               let handed = UIImage(data: data) else { return }
         still = handed
     }
@@ -69,53 +71,69 @@ private struct LockScreenCamera: View {
                 }
             }
         }
-        .onChange(of: model?.status) { _, status in
-            switch status {
-            case .permissionNeeded, .failed:
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            BodySceneCache.releaseMemory()
+        }
+        .task(id: hingeKnown ? model?.status : nil) {
+            guard hingeKnown, still != nil, !Task.isCancelled else { return }
+            switch model?.status {
+            case nil, .starting: return
+            case .ready: break
+            case .permissionNeeded, .failed, .recording, .saving, .reviewing:
+                // Camera Control can start a capture before the fade begins.
                 still = nil
                 return
-            case .ready: break
-            default: return
             }
-            Task {
-                // Once the real camera has drawn itself underneath, the picture of it lets go.
-                try? await Task.sleep(for: .milliseconds(350))
-                withAnimation(.easeOut(duration: 0.2)) { still = nil }
-            }
+            // The session can be ready before the cover geometry mounts the camera.
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.2)) { still = nil }
         }
-        .task {
-            // Before the camera is made: which one was in hand, and which have been found. Never waited on
-            // for long: a camera that comes up as the wrong model is better than one that does not come up.
-            let opened = ContinuousClock.now
-            // After the first time it is not waited on at all: what was handed over last time is still
-            // here, and the fresh answer is kept for next time.
-            let (answered, answer) = AsyncStream<Void>.makeStream()
-            Task {
-                await CaptureContext.takeIn()
-                answer.yield()
-                // An answer that comes after the wait is still used, if the real camera is not up yet.
-                showHandedStill()
-                // And the camera already made is swapped for the one the app says is in hand, if no
-                // picture has been taken with it yet.
-                if let model, let wanted = UserDefaults.standard.string(forKey: "camera"),
-                   model.camera.id != wanted, model.frameCount == 0, model.status != .saving, model.status != .recording, opened.duration(to: .now) < .seconds(2) {
-                    model.select(wanted)
+        .task { await openCamera() }
+        .task(id: model != nil) {
+            // A phone with no hinge may never report one.
+            guard model != nil else { return }
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, !hingeKnown else { return }
+            Device.hasHinge = false
+            hingeKnown = true
+        }
+    }
+
+    /// Start from the cached bag if the phone takes too long to answer. The
+    /// reader can only deliver data, never change a later session's defaults.
+    @MainActor private func openCamera() async {
+        guard model == nil else { return }
+        let first = UserDefaults.standard.object(forKey: "camerasFound") == nil
+        let (replies, sender) = AsyncStream<CaptureContext?>.makeStream()
+        let reader = Task {
+            let context = try? await OpenCameraIntent.appContext
+            sender.yield(context)
+            sender.finish()
+        }
+        let timeout = Task {
+            let deadline = ContinuousClock.now + .seconds(2)
+            try await Task.sleep(for: .milliseconds(first ? 350 : 100))
+            sender.yield(nil)
+            try await Task.sleep(until: deadline, clock: .continuous)
+            sender.finish()
+        }
+        defer { reader.cancel(); timeout.cancel(); sender.finish() }
+        for await reply in replies {
+            guard !Task.isCancelled else { return }
+            if let model {
+                if let reply, model.acceptLateHandoff(reply) {
+                    still = nil
+                    showHandedStill()
                 }
+                return
             }
-            // The app is given a moment to say which camera is in hand now: long the first time, when
-            // nothing is known, and only a blink after that.
-            let first = UserDefaults.standard.object(forKey: "camerasFound") == nil
-            Task { try? await Task.sleep(for: .milliseconds(first ? 350 : 100)); answer.yield() }
-            for await _ in answered { break }
-            showHandedStill()
+            if let reply { Finds.shared.install(reply) }
+            else { Finds.shared.reload() }
+            CameraDefaults.shared.reload()
             let library = PhotoLibrary(directory: session.sessionContentURL.appending(path: "Library"))
             model = CameraModel(camera: DeviceCamera(), library: library)
-            // A phone with no hinge may never report one: give it a moment, then say so.
-            try? await Task.sleep(for: .milliseconds(400))
-            if !hingeKnown {
-                Device.hasHinge = false
-                hingeKnown = true
-            }
+            showHandedStill()
         }
     }
 }

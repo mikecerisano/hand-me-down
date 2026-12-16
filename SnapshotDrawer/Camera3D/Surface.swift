@@ -25,6 +25,44 @@ import UIKit
         return abs(sin(a)) * abs(sin(b))
     }
 
+    /// Markings printed in the bottom of a sliding switch. The actual
+    /// moving cap covers one word, including while it travels between stops.
+    static func flashSlot(size slot: CGSize, inset: CGFloat) -> UIImage {
+        let scale: CGFloat = 12
+        let size = CGSize(width: slot.width * scale, height: slot.height * scale)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format).image { context in
+            let cg = context.cgContext
+            cg.setFillColor(UIColor(white: 0.045, alpha: 1).cgColor)
+            cg.fill(CGRect(origin: .zero, size: size))
+            for on in [false, true] {
+                let x = (on ? inset : slot.width - inset) * scale
+                let text: NSString = on ? "ON" : "OFF"
+                let ink = on ? UIColor(red: 1, green: 0.81, blue: 0.32, alpha: 1) : UIColor(white: 0.87, alpha: 1)
+                let font = UIFont.monospacedSystemFont(ofSize: scale * 3.6, weight: .bold)
+                let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: ink]
+                let measured = text.size(withAttributes: attributes)
+                text.draw(at: CGPoint(x: x - measured.width / 2, y: (size.height - measured.height) / 2),
+                          withAttributes: attributes)
+            }
+        }
+    }
+
+    /// Thumb cup inside a rounded lip. The two slopes reflect opposite
+    /// sides of the room, with a narrow polished edge and a satin centre.
+    static let releaseCup = pixels { x, y in
+        let dx = (Double(x) - 127.5) / 127.5
+        let dy = (Double(y) - 127.5) / 127.5
+        let r = hypot(dx, dy)
+        let edge = min(1, max(0, (r - 0.68) / 0.29))
+        let slope = -0.38 + 1.22 * edge * edge * (3 - 2 * edge)
+        let nx = dx * slope, ny = -dy * slope
+        let z = 0.5 / sqrt(1 + nx * nx + ny * ny)
+        return (0.5 + nx * z, 0.5 + ny * z, 0.5 + z)
+    }
+
     private static var wornCache: [Int: UIImage] = [:]
     private static var printedCache: [String: UIImage] = [:]
 
@@ -94,6 +132,25 @@ import UIKit
         }
         grainCache[key] = image
         return image
+    }
+
+    /// The streaks run through the dye on an anodised face. Keep them in the
+    /// albedo so a moving light never makes the brushing flicker.
+    private static var alloyCache: [Int: UIImage] = [:]
+
+    static func alloy(_ rgb: Int) -> UIImage {
+        if let image = alloyCache[rgb] { return image }
+        let red = Double(rgb >> 16) / 255
+        let green = Double((rgb >> 8) & 255) / 255
+        let blue = Double(rgb & 255) / 255
+        let tile = pixels { x, y in
+            let grain = (smooth(0, y, cell: 2) - 0.5) * 0.047
+                + (smooth(x / 6, y, cell: 3) - 0.5) * 0.047
+                + (hash(x / 18, y) - 0.5) * 0.045
+            return (red + grain, green + grain, blue + grain)
+        }
+        alloyCache[rgb] = tile
+        return tile
     }
 
     private static func pixels(_ value: (Int, Int) -> (Double, Double, Double)) -> UIImage {

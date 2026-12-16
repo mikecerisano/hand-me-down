@@ -64,7 +64,7 @@ struct CameraFindView: View {
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
         .onAppear { UIAccessibility.post(notification: .screenChanged, argument: "You found the \(camera.name)") }
-        .task(id: drawer.testPicture?.id) {
+        .task(id: drawer.sampleSource) {
             sample = nil
             showingPrint = false
             guard let picture = drawer.testPicture else { return }

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Miniatures of the ten camera backs, drawn at icon size so their controls stay legible.
+/// Miniatures of the camera backs, drawn at icon size so their controls stay legible.
 struct CameraLookBadge: View {
     let camera: CameraSpec
 
@@ -24,6 +24,43 @@ struct CameraLookBadge: View {
             }
 
             switch camera.body {
+            case .pack(let prototype):
+                let design = PackBodyDesign(prototype, width: 150)
+                shell(Color(uiColor: UIColor(packRGB: design.shell.rgb)))
+                let accent = Color(uiColor: UIColor(packRGB: design.accent))
+                switch prototype {
+                case .blockbuster: panel(22, 1, 7, 18, ink)
+                case .storybook:
+                    panel(0.7, 4.5, 28.6, 12, Color(uiColor: UIColor(packRGB: 0x154D46)))
+                    for x: CGFloat in [9.2, 12.8] { button(x, 1.2, 2.9, ink) }
+                case .sitter: panel(1, 0.8, 28, 4, silver)
+                case .peel:
+                    panel(7.8, 0.5, 14.4, 18.5, Color(uiColor: UIColor(packRGB: 0xFFF1CA)))
+                    panel(10, 1.1, 10, 0.9, ink)
+                    panel(10, 17.5, 10, 0.7, accent)
+                case .attic:
+                    panel(0.8, 12.5, 28.4, 6.5, ink)
+                    panel(0.8, 12.5, 28.4, 1.6, accent)
+                case .spark: button(22, 7, 7, silver)
+                case .dreamscape: panel(23, 1, 5.8, 18, .white.opacity(0.7), radius: 2.8)
+                case .grindhouse:
+                    panel(5, 1, 9, 2.5, .yellow.opacity(0.72))
+                    button(3, 5.4, 7.6, ink)
+                    button(5.5, 7.9, 2.6, silver)
+                case .ember: panel(design.bezel.maxX / 5 + 1, 7, 1, 11, accent)
+                case .midnight: panel(0.8, 12, 28.4, 7, ink)
+                }
+                panel(1.8, 1.2, 3, 3, ink)
+                let b = design.bezel
+                screen(b.minX / 5, b.minY / 5, b.width / 5, b.height / 5)
+                let x = design.shutter.x / 5, y = design.shutter.y / 5
+                if prototype == .blockbuster { panel(x - 2, y - 2, 4, 4, accent) }
+                else if prototype == .spark { panel(x - 2.6, y - 1.3, 5.2, 2.6, accent) }
+                else { button(x - 2, y - 2, 4, accent) }
+                for key in design.keys {
+                    let dark = prototype == .spark || prototype == .peel
+                    panel(key.minX / 5, key.minY / 5, key.width / 5, key.height / 5, dark ? ink : silver)
+                }
             case .pinkCompact:
                 shell(Color(red: 0.89, green: 0.56, blue: 0.67))
                 screen(2.5, 5, 16, 13)

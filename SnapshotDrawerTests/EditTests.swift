@@ -12,9 +12,116 @@ import Testing
         #expect(Edits().cropRect(in: landscape) == CGRect(x: 0, y: 0, width: 800, height: 600))
     }
 
+    @Test(arguments: [0, 1, 2, 3])
+    func fullFrameRestoresTheOriginalInsideAWideLook(turns: Int) throws {
+        var edits = Edits()
+        edits.quarterTurns = turns
+        edits.brightness = 0.25
+        edits.effect = -0.5
+        edits.aspect = 2.39
+        edits.zoom = 2
+        edits.centreX = 0.8
+        edits.centreY = 0.1
+        edits.showFullFrame(of: landscape)
+        let size = turns % 2 == 0 ? landscape : CGSize(width: 600, height: 800)
+        #expect(edits.cropRect(in: size) == CGRect(origin: .zero, size: size))
+        #expect(edits.centreX == 0.5 && edits.centreY == 0.5)
+        #expect(edits.quarterTurns == turns && edits.brightness == 0.25 && edits.effect == -0.5)
+        let record = PhotoRecord(id: UUID(), capturedAt: .now, cameraID: "pink-compact",
+                                 lookID: PackCamera.blockbuster.rawValue, flashFired: false, dateStampOn: false,
+                                 originalFilename: "scene.heic", edits: edits)
+        #expect(record.renderRequest.keepsShape)
+        let image = try renderer.finished(originalAt: fixture("scene.heic"), look: PackLook(camera: .blockbuster),
+                                          request: record.renderRequest, edits: edits)
+        #expect(abs(Double(image.width) / Double(image.height) - size.width / size.height) < 0.001)
+    }
+
+    @Test func turningAFullFrameKeepsEveryEdgeButTurningACropKeepsItsShape() {
+        var edits = Edits()
+        edits.turn(originalSize: landscape)
+        #expect(edits.aspect == nil)
+        edits.showFullFrame(of: landscape)
+        #expect(edits.aspect == 0.75)
+        edits.turn(originalSize: landscape)
+        #expect(edits.aspect == 4.0 / 3)
+        edits.aspect = 2.39
+        edits.turn(originalSize: landscape)
+        #expect(edits.aspect == 2.39)
+        edits.turn(originalSize: nil)
+        #expect(edits.quarterTurns == 0)
+    }
+
     @Test func aSquareCropIsTheLargestCentredSquare() {
         var edits = Edits(); edits.aspect = 1
         #expect(edits.cropRect(in: landscape) == CGRect(x: 100, y: 0, width: 600, height: 600))
+    }
+
+    @Test func firstDragOnPopprintStartsWithTheVisibleSquare() {
+        var record = PhotoRecord(id: UUID(), capturedAt: .now, cameraID: "pink-compact", lookID: "instant",
+                                 flashFired: false, dateStampOn: false, originalFilename: "test.heic")
+        let frame = record.framingEdits
+        #expect(frame.cropRect(in: landscape) == CGRect(x: 100, y: 0, width: 600, height: 600))
+        let moved = frame.gestured(pinch: 1, drag: CGSize(width: 50, height: 0),
+                                   shown: CGSize(width: 300, height: 300), picture: landscape)
+        #expect(moved.cropRect(in: landscape) == CGRect(x: 0, y: 0, width: 600, height: 600))
+        #expect(record.edits == nil)
+        var wide = Edits()
+        wide.aspect = 16.0 / 9
+        record.edits = wide
+        #expect(record.framingEdits == wide)
+    }
+
+    @Test func lensControlsStayWithTheirOwnLookWhileComparingPrints() {
+        let marquee = PackCamera.blockbuster.rawValue, nocturne = PackCamera.midnight.rawValue
+        var print = PhotoRecord(id: UUID(), capturedAt: .now, cameraID: marquee, lookID: marquee,
+                                flashFired: false, dateStampOn: false, originalFilename: "test.heic")
+        var edits = Edits()
+        edits.effect = -1
+        edits.warmth = 0.2
+        edits.brightness = 0.4
+        edits.aspect = 1.5
+        edits.zoom = 2
+        print.edits = edits
+        var choices = LookChoices()
+        #expect(choices.effect(for: nocturne, on: print) == 0)
+        choices.select(nocturne, on: &print)
+        #expect(print.renderRequest.effect == 0)
+        print.edits?.effect = 0.65
+        choices.select("pink-compact", on: &print)
+        #expect(print.renderRequest.effect == 0)
+        print.edits?.effect = 0.25
+        choices.select("disposable", on: &print)
+        #expect(print.renderRequest.effect == 0.25)
+        #expect(choices.effect(for: marquee, on: print) == -1)
+        choices.select(marquee, on: &print)
+        #expect(print.edits == edits)
+        choices.select(nocturne, on: &print)
+        #expect(print.renderRequest.effect == 0.65)
+        #expect(print.cameraID == marquee)
+        let other = PhotoRecord(id: UUID(), capturedAt: .now, cameraID: "instant", lookID: "instant",
+                                flashFired: false, dateStampOn: false, originalFilename: "other.heic")
+        #expect(choices.effect(for: marquee, on: other) == 0)
+    }
+
+    @Test func lookSheetReusesOneDevelopedSourceUntilDiscarded() async throws {
+        let folder = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("sample.heic")
+        try FileManager.default.copyItem(at: fixture("scene.heic"), to: file)
+        let worker = Thumbnailer()
+        var record = PhotoRecord(id: UUID(), capturedAt: .now, cameraID: "instant", lookID: "instant",
+                                 flashFired: false, dateStampOn: false, originalFilename: file.lastPathComponent)
+        let square = try #require(await worker.render(record: record, originalAt: file, longEdge: 240,
+                                                      from: 900, keepDeveloped: true))
+        #expect(square.width == 240 && square.height == 240)
+        try FileManager.default.removeItem(at: file)
+        record.lookID = PackCamera.blockbuster.rawValue
+        let wide = try #require(await worker.render(record: record, originalAt: file, longEdge: 240,
+                                                    from: 900, keepDeveloped: true))
+        #expect(wide.width == 240 && (100...101).contains(wide.height))
+        await worker.discardDeveloped()
+        let missing = await worker.render(record: record, originalAt: file, longEdge: 240, from: 900, keepDeveloped: true)
+        #expect(missing == nil)
     }
 
     @Test func roundedCropsStayInsideTheLastPixel() {
@@ -142,6 +249,50 @@ import Testing
         }
     }
 
+    @Test func localLightRulersProtectTheOtherEndOfTheScale() {
+        func ramp(_ shadows: Double, _ highlights: Double) -> [Float] {
+            let table = LookRenderer.toneTable(brightness: 0, contrast: 0, warmth: 0,
+                                                shadows: shadows, highlights: highlights)
+            return table.withUnsafeBytes { bytes in
+                let values = bytes.bindMemory(to: Float.self)
+                return (0..<32).map { values[$0 * (32 * 32 + 32 + 1) * 4] }
+            }
+        }
+        let normal = ramp(0, 0), opened = ramp(1, 0), held = ramp(0, -1)
+        #expect(opened[6] > normal[6] + 0.10 && opened[25] == normal[25])
+        #expect(held[25] < normal[25] - 0.10 && held[6] == normal[6])
+        #expect(ramp(-1, 0)[6] < normal[6] - 0.06)
+        #expect(ramp(0, 1)[25] > normal[25] + 0.06)
+        for low in [-1.0, 1.0] {
+            for high in [-1.0, 1.0] {
+                let values = ramp(low, high)
+                #expect(values.first == 0 && values.last == 1)
+                #expect(zip(values, values.dropFirst()).allSatisfy { $0 < $1 })
+            }
+        }
+    }
+
+    @Test func lightRulersSurviveOldFilesCameraSettingsAndOverlappingEdits() throws {
+        let old = try JSONDecoder().decode(Edits.self, from: Data(#"{"brightness":0.1}"#.utf8))
+        #expect(old.shadows == 0 && old.highlights == 0)
+        let settings = try JSONDecoder().decode(Edits.self, from: Data(#"{"shadows":2,"highlights":-2}"#.utf8))
+        #expect(settings.shadows == 1 && settings.highlights == -1)
+        #expect(settings.light == settings)
+        let original = PhotoRecord(id: UUID(), capturedAt: .now, cameraID: "pink-compact",
+                                   lookID: "pink-compact", flashFired: false, dateStampOn: false,
+                                   originalFilename: "scene.heic", edits: old)
+        var updated = original
+        var first = old, second = old
+        first.shadows = 0.65
+        second.highlights = -0.4
+        updated.applyEdits(first, from: original)
+        updated.applyEdits(second, from: original)
+        let data = try JSONEncoder().encode(updated)
+        let saved = try JSONDecoder().decode(PhotoRecord.self, from: data)
+        #expect(saved.edits?.shadows == 0.65 && saved.edits?.highlights == -0.4)
+        #expect(saved.edits?.brightness == 0.1)
+    }
+
     @Test func warmingShiftsThePictureTowardRedAndCoolingTowardBlue() throws {
         func balance(_ warmth: Double) throws -> Double {
             var edits = Edits(); edits.warmth = warmth
@@ -178,8 +329,19 @@ import Testing
         await model.reload()
         let before = Pixels(try #require(await model.thumbnail(for: record)))
         await model.loadLarge(for: record)
+        await model.loadPictureSize(for: record)
+        await model.loadWhole(for: record)
+        #expect(model.wholeImage(for: record) != nil)
+        var panned = record
+        panned.edits = Edits()
+        panned.edits?.zoom = 2
+        panned.edits?.centreX = 0.4
+        #expect(model.wholeImage(for: panned) != nil)
+        panned.edits?.quarterTurns = 1
+        #expect(model.wholeImage(for: panned) == nil)
         var pending = record
         pending.lookID = "bw-rangefinder"
+        #expect(model.wholeImage(for: pending) == nil)
         #expect(model.shareImage(for: record) != nil)
         #expect(model.shareImage(for: pending) == nil)
 

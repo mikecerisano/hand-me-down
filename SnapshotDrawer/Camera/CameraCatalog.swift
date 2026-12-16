@@ -3,10 +3,26 @@ import Foundation
 /// One camera in the drawer. All names are invented.
 struct CameraSpec: Identifiable, Equatable, Sendable {
     enum Body: Sendable {
+        case pack(PackCamera)
         case pinkCompact, silverBrick, disposable, instant, handheld, camcorder, toy, rangefinder, tough, pointAndShoot
     }
 
     var id: String { look.id }
+    /// Membership stays the same when a camera is discovered, shelved or enabled for testing.
+    var cameraPack: CameraPack? {
+        if case .pack(let camera) = body { return camera.pack }
+        return nil
+    }
+
+    /// The frame the camera shows before a person chooses their own crop.
+    var fixedAspect: Double? {
+        switch body {
+        case .instant: 1
+        case .pack(let camera): Double(camera.aspect)
+        default: nil
+        }
+    }
+
     let body: Body
     let look: any Look
     let name: String
@@ -27,7 +43,7 @@ struct CameraSpec: Identifiable, Equatable, Sendable {
 }
 
 enum CameraCatalog {
-    static let all: [CameraSpec] = [
+    static let included: [CameraSpec] = [
         CameraSpec(body: .pinkCompact, look: PinkCompactLook(), name: "Pixie P80", era: "2008",
                    trait: "bright, clean colour and a hard little flash", shutterSound: (.digitalShutter, 0.6),
                    zoomSound: (.zoomMotor, 0.28), hasDateStamp: true),
@@ -60,6 +76,8 @@ enum CameraCatalog {
                    trait: "golden film, sharp and kind to faces", shutterSound: (.motorShutter, 0.7),
                    hasDateStamp: true, flashCharges: true),
     ]
+
+    static let all = included + PackCamera.allCases.map(\.spec)
 
     static func camera(id: String) -> CameraSpec { all.first { $0.id == id } ?? all[0] }
 

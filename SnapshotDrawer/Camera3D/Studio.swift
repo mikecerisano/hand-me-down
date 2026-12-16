@@ -480,9 +480,9 @@ import UIKit
         return node
     }
 
-    static func disc(radius: CGFloat, depth: CGFloat, chamfer: CGFloat, material: SCNMaterial) -> SCNNode {
+    static func disc(radius: CGFloat, depth: CGFloat, chamfer: CGFloat, material: SCNMaterial, edge: SCNMaterial? = nil) -> SCNNode {
         extruded(UIBezierPath(ovalIn: CGRect(x: -radius, y: -radius, width: radius * 2, height: radius * 2)),
-                 depth: depth, chamfer: chamfer, material: material, simple: true)
+                 depth: depth, chamfer: chamfer, material: material, edge: edge, simple: true)
     }
 
     static func roundedRect(_ size: CGSize, corner: CGFloat, depth: CGFloat, chamfer: CGFloat, material: SCNMaterial, edge: SCNMaterial? = nil) -> SCNNode {

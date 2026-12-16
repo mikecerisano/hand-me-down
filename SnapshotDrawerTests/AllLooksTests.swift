@@ -12,6 +12,19 @@ private func finished(_ id: String, stamped: Bool = false, seed: UInt64 = 7) thr
 private let allIDs = CameraCatalog.all.map(\.id)
 
 @Suite struct AllLooksTests {
+    @Test(arguments: CameraCatalog.included.filter(\.hasFlash).map(\.id))
+    func flashLiftsDimFacesAndKeepsBrightTonesSeparate(id: String) {
+        let look = LookRegistry.look(id: id)
+        func sample(_ value: CGFloat, flash: Bool) -> Double {
+            let colour = CIColor(red: value, green: value * 0.82, blue: value * 0.70)
+            let field = CIImage(color: colour).cropped(to: CGRect(x: 0, y: 0, width: 320, height: 240))
+            let print = look.treatment(field, RenderRequest(flashFired: flash, seed: 42))
+            return Pixels(print).mean(xRange: 130..<190, yRange: 90..<150).g
+        }
+        #expect(sample(0.25, flash: true) > sample(0.25, flash: false) + 6)
+        #expect(sample(0.96, flash: true) > sample(0.80, flash: true) + 6)
+    }
+
     @Test(arguments: allIDs)
     func everyLookRendersAFullSizeRepeatablePicture(id: String) throws {
         let a = try finished(id), b = try finished(id)
@@ -90,7 +103,15 @@ private let allIDs = CameraCatalog.all.map(\.id)
         let preview = renderer.preview(frame: frame, look: LookRegistry.look(id: id), lcdSize: CGSize(width: 480, height: 360),
                                        request: RenderRequest(flashFired: false, dateStamp: nil, seed: 3))
         let p = Pixels(preview)
-        #expect(p.width >= 300 && p.height >= 300)
+        if let camera = PackCamera(rawValue: id) {
+            // The 4:3 source fills a 480 x 360 LCD before the film gate.
+            // In particular Marquee's 2.39 gate leaves about 201 lines.
+            let width = min(480, 360 * camera.aspect)
+            #expect(abs(CGFloat(p.width) - width) <= 1)
+            #expect(abs(CGFloat(p.height) - width / camera.aspect) <= 1)
+        } else {
+            #expect(p.width >= 300 && p.height >= 300)
+        }
     }
 
     /// Stray light belongs on the odd finished print. In the viewfinder it would flash on and off from frame to frame.

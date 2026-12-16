@@ -14,12 +14,21 @@ struct RenderRequest: Sendable {
     /// True when someone has chosen the picture's shape in the editor. A camera with a shape of its own
     /// (the instant camera's square) then leaves the shape alone.
     var keepsShape = false
-    /// How heavily the camera's look is laid on, from -1 (lightest) to 1 (heaviest); 0 is as the camera took it.
+    /// Camera-specific ruler from -1 to 1. Zero is the camera's original treatment.
     var effect = 0.0
+    /// Set only for frames going into a recording. Previewing a still keeps the gate steady.
+    var movieFrame: UInt64?
+    var balanceBacklight = false
+    var finderLight: FinderLight?
+
+    func development(for look: any Look) -> LookRenderer.Development {
+        guard look is PackLook else { return .standard }
+        return .pack(flash: flashFired, light: flashFired ? nil : finderLight)
+    }
 
     /// For cameras made of big square pixels the look is their coarseness: lighter means finer pixels.
     var detail: CGFloat { CGFloat(pow(2, -effect)) }
-    /// For every other camera: how much of the treated picture is mixed over the plain one.
+    /// For looks using the standard effect ruler, how much treatment to mix over the original.
     var mix: CGFloat { CGFloat(1 + effect * (effect < 0 ? 0.7 : 0.5)) }
 }
 
@@ -33,11 +42,14 @@ protocol Look: Sendable {
     /// Shape, border and date stamp.
     func frame(_ image: CIImage, _ request: RenderRequest) -> CIImage
     var pixelated: Bool { get }
+    /// This look interprets the effect ruler itself, so no global blend is needed.
+    var handlesEffect: Bool { get }
 }
 
 extension Look {
     /// True for looks made of big square pixels, which must be enlarged without smoothing.
     var pixelated: Bool { false }
+    var handlesEffect: Bool { pixelated }
 }
 
 enum LookRegistry {

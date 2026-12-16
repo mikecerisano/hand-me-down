@@ -4,6 +4,35 @@ import PhotosUI
 import CoreTransferable
 import SwiftUI
 
+/// The first reveal belongs to the camera that took the picture. Its
+/// paper and framing follow the look currently applied at the bench.
+enum PrintEntrance {
+    case instant, thermal, printer, dealt, sticker, tray
+
+    init(_ record: PhotoRecord) {
+        if record.isVideo { self = .printer; return }
+        switch record.cameraID {
+        case "instant", PackCamera.peel.rawValue: self = .instant
+        case "flip-phone": self = .thermal
+        case "silver-brick", "camcorder", PackCamera.spark.rawValue: self = .printer
+        case "toy": self = .sticker
+        case "bw-rangefinder", PackCamera.ember.rawValue: self = .tray
+        default: self = .dealt
+        }
+    }
+
+    var develops: Bool { self == .instant || self == .tray }
+}
+
+private extension PhotoRecord {
+    /// Reserve the right shape while the real thumbnail is still being drawn.
+    var expectedAspect: CGFloat {
+        if let aspect = edits?.aspect { return CGFloat(aspect) }
+        if let prototype = PackCamera(rawValue: lookID) { return prototype.aspect }
+        return lookID == "instant" ? 1 : 4 / 3
+    }
+}
+
 /// The open-phone view: a desk scattered with prints. New pictures drop in and develop before your eyes.
 struct ScrapbookView: View {
     @State private var model: ScrapbookModel
@@ -222,11 +251,7 @@ struct ScrapbookView: View {
                                         .opacity(solo?.id == record.id ? 0 : 1)
                                         .modifier(Arrival(isFresh: model.fresh.contains(record.id) && solo?.id != record.id && !presentedSolo.contains(record.id),
                                                           order: freshOrder(record.id),
-                                                          // The developing haze lies over the picture only: not the paper
-                                                          // border, the writing space, or a video's film edges.
-                                                          // Only film comes up in the chemistry. A digital print arrives finished.
-                                                          develops: !record.isVideo && ["instant", "bw-rangefinder"].contains(record.cameraID),
-                                                          writingSpace: record.cameraID == "instant" || record.caption != nil ? 30 : 7) {
+                                                          entrance: PrintEntrance(record)) {
                                             model.settled(record.id)
                                         })
                                     }
@@ -342,12 +367,16 @@ struct ScrapbookView: View {
         .onChange(of: broughtIn) { _, items in
             guard !items.isEmpty else { return }
             broughtIn = []
+            // The drawer can open before the camera screen has ever appeared.
+            // Keep one camera and one set of adjustments for the whole selection.
+            let body = cameras?.camera ?? Finds.shared.lastCamera
+            let camera = ScrapbookModel.ImportCamera(body.id)
             Task {
                 var missed = 0
                 for item in items {
                     guard let data = try? await item.loadTransferable(type: Data.self),
                           await model.bringIn(data, fileExtension: item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg",
-                                              camera: Feedback.camera) != nil else { missed += 1; continue }
+                                              camera: camera) != nil else { missed += 1; continue }
                 }
                 // Said, never passed over: a picture still in iCloud with no signal is the usual reason.
                 guard missed > 0 else { return }
@@ -498,7 +527,7 @@ struct ScrapbookView: View {
             for name in names where name.hasSuffix(".jpg") {
                 let camera = name.dropLast(4).components(separatedBy: "__").last ?? "pink-compact"
                 if let data = FileManager.default.contents(atPath: folder + "/" + name) {
-                    await model.bringIn(data, fileExtension: "jpg", camera: camera)
+                    await model.bringIn(data, fileExtension: "jpg", camera: .init(camera))
                 }
             }
         }
@@ -812,7 +841,7 @@ struct PrintCard: View {
     var showsLookBadge = false
 
     @Environment(\.developing) private var developing
-    private var isInstant: Bool { record.lookID == "instant" }
+    private var isInstant: Bool { record.lookID == "instant" || record.lookID == PackCamera.peel.rawValue }
     /// The paper this camera's pictures come back on.
     private var paper: Paper { Paper.stock(for: record) }
 
@@ -944,7 +973,7 @@ struct PrintCard: View {
     /// The picture's own shape once it has been drawn (it may have been cropped or turned); a sensible guess before.
     private var shape: CGFloat {
         if let image { return CGFloat(image.width) / CGFloat(image.height) }
-        return isInstant ? 1 : 4 / 3
+        return record.expectedAspect
     }
 
     /// What is written under the picture: your own words if you wrote any, otherwise where and when it came from.
@@ -1062,18 +1091,18 @@ private struct PrintPress: ButtonStyle {
 private struct Arrival: ViewModifier {
     let isFresh: Bool
     let order: Int
-    var develops = true
-    var writingSpace: CGFloat = 7
+    let entrance: PrintEntrance
     let settled: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var landed = false
     @State private var developed = false
 
     func body(content: Content) -> some View {
-        if isFresh {
+        if isFresh && !reduceMotion {
             content
                 // Undeveloped: a pale blank over the picture that clears from one corner, never evenly.
-                .environment(\.developing, develops ? Developing(progress: developed ? 1 : 0, cool: false) : nil)
-                .saturation(developed || !develops ? 1 : 0.05)
+                .environment(\.developing, entrance.develops ? Developing(progress: developed ? 1 : 0, cool: entrance == .instant) : nil)
+                .saturation(developed || !entrance.develops ? 1 : 0.05)
                 .scaleEffect(landed ? 1 : 1.5)
                 .offset(y: landed ? 0 : -700)
                 .rotationEffect(.degrees(landed ? 0 : (order.isMultiple(of: 2) ? -24 : 24)))
@@ -1081,13 +1110,17 @@ private struct Arrival: ViewModifier {
                 .task {
                     // They fly in quickly, one on the heels of the last, and a big batch takes no longer than a small one.
                     try? await Task.sleep(for: .milliseconds(120 + min(order, 12) * 70))
+                    guard !Task.isCancelled else { return }
                     Feedback.print()
                     withAnimation(.spring(duration: 0.38, bounce: 0.3)) { landed = true }
-                    try? await Task.sleep(for: .milliseconds(150))
-                    withAnimation(.linear(duration: 3.2)) { developed = true }
-                    try? await Task.sleep(for: .milliseconds(3300))
+                    if entrance.develops {
+                        withAnimation(.linear(duration: 3.2).delay(0.15)) { developed = true }
+                    }
+                    try? await Task.sleep(for: .milliseconds(entrance.develops ? 3450 : 400))
                     settled()
                 }
+        } else if isFresh {
+            content.task { settled() }
         } else {
             content
         }
@@ -1148,42 +1181,16 @@ private struct SoloArrival: View {
     @State private var drag = CGSize.zero
     @State private var leaving = false
 
-    /// Every camera's pictures turn up their own way.
-    private enum Entrance {
-        /// Pushed out of the camera's slot, still developing.
-        case instant
-        /// Ratcheted out of a little thermal printer, a line at a time.
-        case thermal
-        /// Fed steadily out of a printer, finished.
-        case printer
-        /// Back from the lab: flicked out of the envelope onto the desk.
-        case dealt
-        /// A sticker pressed down.
-        case sticker
-        /// Coming up in the darkroom tray under the safelight.
-        case tray
-    }
-
-    private var entrance: Entrance {
-        if record.isVideo { return .printer }
-        switch record.cameraID {
-        case "instant": return .instant
-        case "flip-phone": return .thermal
-        case "silver-brick", "camcorder": return .printer
-        case "toy": return .sticker
-        case "bw-rangefinder": return .tray
-        default: return .dealt
-        }
-    }
+    private var entrance: PrintEntrance { PrintEntrance(record) }
     private var hasSlot: Bool { [.instant, .thermal, .printer].contains(entrance) }
-    private var develops: Bool { !record.isVideo && (entrance == .instant || entrance == .tray) }
+    private var develops: Bool { entrance.develops }
 
     var body: some View {
         GeometryReader { geometry in
             let top: CGFloat = geometry.size.height < 450 ? 20 : 46
             // Keep the caption and even a square instant print clear of the action row.
             let paper = Paper.stock(for: record)
-            let aspect = image.map { CGFloat($0.width) / CGFloat($0.height) } ?? (record.lookID == "instant" ? 1 : 4 / 3)
+            let aspect = image.map { CGFloat($0.width) / CGFloat($0.height) } ?? record.expectedAspect
             let sides = 2 * (record.isVideo ? 14 : paper.side)
             let room = max(1, geometry.size.height - top - 34 - 44 - (record.isVideo ? 7 : paper.top) - 86)
             let width = min(geometry.size.width * 0.86, room * aspect + sides)
@@ -1223,7 +1230,7 @@ private struct SoloArrival: View {
                             if hypot(value.translation.width, value.translation.height) > 90 {
                                 leave(toward: value.translation)
                             } else {
-                                withAnimation(.spring(duration: 0.3, bounce: 0.4)) { drag = .zero }
+                                withAnimation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0.4)) { drag = .zero }
                             }
                         })
                 // The slot it comes out of.
@@ -1275,13 +1282,14 @@ private struct SoloArrival: View {
                 Feedback.thermal()
                 let steps = 16
                 let tick = UIImpactFeedbackGenerator(style: .rigid)
-                Task {
-                    for step in 1...steps {
-                        withAnimation(.linear(duration: 0.035)) { out = CGFloat(step) / CGFloat(steps) }
-                        tick.impactOccurred(intensity: 0.45)
-                        try? await Task.sleep(for: .milliseconds(62))
-                    }
+                for step in 1...steps {
+                    guard !Task.isCancelled, !leaving else { return }
+                    withAnimation(.linear(duration: 0.035)) { out = CGFloat(step) / CGFloat(steps) }
+                    tick.impactOccurred(intensity: 0.45)
+                    try? await Task.sleep(for: .milliseconds(62))
                 }
+                if !Task.isCancelled, !leaving { fed() }
+                return
             case .dealt:
                 Feedback.deal()
                 withAnimation(.spring(duration: 0.55, bounce: 0.22)) { out = 1 }
@@ -1295,7 +1303,7 @@ private struct SoloArrival: View {
             // It is already developing as it comes out, so nobody waits for the chemistry to start.
             withAnimation(.linear(duration: entrance == .tray ? 4 : 3.2).delay(0.15)) { developed = true }
             try? await Task.sleep(for: .milliseconds(1000))
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, !leaving else { return }
             fed()
         }
         .accessibilityElement(children: .contain)
@@ -1304,6 +1312,7 @@ private struct SoloArrival: View {
     private func leave(toward direction: CGSize) {
         guard !leaving else { return }
         Feedback.print()
+        if reduceMotion { putAway(); return }
         let length = max(1, hypot(direction.width, direction.height))
         withAnimation(.easeIn(duration: 0.28)) {
             leaving = true
@@ -1418,6 +1427,9 @@ struct FoundCamera: View {
             // and its screen showing its maker's name: an object lying there, not a camera switched off.
             .environment(\.screenCutout, Device.hasHinge ? Self.eyepiece : nil)
             .environment(\.bodyOnShow, true)
+            // A display camera must never resize the live preview or claim its touch targets.
+            .environment(\.bodyIsActive, false)
+            .environment(\.bodyIsLive, false)
             .overlay(alignment: .topLeading) {
                 if Device.hasHinge {
                     Capsule().fill(Color(white: 0.03))

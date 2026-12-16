@@ -93,6 +93,36 @@ struct TidyTests {
 }
 
 @MainActor @Suite struct TidyStarTests {
+    @Test func correctedCaptureTimeRefreshesTidyAndOnlyDatedPrints() async throws {
+        let folder = tempDirectory(), domain = "tidy-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer {
+            defaults.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let library = PhotoLibrary(directory: folder)
+        let first = try await library.add(original: Data([1]), fileExtension: "heic", capturedAt: .now,
+                                          cameraID: "instant", flashFired: false, dateStampOn: true)
+        let model = ScrapbookModel(library: library, defaults: defaults)
+        await model.reload()
+        let initial = model.tidyCandidates
+        let corrected = PhotoRecord(id: first.id, capturedAt: first.capturedAt.addingTimeInterval(-86400),
+                                    cameraID: first.cameraID, lookID: first.lookID, flashFired: false,
+                                    dateStampOn: true, originalFilename: first.originalFilename,
+                                    balanceBacklight: first.balanceBacklight)
+        try await library.addFacts(first.id) { $0 = corrected }
+        await model.reload()
+        #expect(initial.map(\.id) == model.tidyCandidates.map(\.id))
+        #expect(initial != model.tidyCandidates)
+        #expect(PrintCache.key(first) != PrintCache.key(corrected))
+        var undated = first, revised = corrected
+        undated.dateStampOn = false
+        revised.dateStampOn = false
+        #expect(PrintCache.key(undated) == PrintCache.key(revised))
+        revised.balanceBacklight = false
+        #expect(PrintCache.key(undated) != PrintCache.key(revised))
+    }
+
     @Test func starredPrintsAreNeitherSuggestedNorRemoved() async throws {
         let folder = tempDirectory()
         let library = PhotoLibrary(directory: folder)
@@ -110,9 +140,10 @@ struct TidyTests {
         for id in [starred.id, other.id] { try data.write(to: cache.appending(path: "\(id.uuidString).json")) }
         let model = ScrapbookModel(library: library, defaults: UserDefaults(suiteName: "tidy-\(UUID())")!)
         await model.reload()
-        #expect(model.tidyCandidates == [other.id])
+        let candidates = model.tidyCandidates
+        #expect(candidates.map(\.id) == [other.id])
         await model.write("Behind the library", on: other.id)
-        #expect(model.tidyCandidates == [other.id])
+        #expect(model.tidyCandidates == candidates)
         await model.tidy()
         #expect(model.tidyRejects == [other.id])
         #expect(!model.tidyMoments.flatMap(\.prints).contains { $0.id == starred.id })

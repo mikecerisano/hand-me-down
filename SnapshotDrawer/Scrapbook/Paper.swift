@@ -83,7 +83,8 @@ struct Paper: Equatable {
     }
 
     static func stock(for lookID: String) -> Paper {
-        switch lookID {
+        if let camera = PackCamera(rawValue: lookID) { return packStock(camera) }
+        return switch lookID {
         case "instant":
             // Thick instant card: the picture is a window in it.
             Paper(tint: Color(red: 0.965, green: 0.955, blue: 0.925), side: 9, top: 9, corner: 2.5, grain: 0.3, pictureCorner: 1, sunk: true)
@@ -119,6 +120,46 @@ struct Paper: Equatable {
         default:
             // The serious camera's pictures went to a proper lab: almost no margin at all.
             Paper(tint: Color(red: 0.975, green: 0.975, blue: 0.965), side: 3.5, top: 3.5, corner: 0.8, grain: 0.06)
+        }
+    }
+
+    /// Stock follows the applied look, including reprints made after a camera leaves the bag.
+    private static func packStock(_ camera: PackCamera) -> Paper {
+        switch camera {
+        case .blockbuster:
+            // Black masking around a widescreen frame.
+            Paper(tint: Color(white: 0.10), side: 6, top: 5, corner: 0.5, grain: 0.12,
+                  font: "Courier-Bold", ink: Color(white: 0.88))
+        case .storybook:
+            Paper(tint: Color(red: 0.99, green: 0.955, blue: 0.875), side: 9, top: 9,
+                  corner: 1, grain: 0.27, keyline: true, font: "Baskerville-Italic")
+        case .midnight:
+            Paper(tint: Color(red: 0.075, green: 0.105, blue: 0.15), side: 8, top: 8, corner: 1,
+                  grain: 0.18, sunk: true, font: "Baskerville-Italic", ink: Color(white: 0.93))
+        case .dreamscape:
+            Paper(tint: Color(red: 0.99, green: 0.955, blue: 0.94), side: 10, top: 10, corner: 3,
+                  edge: .deckled, grain: 0.31, pictureCorner: 3, font: "Baskerville-Italic")
+        case .grindhouse:
+            // A workprint with the amber lettering of a film can.
+            Paper(tint: Color(red: 0.15, green: 0.13, blue: 0.11), side: 10, top: 5, corner: 0,
+                  grain: 0.34, pictureCorner: 2, font: "Courier-Bold", ink: Color(red: 1, green: 0.78, blue: 0.45))
+        case .sitter:
+            // A portrait mounted on a broad, smooth ivory mat.
+            Paper(tint: Color(red: 0.975, green: 0.963, blue: 0.93), side: 12, top: 12, corner: 0,
+                  grain: 0.18, keyline: true, font: "Baskerville-Italic")
+        case .spark:
+            // Bright kiosk gloss with the faint passes of the dye printer.
+            Paper(tint: Color(red: 0.965, green: 0.985, blue: 1), side: 4, top: 5, corner: 2,
+                  grain: 0.04, pictureCorner: 1, banding: 0.025, font: "Courier-Bold")
+        case .attic:
+            Paper(tint: Color(red: 0.96, green: 0.906, blue: 0.79), side: 7, top: 7, corner: 4,
+                  grain: 0.46, pictureCorner: 2.5, ink: Color(red: 0.31, green: 0.19, blue: 0.12))
+        case .peel:
+            Paper(tint: Color(red: 0.94, green: 0.958, blue: 0.92), side: 8, top: 12, corner: 1,
+                  grain: 0.34, pictureCorner: 2, sunk: true, font: "Courier-Bold")
+        case .ember:
+            Paper(tint: Color(red: 0.19, green: 0.075, blue: 0.105), side: 7, top: 7, corner: 0,
+                  grain: 0.24, font: "Courier-Bold", ink: Color(red: 1, green: 0.91, blue: 0.79))
         }
     }
 }

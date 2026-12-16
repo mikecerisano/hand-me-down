@@ -38,24 +38,45 @@ struct PhotoRecord: Codable, Identifiable, Equatable, Sendable {
     var memoryTitle: String? = nil
     var peopleCount: Int? = nil
     var memoryComplete: Bool? = nil
+    /// Earlier prints keep their original exposure when reprinted.
+    var balanceBacklight: Bool? = nil
+    var finderLight: FinderLight? = nil
 
     // The original survives an index rebuild even when its recorded length is lost.
     var isVideo: Bool { duration != nil || originalFilename.lowercased().hasSuffix(".mov") }
 
     var canTidy: Bool { !isVideo && starred != true && tidyKept != true }
+
+    var shouldBalanceBacklight: Bool { balanceBacklight == true && !flashFired }
 }
 
 extension PhotoRecord {
     /// Apply only the controls that moved since the gesture began. A delayed crop
     /// should leave a more recent light adjustment alone, and vice versa.
-    mutating func applyEdits(_ next: Edits?, from previous: Edits?) {
-        let before = previous ?? Edits()
+    mutating func applyEdits(_ next: Edits?, from previous: PhotoRecord, choosing newLook: String? = nil) {
+        guard id == previous.id else { return }
+        let before = previous.edits ?? Edits()
         let after = next ?? Edits()
         var current = edits ?? Edits()
         if before.brightness != after.brightness { current.brightness = after.brightness }
         if before.contrast != after.contrast { current.contrast = after.contrast }
+        if before.shadows != after.shadows { current.shadows = after.shadows }
+        if before.highlights != after.highlights { current.highlights = after.highlights }
         if before.warmth != after.warmth { current.warmth = after.warmth }
-        if before.effect != after.effect { current.effect = after.effect }
+        // A look switch carries the selected ruler position, even when both
+        // drafts were at zero. A late drag from a different ruler cannot
+        // become, for example, red leaves instead of lifted shadows.
+        if let newLook, newLook != previous.lookID {
+            // A reset from the bare original may reach the library just after
+            // the Lock Screen import has restored the camera's real identity.
+            let target = newLook == "unknown" && previous.cameraID == "unknown" ? cameraID : newLook
+            if LookRuler(target) != LookRuler(lookID) || before.effect != after.effect {
+                current.effect = after.effect
+            }
+            lookID = target
+        } else if before.effect != after.effect, LookRuler(lookID) == LookRuler(previous.lookID) {
+            current.effect = after.effect
+        }
         if before.aspect != after.aspect { current.aspect = after.aspect }
         if before.quarterTurns != after.quarterTurns { current.quarterTurns = after.quarterTurns }
         // Zoom and the centre describe a single crop window.
@@ -76,6 +97,8 @@ extension PhotoRecord {
         // A shape chosen at the bench wins over the camera's own: without this the Popprint stayed square
         // on screen whatever was picked, though the saved picture obeyed.
         request.keepsShape = edits?.aspect != nil
+        request.balanceBacklight = shouldBalanceBacklight
+        request.finderLight = finderLight
         return request
     }
 }
@@ -85,6 +108,8 @@ struct Edits: Codable, Equatable, Sendable {
     /// Each from -1 to 1; zero leaves the picture alone.
     var brightness = 0.0
     var contrast = 0.0
+    var shadows = 0.0
+    var highlights = 0.0
     var warmth = 0.0
     /// Clockwise quarter turns, 0 to 3.
     var quarterTurns = 0
@@ -95,7 +120,7 @@ struct Edits: Codable, Equatable, Sendable {
     /// Where the crop is centred, as fractions of the (turned) picture.
     var centreX = 0.5
     var centreY = 0.5
-    /// How heavily the camera's look is laid on: -1 lightest, 0 as taken, 1 heaviest.
+    /// Position on the applied look's ruler, from -1 to 1. Zero is the factory setting.
     var effect = 0.0
 
     init() {}
@@ -110,6 +135,8 @@ struct Edits: Codable, Equatable, Sendable {
         }
         brightness = value(.brightness)
         contrast = value(.contrast)
+        shadows = value(.shadows)
+        highlights = value(.highlights)
         warmth = value(.warmth)
         let turns = (try? c.decode(Int.self, forKey: .quarterTurns)) ?? 0
         quarterTurns = (turns % 4 + 4) % 4
@@ -144,6 +171,26 @@ struct Edits: Codable, Equatable, Sendable {
     func hasRoomToMove(in picture: CGSize) -> Bool {
         let rect = cropRect(in: picture)
         return rect.width < picture.width - 1 || rect.height < picture.height - 1
+    }
+
+    /// A restored original turns with the photo. Keep deliberate crops
+    /// such as a landscape strip fixed while rotating the source inside.
+    mutating func turn(originalSize: CGSize?) {
+        var whole = self
+        if let originalSize { whole.showFullFrame(of: originalSize) }
+        let wasWhole = whole == self
+        quarterTurns = (quarterTurns + 1) % 4
+        if wasWhole, let originalSize { showFullFrame(of: originalSize) }
+    }
+
+    /// An explicit aspect bypasses the camera's own crop when reprinting.
+    /// Preserve the chosen look, rotation and light settings.
+    mutating func showFullFrame(of size: CGSize) {
+        guard size.width.isFinite, size.height.isFinite, size.width >= 1, size.height >= 1 else { return }
+        aspect = quarterTurns % 2 == 0 ? Double(size.width / size.height) : Double(size.height / size.width)
+        zoom = 1
+        centreX = 0.5
+        centreY = 0.5
     }
 
     /// The part of a (turned) picture of this size that the crop keeps.

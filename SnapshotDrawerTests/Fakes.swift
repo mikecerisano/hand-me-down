@@ -51,11 +51,32 @@ actor FakeCamera: CameraCapturing {
     func stop() async { await onStop?(); events.append("stop") }
     var supportsRAW: Bool { raw }
     var isFront: Bool { front }
-    func setFront(_ wanted: Bool) { front = wanted; events.append(wanted ? "front" : "back") }
+    private var failingFlipGate: AsyncStream<Void>?
+    private(set) var flipping = false
+
+    func pauseFailingFlip() -> AsyncStream<Void>.Continuation {
+        let (stream, gate) = AsyncStream<Void>.makeStream()
+        failingFlipGate = stream
+        return gate
+    }
+
+    func setFront(_ wanted: Bool) async throws {
+        if let gate = failingFlipGate {
+            flipping = true
+            for await _ in gate { break }
+            flipping = false
+            failingFlipGate = nil
+            throw FakeCaptureError()
+        }
+        front = wanted
+        events.append(wanted ? "front" : "back")
+    }
     func setZoom(_ factor: CGFloat) { events.append("zoom \(factor)") }
     func setSteady(_ on: Bool) { events.append(on ? "steady on" : "steady off") }
     private var audioGate: AsyncStream<Void>?
     private(set) var settingUpAudio = false
+    private var microphoneAvailable = true
+    func denyMicrophone() { microphoneAvailable = false }
 
     /// Pause microphone setup until the test releases it or the camera cancels startup.
     func pauseAudioStart() -> AsyncStream<Void>.Continuation {
@@ -72,7 +93,7 @@ actor FakeCamera: CameraCapturing {
             audioGate = nil
         }
         events.append("audio on")
-        return true
+        return microphoneAvailable
     }
     func askForEverythingElse() { events.append("ask the rest") }
     func stopAudio() { events.append("audio off") }
@@ -90,12 +111,25 @@ actor FakeCamera: CameraCapturing {
 
 /// A movie recorder that writes nothing real: it counts what it is given and leaves a small file behind.
 actor FakeRecorder: MovieRecording {
+    private(set) var silent = false
+    func omitAudio(for url: URL) { if url == self.url { silent = true } }
     private(set) var frames = 0
     private(set) var started = false
     private(set) var finished = false
     var failOnStart = false
     private var failOnFinish = false
     private var url: URL?
+    private var frameGate: AsyncStream<Void>?
+    private(set) var writingFrame = false
+    private var simulatedDuration: TimeInterval?
+
+    func pauseFrame() -> AsyncStream<Void>.Continuation {
+        let (stream, gate) = AsyncStream<Void>.makeStream()
+        frameGate = stream
+        return gate
+    }
+
+    func simulateDuration(_ duration: TimeInterval) { simulatedDuration = duration }
 
     func set(failOnStart: Bool) { self.failOnStart = failOnStart }
     func set(failOnFinish: Bool) { self.failOnFinish = failOnFinish }
@@ -103,20 +137,27 @@ actor FakeRecorder: MovieRecording {
     func start(url: URL) throws {
         if failOnStart { throw FakeCaptureError() }
         started = true
+        silent = false
         finished = false
         frames = 0
         self.url = url
     }
-    func append(_ image: CGImage, at time: CMTime, to url: URL) {
-        if url == self.url { frames += 1 }
+    func append(_ image: CGImage, at time: CMTime, to url: URL) async {
+        if let gate = frameGate {
+            writingFrame = true
+            for await _ in gate { break }
+            writingFrame = false
+            frameGate = nil
+        }
+        if url == self.url, !finished { frames += 1 }
     }
     func appendAudio(_ chunk: AudioChunk, to url: URL) {}
-    func finish() throws -> TimeInterval? {
+    func finish() throws -> RecordedMovie? {
         finished = true
         if failOnFinish { throw MovieError.cannotWrite }
         guard let url, frames > 0 else { return nil }
         try? Data([0, 1, 2]).write(to: url)
-        return Double(frames) / 30
+        return RecordedMovie(duration: simulatedDuration ?? Double(frames) / 30, hasAudio: false)
     }
 }
 

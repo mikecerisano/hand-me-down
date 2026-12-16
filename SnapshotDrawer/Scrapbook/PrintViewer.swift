@@ -221,10 +221,10 @@ struct PrintViewer: View {
                 HeldPrint(record: record, image: comparing ? (model.asShot[record.id] ?? model.large[record.id]?.image ?? thumbnail)
                                                            : (model.trying.flatMap { $0.id == record.id ? $0.image : nil } ?? model.large[record.id]?.image ?? thumbnail),
                           flipped: flipped, comparing: comparing, tweak: comparing ? Tweak() : tweak, pan: comparing ? .zero : pan, pinch: comparing ? 1 : pinch,
-                          whole: model.whole.flatMap { $0.id == record.id ? $0.image : nil }, window: panWindow,
+                          whole: model.wholeImage(for: record), window: panWindow,
                           strip: AnyView(strip(for: record)))
                     // Drawn ahead for any print that has been cropped, so it is there the moment a finger moves it.
-                    .task(id: "\(record.id) \(record.lookID) \(String(describing: record.edits)) \(model.pictureSizes[record.id] != nil)") {
+                    .task(id: canMove(record) ? PrintCache.key(record) : nil) {
                         if canMove(record) { await model.loadWhole(for: record) }
                     }
                     .task(id: PrintCache.key(record)) { await model.loadLarge(for: record) }
@@ -544,7 +544,7 @@ struct PrintViewer: View {
     private func canMove(_ record: PhotoRecord) -> Bool {
         // Only at the bench. A print merely being looked at is flicked on to the next, cropped or not.
         guard editing, !record.isVideo, !flipped, let picture = pictureSize(record) else { return false }
-        return (record.edits ?? Edits()).hasRoomToMove(in: picture)
+        return record.framingEdits.hasRoomToMove(in: picture)
     }
 
     /// Notes what the print shows as the fingers take hold, and has the whole picture drawn if it is not yet.
@@ -554,9 +554,9 @@ struct PrintViewer: View {
         // picture, which the record already knows. Starting from the old print made it jump back.
         pan = .zero
         pinch = 1
-        let rect = (record.edits ?? Edits()).cropRect(in: picture)
+        let rect = record.framingEdits.cropRect(in: picture)
         panWindow = CGRect(x: rect.minX / picture.width, y: rect.minY / picture.height, width: rect.width / picture.width, height: rect.height / picture.height)
-        if model.whole?.id != record.id { Task { await model.loadWhole(for: record) } }
+        if model.wholeImage(for: record) == nil { Task { await model.loadWhole(for: record) } }
     }
 
     private func finishCrop(_ record: PhotoRecord) {
@@ -566,7 +566,7 @@ struct PrintViewer: View {
 
     /// Makes the crop the fingers have just shown. The picture stays where it was pushed until the redrawn print arrives.
     private func crop(_ record: PhotoRecord, pinch amount: Double, drag: CGSize) {
-        let before = record.edits ?? Edits()
+        let before = record.framingEdits
         // The picture area is the print less its paper border and writing space.
         let paper = Paper.stock(for: record)
         let shown = CGSize(width: max(1, printSize.width - paper.side * 2), height: max(1, printSize.height - paper.top - 44))
@@ -579,7 +579,7 @@ struct PrintViewer: View {
             // Nothing changed, so no redrawn print is coming to let go of the moving picture: let go here.
             withAnimation(.spring(duration: 0.3, bounce: 0.3)) { pan = .zero; pinch = 1 } completion: { if !cropping { panWindow = nil } }
         } else {
-            Task { await model.change(record.id) { $0.applyEdits(after, from: before) } }
+            Task { await model.change(record.id) { $0.applyEdits(after, from: record) } }
         }
     }
 

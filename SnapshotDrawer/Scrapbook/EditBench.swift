@@ -1,5 +1,50 @@
 import SwiftUI
 
+/// Keep the last position of each distinct ruler while comparing looks on
+/// one print. Only the chosen look and its value go into the saved record.
+struct LookChoices: Equatable {
+    private var printID: UUID?
+    private var initialLook: String?
+    private var positions: [LookRuler: Double] = [:]
+
+    /// An imported print may wear a look that isn't in this bag. Let the
+    /// person return to it after trying another sample on the same print.
+    func startingLook(on record: PhotoRecord) -> String? {
+        printID == record.id ? initialLook : nil
+    }
+
+    func effect(for id: String, on record: PhotoRecord) -> Double {
+        let ruler = LookRuler(id)
+        if ruler == LookRuler(record.lookID) { return record.edits?.effect ?? 0 }
+        return printID == record.id ? positions[ruler] ?? 0 : 0
+    }
+
+    /// Reset clears the ruler positions. Keep the look the print arrived
+    /// with on the mat, even if this bag doesn't contain its camera.
+    mutating func reset(_ record: inout PhotoRecord) {
+        initialLook = startingLook(on: record) ?? record.lookID
+        printID = record.id
+        positions.removeAll()
+        record.edits = nil
+        record.lookID = record.cameraID
+        record.finish = nil
+        record.finishSeed = nil
+    }
+
+    mutating func select(_ id: String, on record: inout PhotoRecord) {
+        if printID != record.id {
+            positions.removeAll()
+            printID = record.id
+            initialLook = record.lookID
+        }
+        var edits = record.edits ?? Edits()
+        positions[LookRuler(record.lookID)] = edits.effect
+        edits.effect = effect(for: id, on: record)
+        record.lookID = id
+        record.edits = edits.isUntouched ? nil : edits
+    }
+}
+
 /// The work bench for fixing a print, laid out on a cutting mat: every look at once as a sheet of test
 /// prints, then rulers to slide for the light and the crop. Nothing here touches the original.
 struct EditBench: View {
@@ -7,6 +52,13 @@ struct EditBench: View {
     let model: ScrapbookModel
     @Binding var tweak: Tweak
     @State private var draft = Edits()
+    @State private var choices = LookChoices()
+
+    private struct SampleSheet: Equatable {
+        let key: String
+        let choices: LookChoices
+        let cameras: [CameraSpec]
+    }
 
     private static let shapes: [(String, Double?)] = [("As shot", nil), ("Square", 1), ("4:3", 4.0 / 3), ("3:2", 1.5), ("16:9", 16.0 / 9)]
 
@@ -20,7 +72,7 @@ struct EditBench: View {
                         draft = Edits()
                         tweak = Tweak()
                         model.stopTrying()
-                        Task { await model.change(record.id) { $0.edits = nil; $0.lookID = $0.cameraID; $0.finish = nil; $0.finishSeed = nil } }
+                        Task { await model.change(record.id) { choices.reset(&$0) } }
                     }
                     .font(.custom("AvenirNext-Medium", size: 12)).foregroundStyle(.white.opacity(0.75)).underline()
                     .buttonStyle(.plain).accessibilityLabel("Undo all edits")
@@ -29,17 +81,26 @@ struct EditBench: View {
                 }
                 // The same photo as each camera would have taken it, all on the mat at once. Pick one by eye.
                 // Ten across on an upright iPad, where five would each be as big as a postcard.
+                let available = ScrapbookModel.looks(for: record, choices: choices)
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: Device.isPad && Device.padUpright ? 10 : 5), spacing: 8) {
-                    ForEach(ScrapbookModel.looks(for: record)) { camera in
+                    ForEach(available) { camera in
                         let chosen = camera.id == record.lookID
+                        let showGate = camera.fixedAspect != nil
                         Button {
-                            Task { await model.change(record.id) { $0.lookID = camera.id } }
+                            guard !chosen else { return }
+                            model.stopTrying()
+                            Task {
+                                await model.change(record.id) { print in
+                                    choices.select(camera.id, on: &print)
+                                }
+                            }
                         } label: {
                             VStack(spacing: 3) {
-                                Color(white: 0.8).aspectRatio(4 / 3, contentMode: .fit)
+                                Color(white: showGate ? 0.09 : 0.8).aspectRatio(4 / 3, contentMode: .fit)
                                     .overlay {
                                         if let preview = model.lookPreviews[record.id]?[camera.id] {
-                                            Image(decorative: preview, scale: 1).resizable().scaledToFill()
+                                            Image(decorative: preview, scale: 1).resizable()
+                                                .aspectRatio(contentMode: showGate ? .fit : .fill)
                                                 .id(preview).transition(.opacity)
                                         }
                                     }
@@ -53,6 +114,7 @@ struct EditBench: View {
                                 Text(camera.name.split(separator: " ").first.map(String.init) ?? camera.name)
                                     .font(.custom(chosen ? "AvenirNextCondensed-Bold" : "AvenirNextCondensed-DemiBold", size: 12)).tracking(0.5)
                                     .foregroundStyle(chosen ? Color(red: 0.91, green: 0.78, blue: 0.29) : .white.opacity(0.75)).lineLimit(1)
+                                    .minimumScaleFactor(0.8)
                             }
                             .contentShape(Rectangle())
                         }
@@ -61,7 +123,7 @@ struct EditBench: View {
                         .accessibilityAddTraits(chosen ? .isSelected : [])
                     }
                     // Each camera still to be found has a place waiting for its look: an empty corner mount.
-                    ForEach(0..<(CameraCatalog.all.count - ScrapbookModel.looks(for: record).count), id: \.self) { _ in
+                    ForEach(CameraCatalog.included.filter { !available.contains($0) }) { _ in
                         VStack(spacing: 3) {
                             RoundedRectangle(cornerRadius: 2)
                                 .strokeBorder(.white.opacity(0.28), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
@@ -74,7 +136,9 @@ struct EditBench: View {
                         .accessibilityElement().accessibilityLabel("A look still to find")
                     }
                 }
-                .task(id: "\(record.id) \(String(describing: record.edits))") { await model.loadLookPreviews(for: record) }
+                .task(id: SampleSheet(key: PrintCache.key(record), choices: choices, cameras: available)) {
+                    await model.loadLookPreviews(for: record, choices: choices)
+                }
                 // What the chosen camera does to a picture, in a line, since ten small pictures cannot all say it.
                 if let camera = CameraCatalog.all.first(where: { $0.id == record.lookID }) {
                     Text("\(camera.name), \(camera.era): \(camera.trait)")
@@ -89,18 +153,8 @@ struct EditBench: View {
                     Spacer()
                     Text("‹  slide  ›").font(.custom("AvenirNext-Medium", size: 11)).foregroundStyle(.white.opacity(0.65)).accessibilityHidden(true)
                 }
-                // Two by two, so that the whole bench is in view at once and nothing has to be scrolled to:
-                // scrolling past four full-width rulers kept catching one of them instead.
-                Grid(horizontalSpacing: 14, verticalSpacing: 8) {
-                    GridRow {
-                        ruler("Brightness", \.brightness, ends: ("darker", "brighter"))
-                        ruler("Punch", \.contrast, ends: ("softer", "punchier"))
-                    }
-                    GridRow {
-                        ruler("Warmth", \.warmth, ends: ("cooler", "warmer"))
-                        ruler("Look", \.effect, ends: ("less", "more"))
-                    }
-                }
+                LightRulers(edits: $draft, lookID: record.lookID,
+                            changed: { model.tryOut(record.id, edits: draft) }, commit: commit)
 
                 heading("Paper")
                 // The same camera's print, cut, kept or stuck another way.
@@ -140,11 +194,29 @@ struct EditBench: View {
                 HStack(alignment: .firstTextBaseline) {
                     heading("Shape")
                     Spacer()
-                    Text("or pinch and drag the picture").font(.custom("AvenirNext-Medium", size: 11)).foregroundStyle(.white.opacity(0.65))
+                    if let size = model.pictureSizes[record.id], CameraCatalog.camera(id: record.lookID).fixedAspect != nil {
+                        let full = fullFrame(for: size)
+                        let selected = draft == full
+                        Button {
+                            draft = full
+                            commit()
+                        } label: {
+                            Label("Full frame", systemImage: selected ? "checkmark" : "arrow.up.left.and.arrow.down.right")
+                                .font(.custom("AvenirNext-DemiBold", size: 12))
+                                .foregroundStyle(selected ? Color(red: 0.91, green: 0.78, blue: 0.29) : .white)
+                                .padding(.vertical, 8)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .accessibilityHint("Show the whole original with this camera’s colours.")
+                    } else {
+                        Text("or pinch and drag the picture").font(.custom("AvenirNext-Medium", size: 11)).foregroundStyle(.white.opacity(0.65))
+                    }
                 }
                 HStack(spacing: 8) {
                     Button {
-                        draft.quarterTurns = (draft.quarterTurns + 1) % 4
+                        draft.turn(originalSize: model.pictureSizes[record.id])
                         commit()
                     } label: {
                         Image(systemName: "rotate.right").font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
@@ -153,19 +225,21 @@ struct EditBench: View {
                     .buttonStyle(.plain).accessibilityLabel("Turn")
                     ForEach(Self.shapes, id: \.0) { name, shape in
                         let chosen = draft.aspect == shape
+                        let gate = CameraCatalog.camera(id: record.lookID).fixedAspect
+                        let title = shape == nil && gate != nil ? "Camera" : name
                         Button { draft.aspect = shape; commit() } label: {
                             VStack(spacing: 3) {
                                 // A little outline of the paper in that shape.
                                 RoundedRectangle(cornerRadius: 1.5)
                                     .stroke(.white.opacity(chosen ? 1 : 0.55), lineWidth: chosen ? 2 : 1.2)
-                                    .aspectRatio(shape ?? 1.25, contentMode: .fit)
+                                    .aspectRatio(shape ?? gate ?? 1.25, contentMode: .fit)
                                     .frame(width: 30, height: 20)
-                                Text(name).font(.custom("AvenirNextCondensed-DemiBold", size: 11)).foregroundStyle(.white.opacity(chosen ? 1 : 0.7))
+                                Text(title).font(.custom("AvenirNextCondensed-DemiBold", size: 11)).foregroundStyle(.white.opacity(chosen ? 1 : 0.7))
                             }
                             .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Shape: \(name)").accessibilityAddTraits(chosen ? .isSelected : [])
+                        .accessibilityLabel("Shape: \(title)").accessibilityAddTraits(chosen ? .isSelected : [])
                     }
                 }
             }
@@ -194,9 +268,18 @@ struct EditBench: View {
             .shadow(color: .black.opacity(0.5), radius: 10, y: 6)
         }
         .onAppear { draft = record.edits ?? Edits() }
-        .onChange(of: record.id) { _, _ in draft = record.edits ?? Edits() }
+        .onChange(of: record.id) { _, _ in
+            draft = record.edits ?? Edits()
+            choices = LookChoices()
+        }
         // The crop can also be changed with the fingers on the print itself.
         .onChange(of: record.edits) { _, edits in draft = edits ?? Edits() }
+    }
+
+    private func fullFrame(for size: CGSize) -> Edits {
+        var full = draft
+        full.showFullFrame(of: size)
+        return full
     }
 
     private func heading(_ text: String) -> some View {
@@ -206,18 +289,39 @@ struct EditBench: View {
             .accessibilityAddTraits(.isHeader)
     }
 
-    private func ruler(_ name: String, _ value: WritableKeyPath<Edits, Double>, range: ClosedRange<Double> = -1...1, resting: Double = 0,
-                       ends: (String, String), hint: Bool = false) -> some View {
-        RulerDial(name: name, value: Binding(get: { draft[keyPath: value] }, set: { draft[keyPath: value] = $0 }), range: range, resting: resting, ends: ends, hint: hint,
-                  changed: {
-                      // The real print, redrawn under the finger.
-                      model.tryOut(record.id, edits: draft)
-                  }, commit: commit)
-    }
-
     private func commit() {
         let edits = draft
-        Task { await model.change(record.id) { $0.applyEdits(edits, from: record.edits) } }
+        Task { await model.change(record.id) { $0.applyEdits(edits, from: record) } }
+    }
+}
+
+/// Keep the controls, direction and detents identical in the bag and on a print.
+struct LightRulers: View {
+    @Binding var edits: Edits
+    let lookID: String
+    let changed: () -> Void
+    var commit: () -> Void = {}
+
+    var body: some View {
+        Grid(horizontalSpacing: 14, verticalSpacing: 8) {
+            GridRow {
+                ruler("Brightness", $edits.brightness, ("darker", "brighter"))
+                ruler("Punch", $edits.contrast, ("softer", "punchier"))
+            }
+            GridRow {
+                ruler("Shadows", $edits.shadows, ("deeper", "lighter"))
+                ruler("Highlights", $edits.highlights, ("softer", "brighter"))
+            }
+            GridRow {
+                ruler("Warmth", $edits.warmth, ("cooler", "warmer"))
+                let control = PackCamera(rawValue: lookID)?.lookControl
+                ruler(control?.name ?? "Look", $edits.effect, control?.ends ?? ("less", "more"))
+            }
+        }
+    }
+
+    private func ruler(_ name: String, _ value: Binding<Double>, _ ends: (String, String)) -> some View {
+        RulerDial(name: name, value: value, ends: ends, changed: changed, commit: commit)
     }
 }
 
@@ -232,7 +336,7 @@ struct RulerDial: View {
     /// Only the first ruler says how it works; the rest look the same and need not repeat it.
     var hint = false
     var changed: () -> Void = {}
-    var commit: () -> Void
+    var commit: () -> Void = {}
     @State private var start: Double?
     /// Whether the push under way set off sideways. Nil between pushes.
     @State private var sideways: Bool?
@@ -294,6 +398,7 @@ struct RulerDial: View {
                         } else if next == resting, value != resting {
                             UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.9)
                         }
+                        guard next != value else { return }
                         value = next
                         changed()
                     }
@@ -313,7 +418,8 @@ struct RulerDial: View {
         }
         .accessibilityElement()
         .accessibilityLabel(name)
-        .accessibilityValue(readout)
+        .accessibilityValue(value == resting ? "As taken" : "\(readout) \(value > resting ? ends.1 : ends.0)")
+        .accessibilityHint("Decrease for \(ends.0), increase for \(ends.1).")
         .accessibilityAdjustableAction { direction in
             let step = span / 20
             value = min(range.upperBound, max(range.lowerBound, value + (direction == .increment ? step : -step)))

@@ -78,6 +78,40 @@ private func grey(_ value: CGFloat = 0.5) -> CIImage {
 }
 
 @Suite struct LookTests {
+    @Test func backlightNeedsBothShadeAndABrightBackground() {
+        let frame = CGRect(x: 0, y: 0, width: 400, height: 300)
+        let wall = CIImage(color: CIColor(red: 0.9, green: 0.92, blue: 0.96)).cropped(to: frame)
+        let shade = CIImage(color: CIColor(red: 0.35, green: 0.21, blue: 0.15)).cropped(to: frame)
+        let lamp = wall.cropped(to: CGRect(x: 198, y: 148, width: 4, height: 4))
+        for scene in [wall, shade, lamp.composited(over: shade)] {
+            let p = Pixels(scene).rgb(150, 140)
+            let q = Pixels(Stage.balanceBacklight(scene)).rgb(150, 140)
+            #expect(abs(p.r - q.r) + abs(p.g - q.g) + abs(p.b - q.b) <= 3)
+        }
+        let subject = shade.cropped(to: CGRect(x: 100, y: 0, width: 200, height: 280))
+        let scene = subject.composited(over: wall)
+        let original = Pixels(scene)
+        let filled = Pixels(LookRenderer.apply(nil, to: scene, balanceBacklight: true))
+        let p = original.rgb(160, 140), q = filled.rgb(160, 140)
+        #expect(q.g > p.g + 15)
+        #expect(abs(Double(p.r) / Double(p.g) - Double(q.r) / Double(q.g)) < 0.05)
+        #expect(filled.rgb(5, 140).b < original.rgb(5, 140).b)
+        #expect(filled.rgb(99, 140).b == filled.rgb(5, 140).b)
+    }
+
+    @Test func backlightPreservesLegacyAndFlashExposures() throws {
+        func photo(flash: Bool) -> PhotoRecord {
+            PhotoRecord(id: UUID(), capturedAt: .now, cameraID: "pink-compact", lookID: "pink-compact",
+                        flashFired: flash, dateStampOn: false, originalFilename: "fixture.heic")
+        }
+        let legacyData = try JSONEncoder().encode(photo(flash: false))
+        let legacy = try JSONDecoder().decode(PhotoRecord.self, from: legacyData)
+        #expect(!legacy.renderRequest.balanceBacklight)
+        var lit = photo(flash: true)
+        lit.balanceBacklight = true
+        #expect(!lit.renderRequest.balanceBacklight)
+    }
+
     @Test(arguments: ["portrait.dng", "scene.heic"])
     func finishedLongEdgeIs3000(name: String) throws {
         let url = fixture(name)

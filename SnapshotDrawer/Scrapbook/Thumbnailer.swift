@@ -5,21 +5,15 @@ import CoreImage
 actor Thumbnailer {
     private let renderer = LookRenderer()
 
-    /// `from` is the size the look is laid on at before the picture is brought down to `longEdge`. A look's
-    /// grain and blur are a certain size on the picture: laid straight onto a small one they came out coarse
-    /// and harsh, and the same print looked like a different photograph small and large.
-    /// The original last developed for the sliders, kept so each step of a drag only has to relight it.
-    private var developedKept: (url: URL, edge: CGFloat, image: CGImage)?
+    /// One unedited source for the sliders or a sheet of samples.
+    private var developedKept: (url: URL, edge: CGFloat, development: LookRenderer.Development, image: CGImage)?
 
     func discardDeveloped() { developedKept = nil }
 
+    /// Lay the grain and blur on at `from` before reducing to the size of the print.
+    /// A small sample should never go through the full viewer render first.
     func render(record: PhotoRecord, originalAt url: URL, longEdge: CGFloat, from: CGFloat = 1800, keepDeveloped: Bool = false) async -> CGImage? {
         guard !Task.isCancelled else { return nil }
-        if !record.isVideo, longEdge < from {
-            guard let big = await render(record: record, originalAt: url, longEdge: from) else { return nil }
-            let small = LookRenderer.resize(CIImage(cgImage: big), longEdge: longEdge)
-            return LookRenderer.context.createCGImage(small, from: small.extent.integral)
-        }
         if record.isVideo {
             // A video already wears its look: show its first frame.
             let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
@@ -28,24 +22,38 @@ actor Thumbnailer {
             return try? await generator.image(at: .zero).image
         }
         // A cropped photo is developed larger, so the part that is kept still has detail.
-        let needed = longEdge * CGFloat(record.edits?.zoom ?? 1) * (record.edits?.aspect == nil ? 1 : 1.4)
+        let workingEdge = max(longEdge, from)
+        let needed = workingEdge * CGFloat(record.edits?.zoom ?? 1) * (record.edits?.aspect == nil ? 1 : 1.4)
+        let request = record.renderRequest
+        let look = LookRegistry.look(id: record.lookID)
+        let development = request.development(for: look).forSource(url)
         let developed: CIImage
-        if keepDeveloped, let kept = developedKept, kept.url == url, kept.edge == needed {
+        if keepDeveloped, let kept = developedKept, kept.url == url, kept.edge == needed, kept.development == development {
             developed = CIImage(cgImage: kept.image)
         } else {
-            guard let fresh = try? renderer.develop(originalAt: url, longEdge: needed) else { return nil }
-            developed = fresh
-            if keepDeveloped, let image = LookRenderer.context.createCGImage(fresh, from: fresh.extent.integral) {
-                developedKept = (url, needed, image)
+            guard let fresh = try? renderer.develop(originalAt: url, longEdge: needed, development: development),
+                  !Task.isCancelled else { return nil }
+            if keepDeveloped {
+                // HEIC and JPEG decode at native size. Never retain a full camera
+                // image just to show 240-point samples. Use the same pixels on
+                // the first pass as on every subsequent pass.
+                let edge = max(fresh.extent.width, fresh.extent.height)
+                let source = edge > needed ? LookRenderer.resize(fresh, longEdge: needed) : fresh
+                guard let image = LookRenderer.context.createCGImage(source, from: source.extent.integral) else { return nil }
+                developedKept = (url, needed, development, image)
+                developed = CIImage(cgImage: image)
+            } else {
+                developed = fresh
             }
         }
-        let original = LookRenderer.apply(record.edits, to: developed)
-        let look = LookRegistry.look(id: record.lookID)
+        guard !Task.isCancelled else { return nil }
+        let original = LookRenderer.apply(record.edits, to: developed, balanceBacklight: request.balanceBacklight)
         let longest = max(original.extent.width, original.extent.height)
-        let fit = longEdge / longest
+        let fit = workingEdge / longest
         let picture = renderer.preview(frame: original, look: look,
                                        lcdSize: CGSize(width: original.extent.width * fit, height: original.extent.height * fit),
-                                       request: record.renderRequest, live: false)
-        return LookRenderer.context.createCGImage(picture, from: picture.extent.integral)
+                                       request: request, live: false)
+        let output = workingEdge > longEdge ? LookRenderer.resize(picture, longEdge: longEdge) : picture
+        return LookRenderer.context.createCGImage(output, from: output.extent.integral)
     }
 }

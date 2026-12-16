@@ -1,3 +1,4 @@
+import CoreImage
 import Foundation
 import Testing
 @testable import SnapshotDrawer
@@ -166,6 +167,45 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
         #expect(request.seed == record.renderRequest.seed)
         var off = record; off.dateStampOn = false
         #expect(off.renderRequest.dateStamp == nil)
+    }
+
+    @Test func shutterPressOwnsTheCameraEvenIfASwipeWasFinishing() async throws {
+        await model.appear()
+        let original = model.camera.id
+        #expect(model.canSwipeCamera)
+        model.prepareFinder(for: CameraCatalog.camera(id: "disposable"))
+        model.shutterDown()
+        #expect(!model.canSwipeCamera)
+        model.step(1)
+        #expect(model.camera.id == original)
+        await model.shutterUp()
+        #expect(await library.all().first?.cameraID == original)
+        #expect(model.canSwipeCamera)
+        model.step(1)
+        #expect(model.camera.id == "disposable")
+    }
+
+    @Test func swipingAsSoonAsAShotIsSafeDismissesItsReview() async throws {
+        let model = CameraModel(camera: camera, library: library, reviewDuration: .milliseconds(450),
+                                recorder: recorder, defaults: UserDefaults(suiteName: "swipe-\(UUID())")!)
+        await camera.set(captureDelay: .milliseconds(80))
+        await model.appear()
+        let shot = Task { await model.shutter() }
+        for _ in 0..<100 where model.status == .ready { try await Task.sleep(for: .milliseconds(2)) }
+        #expect(model.status == .saving)
+        #expect(!model.canSwipeCamera)
+        model.beganCameraSwipe()
+        #expect(model.status == .saving)
+        for _ in 0..<300 where model.status == .saving { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(model.status == .reviewing)
+        #expect(model.canSwipeCamera)
+        model.beganCameraSwipe()
+        #expect(model.status == .ready)
+        model.step(1)
+        await shot.value
+        #expect(model.camera.id == "disposable")
+        #expect(model.status == .ready)
+        #expect(await library.all().first?.cameraID == "pink-compact")
     }
 
     @Test func reviewLastShowsNewestThenReturns() async throws {
@@ -356,6 +396,19 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
         #expect(await camera.events.last { $0.hasPrefix("steady") } == "steady off")
     }
 
+    @Test func aLatePortraitBufferAndLandscapeBufferGiveTheSameMovieSize() {
+        let source = CIImage(color: CIColor(red: 0.2, green: 0.4, blue: 0.6))
+        let portrait = source.cropped(to: CGRect(x: 0, y: 0, width: 1080, height: 1440))
+        let landscape = source.cropped(to: CGRect(x: 0, y: 0, width: 1440, height: 1080))
+        let upright = DeviceCamera.finderFrame(portrait)
+        let sideways = DeviceCamera.finderFrame(landscape)
+        #expect(upright.extent == CGRect(x: 0, y: 0, width: 1080, height: 810))
+        #expect(sideways.extent == landscape.extent)
+        for frame in [upright, sideways] {
+            #expect(LookRenderer.resize(frame, longEdge: 960).extent.size == CGSize(width: 960, height: 720))
+        }
+    }
+
     @Test func holdingTheShutterRecordsAVideoUntilItIsReleased() async throws {
         await model.appear()
         let statuses = StatusRecorder(model)
@@ -378,6 +431,113 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
         #expect(events.contains("audio on") && events.contains("audio off"))
         #expect(statuses.seen.contains(.recording))
         #expect(model.status == .ready)
+    }
+
+    @Test func aDelayedFlipErrorCannotStrandAnOpenRecording() async throws {
+        await model.appear()
+        let gate = await camera.pauseFailingFlip()
+        defer { gate.finish() }
+        let flip = Task { await model.flipCamera() }
+        for _ in 0..<200 {
+            if await camera.flipping { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(await camera.flipping)
+        model.shutterDown()
+        for _ in 0..<200 where model.status != .recording { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(model.status == .recording)
+        gate.finish()
+        await flip.value
+        try #require(model.status == .recording)
+        try await sendRecordedFrame()
+        await model.shutterUp()
+        #expect(await recorder.finished)
+        #expect(await library.all().first?.isVideo == true)
+    }
+
+    /// Wait for the first write instead of assuming a fixed render time on a cold camera.
+    private func sendRecordedFrame() async throws {
+        await camera.send(frame: try LookRenderer().develop(originalAt: fixture("scene.heic")))
+        for _ in 0..<400 {
+            if await recorder.frames > 0 { return }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(await recorder.frames > 0)
+    }
+
+    @Test func aDeniedMicrophoneStartsAVideoWithoutAnAudioInput() async throws {
+        await camera.denyMicrophone()
+        await model.appear()
+        model.shutterDown()
+        for _ in 0..<200 where model.status != .recording { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(await recorder.silent)
+        try await sendRecordedFrame()
+        await model.shutterUp()
+        #expect(model.status == .failed("No sound: mic is off"))
+        #expect(await library.all().first?.isVideo == true)
+    }
+
+    enum RecordingStop: CaseIterable, Sendable { case release, close, closeDuringSave }
+
+    @Test(arguments: RecordingStop.allCases)
+    func releaseWaitsForTheLastFrameEvenWhenLeavingTheCamera(action: RecordingStop) async throws {
+        await model.appear()
+        let gate = await recorder.pauseFrame()
+        defer { gate.finish() }
+        model.shutterDown()
+        for _ in 0..<200 where model.status != .recording { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(model.status == .recording)
+        let started = try #require(model.recordingSince)
+        let frame = try LookRenderer().develop(originalAt: fixture("scene.heic"))
+        await camera.send(frame: frame)
+        for _ in 0..<400 {
+            if await recorder.writingFrame { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(await recorder.writingFrame)
+        let stop = Task {
+            if action == .close { await model.disappear() } else { await model.shutterUp() }
+        }
+        for _ in 0..<200 {
+            if await camera.events.contains("steady off") { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await camera.events.contains("steady off"))
+        #expect(model.status == .saving)
+        #expect(await recorder.finished == false)
+        if action == .closeDuringSave {
+            // Enter disappear() on the main actor before permitting the write to finish.
+            let unblock = Task { @MainActor in gate.finish() }
+            await model.disappear()
+            await unblock.value
+        } else {
+            gate.finish()
+        }
+        await stop.value
+        let records = await library.all()
+        #expect(records.count == 1 && records.first?.isVideo == true)
+        #expect(records.first?.capturedAt == started)
+        #expect(await recorder.frames == 1)
+        #expect(await camera.events.contains("capture") == false)
+        let expected: CameraModel.Status = action == .release ? .ready : .starting
+        #expect(model.status == expected)
+    }
+
+    @Test func missingAudioAfterSuccessfulMicSetupIsReportedOnce() async throws {
+        await model.appear()
+        await recorder.simulateDuration(12)
+        for index in 0..<2 {
+            model.shutterDown()
+            for _ in 0..<200 where model.status != .recording { try await Task.sleep(for: .milliseconds(5)) }
+            try #require(model.status == .recording)
+            #expect(await recorder.silent == false)
+            try await sendRecordedFrame()
+            await model.shutterUp()
+            let expected: CameraModel.Status = index == 0 ? .failed("Video saved without sound") : .ready
+            #expect(model.status == expected)
+        }
+        let clips = await library.all()
+        #expect(clips.count == 2 && clips.allSatisfy { $0.isVideo && $0.duration == 12 })
     }
 
     @Test func aRecordingThatCannotStartIsReportedAndNothingIsSaved() async throws {

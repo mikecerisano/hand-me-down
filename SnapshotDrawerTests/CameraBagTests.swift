@@ -5,6 +5,91 @@ import Testing
 @MainActor @Suite struct CameraBagTests {
     private func defaults() -> UserDefaults { UserDefaults(suiteName: "bag-\(UUID().uuidString)")! }
 
+    @Test func betaHasEveryBodyWithoutChangingRegularDiscoveryProgress() throws {
+        let name = "beta-bag-\(UUID())"
+        let store = try #require(UserDefaults(suiteName: name))
+        defer { store.removePersistentDomain(forName: name) }
+        let regular = Finds(defaults: store, lineup: .standard)
+        regular.pickedUp(CameraCatalog.camera(id: "instant"))
+        regular.keep("flip-phone")
+        let progress = regular.found
+        let beta = Finds(defaults: store, lineup: .beta)
+        #expect(beta.lastCamera.id == "instant")
+        #expect(beta.carried == CameraCatalog.all)
+        #expect(beta.lying(pictures: 100) == nil)
+        for camera in CameraCatalog.all {
+            beta.pickedUp(camera)
+            #expect(beta.lastCamera == camera)
+            #expect(beta.found == progress)
+        }
+        #expect(beta.shelve("disposable"))
+        beta.pickedUp(CameraCatalog.camera(id: "tough"))
+        #expect(Finds(defaults: store, lineup: .beta).lastCamera.id == "tough")
+        let back = Finds(defaults: store, lineup: .standard)
+        #expect(back.lastCamera.id == "instant")
+        #expect(back.found == progress)
+        #expect(!back.isCarried("disposable"))
+        #expect(back.lying(pictures: 100)?.id == "bw-rangefinder")
+        #expect(back.cameras.allSatisfy { $0.cameraPack == nil })
+    }
+
+    @Test func betaHandoffWorksForAllPacksAndCannotGrantAccessAfterAnUpdate() throws {
+        let appName = "beta-app-\(UUID())", lockName = "beta-lock-\(UUID())"
+        let app = try #require(UserDefaults(suiteName: appName))
+        let lock = try #require(UserDefaults(suiteName: lockName))
+        defer {
+            app.removePersistentDomain(forName: appName)
+            lock.removePersistentDomain(forName: lockName)
+        }
+        let beta = Finds(defaults: app, lineup: .beta)
+        let locked = Finds(defaults: lock, lineup: .beta)
+        let regular = Finds(defaults: lock, lineup: .standard)
+        regular.pickedUp(CameraCatalog.camera(id: "instant"))
+        let old = try JSONDecoder().decode(CaptureContext.self, from: Data(#"{"camera":"instant"}"#.utf8))
+        locked.install(old)
+        #expect(locked.lastCamera.id == "instant")
+        let cameraSettings = CameraDefaults(defaults: app)
+        var tuning = Edits()
+        tuning.effect = 0.75
+        for camera in PackCamera.allCases.map(\.spec) + [CameraCatalog.camera(id: "tough")] {
+            beta.pickedUp(camera)
+            cameraSettings.set(tuning, for: camera.id)
+            let context = CaptureContext.snapshot(from: app, inHand: beta.lastCamera.id, selection: CameraLineup.beta.selection)
+            let data = try JSONEncoder().encode(context)
+            let reply = try JSONDecoder().decode(CaptureContext.self, from: data)
+            #expect(reply.camera == nil)
+            locked.install(reply)
+            #expect(locked.lastCamera == camera)
+            #expect(CameraDefaults(defaults: lock).edits(for: camera.id) == tuning)
+            // The first lock after a downgrade can still receive the beta's context.
+            regular.install(reply)
+            #expect(regular.lastCamera.id == "instant")
+            #expect(regular.cameras.map(\.id) == Finds.starting)
+            #expect(!regular.isCarried(camera.id))
+        }
+    }
+
+    @Test func bagBadgesFollowTheCameraAcrossDiscoveryAndShelving() throws {
+        let name = "bag-badges-\(UUID())"
+        let store = try #require(UserDefaults(suiteName: name))
+        defer { store.removePersistentDomain(forName: name) }
+        let bag = Finds(defaults: store, everything: false, packs: Set(CameraPack.allCases))
+        for id in Finds.hidden { bag.keep(id) }
+        let included = bag.cameras.filter { $0.cameraPack == nil }
+        #expect(included.count == 10)
+        #expect(included == CameraCatalog.included)
+        #expect(bag.cameras.compactMap(\.cameraPack) == PackCamera.allCases.map(\.pack))
+
+        let extra = PackCamera.blockbuster.rawValue
+        let discovered = try #require(Finds.hidden.first)
+        #expect(bag.shelve(extra))
+        #expect(bag.shelve(discovered))
+        let reopened = Finds(defaults: store, everything: false, packs: Set(CameraPack.allCases))
+        let shelf = reopened.cameras.filter { reopened.shelved.contains($0.id) }
+        #expect(shelf.filter { $0.cameraPack == nil }.map(\.id) == [discovered])
+        #expect(shelf.compactMap(\.cameraPack) == [.cinema])
+    }
+
     @Test func aSwipePassesOverWhatIsOnTheShelf() {
         let finds = Finds(defaults: defaults(), everything: false)
         // Starting cameras, in the drawer's order: pink-compact, disposable, instant.
@@ -29,6 +114,29 @@ import Testing
         #expect(finds.shelve("disposable"))
         #expect(!finds.shelve("instant"))
         #expect(finds.carried.map(\.id) == ["instant"])
+    }
+
+    @Test func temporarilyMissingPackBorrowsOneBodyWithoutChangingTheShelf() throws {
+        let name = "bag-fallback-\(UUID())"
+        let store = try #require(UserDefaults(suiteName: name))
+        defer { store.removePersistentDomain(forName: name) }
+        let withPack = Finds(defaults: store, everything: false, packs: [.professional])
+        for id in Finds.starting { #expect(withPack.shelve(id)) }
+        let sitter = PackCamera.sitter.rawValue
+        store.set(sitter, forKey: "camera")
+        #expect(withPack.carried.map(\.id) == [sitter])
+
+        let withoutPack = Finds(defaults: store, everything: false)
+        #expect(withoutPack.carried.map(\.id) == ["pink-compact"])
+        #expect(!withoutPack.shelve("pink-compact"))
+        #expect(withoutPack.camera(after: sitter, by: 1).id == "pink-compact")
+        withPack.reload()
+        #expect(withPack.carried.map(\.id) == [sitter])
+
+        // A deliberate change in the smaller bag must still work.
+        withoutPack.carry("instant")
+        #expect(withoutPack.shelve("pink-compact"))
+        #expect(Finds(defaults: store, everything: false).carried.map(\.id) == ["instant"])
     }
 
     @Test func theShelfIsRemembered() {

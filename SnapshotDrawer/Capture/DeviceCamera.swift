@@ -2,7 +2,6 @@
 import Photos
 import CoreImage
 import Foundation
-import os
 
 enum DeviceCameraError: Error { case noCamera, cannotConfigure, noData }
 
@@ -31,13 +30,10 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
     private let rotationAngle: CGFloat
     /// Set on an iPad, which is held every way up. Nil leaves the fixed turn above.
     private var turn: ScreenTurn?
-    /// The session queue sets orientation and the frame queue reads it.
-    private let tall = OSAllocatedUnfairLock(initialState: false)
 
     func turned(to orientation: ScreenTurn) async {
         _ = try? await onQueue {
             self.turn = orientation
-            self.tall.withLock { $0 = orientation == .portrait || orientation == .upsideDown }
             if self.configured { self.orientConnections() }
         }
     }
@@ -301,15 +297,19 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
 }
 
 extension DeviceCamera: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
+    /// A queued portrait buffer can arrive after the iPad has turned back to landscape.
+    /// Use the actual buffer to keep the finder and the first movie frame in the same format.
+    static func finderFrame(_ image: CIImage) -> CIImage {
+        let bounds = image.extent
+        guard bounds.height > bounds.width else { return image }
+        let height = (bounds.width * 3 / 4).rounded()
+        let middle = CGRect(x: bounds.minX, y: (bounds.midY - height / 2).rounded(), width: bounds.width, height: height)
+        return image.cropped(to: middle).transformed(by: CGAffineTransform(translationX: -middle.minX, y: -middle.minY))
+    }
+
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         if let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) {
-            var image = CIImage(cvPixelBuffer: pixels)
-            // Held upright, the camera sees a tall picture. The finder, and a video, get its landscape middle.
-            if tall.withLock({ $0 }), image.extent.height > image.extent.width {
-                let height = (image.extent.width * 3 / 4).rounded()
-                let middle = CGRect(x: 0, y: ((image.extent.height - height) / 2).rounded(), width: image.extent.width, height: height)
-                image = image.cropped(to: middle).transformed(by: CGAffineTransform(translationX: 0, y: -middle.minY))
-            }
+            let image = Self.finderFrame(CIImage(cvPixelBuffer: pixels))
             frameContinuation.yield(CameraFrame(image: image, time: CMSampleBufferGetPresentationTimeStamp(sampleBuffer)))
         } else if output === audioOutput, let chunk = AudioChunk(microphoneSample: sampleBuffer) {
             audioContinuation.yield(chunk)

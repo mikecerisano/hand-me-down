@@ -50,6 +50,15 @@ enum LockScreenShots {
             let file: UInt64
             let size: UInt64
             let modified: Date
+            let regular: Bool
+        }
+
+        // The extension writes Pending before moving the original into place.
+        // Only a later pass over a quiet session may ignore an empty placeholder.
+        // Never age out actual bytes, failed reads, links or unknown media.
+        private var settled: Bool {
+            let cutoff = Date.now.addingTimeInterval(-3600)
+            return stamps.values.allSatisfy { $0.modified < cutoff }
         }
 
         init(_ folder: URL) throws {
@@ -90,13 +99,15 @@ enum LockScreenShots {
                 let info = try files.attributesOfItem(atPath: url.path)
                 guard let file = info[.systemFileNumber] as? UInt64, let size = info[.size] as? UInt64,
                       let modified = info[.modificationDate] as? Date else { throw LibraryError.writeFailed }
-                stamps[url] = Stamp(file: file, size: size, modified: modified)
+                stamps[url] = Stamp(file: file, size: size, modified: modified,
+                                    regular: info[.type] as? FileAttributeType == .typeRegular)
             }
         }
 
         func transfer(into library: PhotoLibrary, invalidate: (() async throws -> Void)?) async -> Bool {
             var transferred = Set<UUID>()
             var allKept = !hasOtherMedia
+            let canReleaseEmpty = invalidate != nil && settled
             if let pocket {
                 let theirs = PhotoLibrary(directory: pocket)
                 guard let roll = try? await theirs.lockScreenRoll() else { return false }
@@ -111,9 +122,11 @@ enum LockScreenShots {
                         allKept = false
                     }
                 }
-                // A marker can be readable before its original. Keep the session
-                // for the next unlock even when all visible files were copied.
-                if !unaccounted.isEmpty || !roll.pending.isSubset(of: transferred) { allKept = false }
+                // Every existing original must be accounted for, however old.
+                // A pending row alone can remain after an interrupted atomic write.
+                if !unaccounted.isEmpty || (!canReleaseEmpty && !roll.pending.isSubset(of: transferred)) {
+                    allKept = false
+                }
             }
 
             // The earliest extension wrote loose HEICs. Let the system release its
@@ -122,6 +135,7 @@ enum LockScreenShots {
                 .sorted { $0.1 < $1.1 }
             for (url, taken) in pictures {
                 guard !Task.isCancelled else { return false }
+                if canReleaseEmpty, let stamp = stamps[url], stamp.regular, stamp.size == 0 { continue }
                 do {
                     let record = try legacyRecord(at: url, taken: taken)
                     try await library.adopt(record, fileAt: url)

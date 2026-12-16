@@ -6,6 +6,35 @@ import UIKit
 @testable import SnapshotDrawer
 
 @Suite struct PrintMemoryTests {
+    @MainActor @Test func aLaterFlipCanFillOnlyTheMissingLocation() async throws {
+        let folder = tempDirectory(), domain = "place-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer {
+            defaults.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let library = PhotoLibrary(directory: folder)
+        let photo = try await library.add(original: Data([1]), fileExtension: "heic", capturedAt: .now,
+                                          cameraID: "instant", flashFired: false, dateStampOn: false, coordinate: (12, -53))
+        try await library.addFacts(photo.id) {
+            $0.memoryComplete = true
+            $0.memoryTitle = "Sunday"
+            $0.peopleCount = 2
+        }
+        let model = ScrapbookModel(library: library, defaults: defaults)
+        await model.reload()
+        await model.remember(photo.id) { _, _ in nil }
+        #expect(model.records.first?.placeName == nil)
+        await model.remember(photo.id) { lat, lon in
+            #expect(lat == 12 && lon == -53)
+            return "Test place"
+        }
+        await model.remember(photo.id) { _, _ in Issue.record("Repeated a completed lookup"); return nil }
+        let saved = try #require(try await PhotoLibrary(directory: folder).checkedRecords().first)
+        #expect(saved.placeName == "Test place")
+        #expect(saved.memoryTitle == "Sunday" && saved.peopleCount == 2 && saved.memoryComplete == true)
+    }
+
     @MainActor @Test func theNextFlipRetriesAnUnavailableOriginalAndKeepsTheCaption() async throws {
         let directory = tempDirectory()
         let domain = "flip-\(UUID().uuidString)"

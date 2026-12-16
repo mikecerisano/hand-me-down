@@ -51,6 +51,59 @@ import Testing
 }
 
 @MainActor @Suite struct ScrapbookModelTests {
+    @Test func cameraSamplesFollowRecoveredLightButIgnoreCaptionsAndEdits() {
+        var print = PhotoRecord(id: UUID(), capturedAt: .now, cameraID: "unknown", lookID: "unknown",
+                                flashFired: false, dateStampOn: false, originalFilename: "recovered.heic")
+        let source = ScrapbookModel.SampleSource(print)
+        print.caption = "Tuesday"
+        print.edits = Edits()
+        print.edits?.brightness = 0.8
+        print.lookID = PackCamera.storybook.rawValue
+        #expect(ScrapbookModel.SampleSource(print) == source)
+        print.balanceBacklight = true
+        #expect(ScrapbookModel.SampleSource(print) != source)
+    }
+
+    @Test func unreadableBagSampleCanBeRetried() async throws {
+        let folder = tempDirectory()
+        let suite = "sample-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let library = PhotoLibrary(directory: folder)
+        let record = try await library.add(original: Data([1]), fileExtension: "heic", capturedAt: .now,
+                                           cameraID: "pink-compact", flashFired: false, dateStampOn: false)
+        let model = ScrapbookModel(library: library, defaults: defaults)
+        await model.reload()
+        let camera = PackCamera.storybook.rawValue
+        model.tune(camera, edits: Edits())
+        for _ in 0..<200 where model.unavailablePreview == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.unavailablePreview == camera)
+        let url = await library.originalURL(for: record)
+        try Data(contentsOf: fixture("scene.heic")).write(to: url, options: .atomic)
+        model.tune(camera, edits: Edits(), comparisonChanged: true)
+        #expect(model.unavailablePreview == nil)
+        for _ in 0..<500 where model.tuningImage(for: camera) == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let preview = try #require(model.tuningImage(for: camera))
+        model.clearTuningDraft()
+        #expect(model.tuningImage(for: camera) == nil)
+        model.tune(camera, edits: Edits())
+        #expect(model.tuningImage(for: camera) === preview)
+        // Switching to a different ruler leaves the previous image hidden.
+        let portrait = PackCamera.sitter.rawValue
+        model.tune(portrait, edits: Edits())
+        #expect(model.tuningImage(for: portrait) == nil)
+        model.forgetTuning()
+        #expect(model.tuningImage(for: camera) == nil)
+        model.tune(camera, edits: Edits())
+        #expect(model.tuningImage(for: camera) == nil)
+        model.forgetTuning()
+    }
+
     @Test func thumbnailMemoryKeepsRecentPrintsWithinItsByteBudget() throws {
         func image(height: Int) throws -> CGImage {
             let context = try #require(CGContext(data: nil, width: 16, height: height, bitsPerComponent: 8,
@@ -213,15 +266,48 @@ import Testing
 }
 
 @MainActor @Suite struct BringInTests {
+    @Test func slowImportKeepsTheCameraAndTuningFromWhenTheBatchStarted() async throws {
+        let folder = tempDirectory()
+        let name = "import-batch-\(UUID())"
+        let store = try #require(UserDefaults(suiteName: name))
+        defer {
+            store.removePersistentDomain(forName: name)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let bag = Finds(defaults: store, lineup: .beta)
+        let settings = CameraDefaults(defaults: store)
+        let id = PackCamera.midnight.rawValue
+        bag.pickedUp(PackCamera.midnight.spec)
+        var tuned = Edits()
+        tuned.effect = 0.65
+        settings.set(tuned, for: id)
+        let batch = ScrapbookModel.ImportCamera(bag.lastCamera.id, settings: settings)
+        let data = try Data(contentsOf: fixture("scene.heic"))
+        let library = PhotoLibrary(directory: folder)
+        let model = ScrapbookModel(library: library, defaults: store)
+        let first = try #require(await model.bringIn(data, fileExtension: "heic", camera: batch))
+        settings.set(Edits(), for: id)
+        bag.pickedUp(PackCamera.ember.spec)
+        let last = try #require(await model.bringIn(data, fileExtension: "heic", camera: batch))
+        #expect(first.id != last.id)
+        for print in [first, last] {
+            #expect(print.cameraID == id && print.lookID == id)
+            #expect(print.edits == tuned)
+            let url = await library.originalURL(for: print)
+            #expect(try Data(contentsOf: url) == data)
+        }
+    }
+
     @Test func aPictureFromElsewhereIsPrintedByTheCameraInHandAndSomethingThatIsNotAPictureIsRefused() async throws {
         let library = PhotoLibrary(directory: tempDirectory())
         let model = ScrapbookModel(library: library, defaults: UserDefaults(suiteName: "drawer-\(UUID().uuidString)")!)
-        let record = try #require(await model.bringIn(Data(contentsOf: fixture("scene.heic")), fileExtension: "HEIC", camera: "toy"))
+        let camera = ScrapbookModel.ImportCamera("toy", settings: CameraDefaults(defaults: nil))
+        let record = try #require(await model.bringIn(Data(contentsOf: fixture("scene.heic")), fileExtension: "HEIC", camera: camera))
         #expect(record.cameraID == "toy")
         #expect(model.records.count == 1)
         #expect(await model.thumbnail(for: record) != nil)
 
-        #expect(await model.bringIn(Data("not a picture".utf8), fileExtension: "jpg", camera: "toy") == nil)
+        #expect(await model.bringIn(Data("not a picture".utf8), fileExtension: "jpg", camera: camera) == nil)
         #expect(model.records.count == 1)
     }
 }
@@ -246,7 +332,7 @@ import Testing
         #expect(finds.lying(pictures: 6)?.id == "bw-rangefinder")
         for id in Finds.hidden { finds.keep(id) }
         #expect(finds.lying(pictures: 500) == nil)
-        #expect(finds.cameras.count == CameraCatalog.all.count)
+        #expect(finds.cameras == CameraCatalog.included)
     }
 
     @Test func whatWasFoundIsRemembered() {

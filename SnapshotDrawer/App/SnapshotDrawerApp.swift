@@ -35,7 +35,7 @@ struct SnapshotDrawerApp: App {
                 ScrapbookView(library: services.library, cameras: services.model)
                 #endif
             }
-            .task { CaptureContext.handOver(still: BodyStills.small(UserDefaults.standard.string(forKey: "camera"))) }
+            .task { handOverCamera() }
             // A session can be listed while its originals are still protected. A fresh
             // subscription gets the outstanding folders again after the phone unlocks.
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
@@ -52,9 +52,16 @@ struct SnapshotDrawerApp: App {
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                 PrintCache.releaseMemory()
+                BodySceneCache.releaseMemory()
             }
-            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in CaptureContext.handOver(still: BodyStills.small(UserDefaults.standard.string(forKey: "camera"))) }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in handOverCamera() }
         }
+    }
+
+    private func handOverCamera() {
+        guard PhotoLibrary.scratchDirectory == nil else { return }
+        let inHand = services.model.camera.id
+        CaptureContext.handOver(inHand: inHand, still: BodyStills.small(inHand), selection: CameraLineup.current.selection)
     }
 }
 

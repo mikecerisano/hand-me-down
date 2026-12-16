@@ -50,7 +50,12 @@ import Testing
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appending(path: "square.mov")
         let writer = MovieWriter()
+        let muted = dir.appending(path: "previous.mov")
+        try await writer.start(url: muted)
+        await writer.omitAudio(for: muted)
+        #expect(try await writer.finish() == nil)
         try await writer.start(url: url)
+        await writer.omitAudio(for: muted)
         let square = frame(0.4, width: 240)
         await writer.appendAudio(try tone(at: .zero), to: url)
         for index in 0..<30 {
@@ -67,8 +72,9 @@ import Testing
                 await writer.append(square, at: .invalid, to: url)
             }
         }
-        let length = try #require(try await writer.finish())
-        #expect(abs(length - 1) < 0.05)
+        let result = try #require(try await writer.finish())
+        #expect(abs(result.duration - 1) < 0.05)
+        #expect(result.hasAudio)
         let asset = AVURLAsset(url: url)
         let video = try #require(try await asset.loadTracks(withMediaType: .video).first)
         let audio = try #require(try await asset.loadTracks(withMediaType: .audio).first)
@@ -110,8 +116,9 @@ import Testing
             let time = CMTime(value: CMTimeValue(1000 + index), timescale: 30)
             await writer.append(frame(CGFloat(index) / 30), at: time, to: url)
         }
-        let length = try #require(try await writer.finish())
-        #expect(length > 0.8 && length < 1.2)
+        let result = try #require(try await writer.finish())
+        #expect(result.duration > 0.8 && result.duration < 1.2)
+        #expect(!result.hasAudio)
 
         let asset = AVURLAsset(url: url)
         let duration = try await asset.load(.duration).seconds
@@ -119,6 +126,28 @@ import Testing
         let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
         let size = try await track.load(.naturalSize)
         #expect(size == CGSize(width: 320, height: 240))
+    }
+
+    @Test(arguments: [true, false])
+    func twelveSecondsWithoutAnyMicrophoneSamplesReachTheEndOfTheMovie(micDenied: Bool) async throws {
+        let folder = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let writer = MovieWriter(), url = folder.appending(path: "silent.mov")
+        try await writer.start(url: url)
+        if micDenied { await writer.omitAudio(for: url) }
+        let frames = [frame(0.2), frame(0.8)]
+        for index in 0..<360 {
+            await writer.append(frames[index % 2], at: CMTime(value: Int64(900 + index), timescale: 30), to: url)
+        }
+        let result = try #require(try await writer.finish())
+        #expect(!result.hasAudio)
+        let movie = AVURLAsset(url: url)
+        let track = try #require(try await movie.loadTracks(withMediaType: .video).first)
+        let range = try await track.load(.timeRange)
+        #expect(abs(result.duration - 12) < 0.1, "Reported \(result.duration) seconds")
+        #expect(abs(range.duration.seconds - 12) < 0.1, "Encoded \(range.duration.seconds) seconds")
+        #expect(try await track.load(.nominalFrameRate) > 29)
+        if micDenied { #expect(try await movie.loadTracks(withMediaType: .audio).isEmpty) }
     }
 
     @Test func aRecordingWithNoFramesLeavesNothingBehind() async throws {

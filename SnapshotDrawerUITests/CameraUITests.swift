@@ -160,6 +160,62 @@ import XCTest
         XCTAssertFalse(remove.exists)
     }
 
+    func testShadowAndHighlightRulersAdjustIndependently() {
+        let app = oneNewPrint(in: UUID().uuidString)
+        let edit = app.buttons["Edit this picture"]
+        XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        edit.tap()
+        let shadows = app.descendants(matching: .any)["Shadows"].firstMatch
+        let highlights = app.descendants(matching: .any)["Highlights"].firstMatch
+        XCTAssertTrue(shadows.waitForExistence(timeout: 10))
+        if !shadows.isHittable {
+            app.buttons["Look: Pixie P80"].swipeUp()
+        }
+        func slide(_ ruler: XCUIElement, from: CGFloat, to: CGFloat) {
+            let a = ruler.coordinate(withNormalizedOffset: CGVector(dx: from, dy: 0.78))
+            let b = ruler.coordinate(withNormalizedOffset: CGVector(dx: to, dy: 0.78))
+            a.press(forDuration: 0.15, thenDragTo: b)
+        }
+        slide(shadows, from: 0.8, to: 0.32)
+        XCTAssertTrue((shadows.value as? String)?.contains("lighter") == true)
+        XCTAssertEqual(highlights.value as? String, "As taken")
+        slide(highlights, from: 0.26, to: 0.68)
+        XCTAssertTrue((highlights.value as? String)?.contains("softer") == true)
+        XCTAssertTrue((shadows.value as? String)?.contains("lighter") == true)
+        saveScreenshot(named: "light-rulers")
+        shadows.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.78)).doubleTap()
+        XCTAssertEqual(shadows.value as? String, "As taken")
+        XCTAssertTrue((highlights.value as? String)?.contains("softer") == true)
+    }
+
+    func testWideReprintCanShowTheWholeOriginalAndReturnToCameraFraming() {
+        let library = UUID().uuidString
+        let camera = launch(hinge: "closed", library: library)
+        XCTAssertTrue(camera.staticTexts["101-0001"].waitForExistence(timeout: 15))
+        camera.buttons["Shutter"].tap()
+        XCTAssertTrue(camera.staticTexts["101-0002"].waitForExistence(timeout: 15))
+        camera.terminate()
+        let app = XCUIApplication()
+        app.launchArguments = ["-hinge", "open", "-library", library, "-camera", "pink-compact", "-cameraPacks", "all"]
+        app.launch()
+        let edit = app.buttons["Edit this picture"]
+        XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        edit.tap()
+        let wide = app.buttons["Look: Marquee X"]
+        XCTAssertTrue(wide.waitForExistence(timeout: 8))
+        wide.tap()
+        let full = app.buttons["Full frame"]
+        XCTAssertTrue(full.waitForExistence(timeout: 10))
+        full.tap()
+        XCTAssertTrue(full.wait(for: \.isSelected, toEqual: true, timeout: 8))
+        saveScreenshot(named: "marquee-full")
+        let gate = app.buttons["Shape: Camera"]
+        gate.tap()
+        XCTAssertTrue(gate.wait(for: \.isSelected, toEqual: true, timeout: 8))
+        XCTAssertFalse(full.isSelected)
+        saveScreenshot(named: "marquee-camera")
+    }
+
     func testArrivalDeletionSurvivesReopening() {
         let library = UUID().uuidString
         let app = oneNewPrint(in: library)
@@ -249,6 +305,115 @@ import XCTest
         XCTAssertTrue(app.buttons["Shutter"].isHittable)
         app.swipeRight()
         XCTAssertTrue(app.staticTexts["PIXIE P80"].waitForExistence(timeout: 5))
+    }
+
+    func testCompletedSwipeStillChangesCamerasWithoutASnapshot() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-hinge", "closed", "-library", UUID().uuidString,
+                               "-camera", "pink-compact", "-skipSlideStills"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["PIXIE P80"].waitForExistence(timeout: 15))
+        app.swipeLeft()
+        XCTAssertTrue(app.staticTexts["ARGENTA 2.0"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Shutter"].isHittable)
+        app.swipeRight()
+        XCTAssertTrue(app.staticTexts["PIXIE P80"].waitForExistence(timeout: 8))
+    }
+
+    private let packCameras = [
+        ("cinema-blockbuster", "Marquee X"), ("cinema-storybook", "Storybook 35"),
+        ("cinema-midnight", "Nocturne 500T"), ("cinema-dreamscape", "Reverie S"),
+        ("cinema-grindhouse", "Ripcord 16R"), ("professional-sitter", "Sitter 400"),
+        ("digicam-spark", "Spark S3"), ("analog-attic", "Attic 36"),
+        ("instant-peel", "Peel 88"), ("experimental-ember", "Ember")
+    ]
+
+    /// Pick up the last default camera, run through the whole extra shelf
+    /// without relaunching, and check every shot survives opening the drawer.
+    func testOneContinuousTripThroughTheExtraCameras() {
+        let library = UUID().uuidString
+        let app = XCUIApplication()
+        app.launchArguments = ["-hinge", "closed", "-library", library, "-cameraPacks", "all",
+                               "-camera", "superzoom", "-camerasShelved", "()"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Vesper 35"].waitForExistence(timeout: 15))
+        // Start on the body, clear of the buttons and dials that own their drags.
+        func nextCamera(_ title: String) {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.54))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.54))
+            start.press(forDuration: 0.08, thenDragTo: end)
+            guard app.staticTexts[title].waitForExistence(timeout: 10) else {
+                add(XCTAttachment(screenshot: XCUIScreen.main.screenshot()))
+                XCTFail("Expected \(title), found \(app.staticTexts.allElementsBoundByIndex.map(\.label))")
+                return
+            }
+        }
+        for (_, title) in packCameras {
+            nextCamera(title)
+            let shutter = app.buttons["Shutter"].firstMatch
+            XCTAssertTrue(shutter.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            shutter.tap()
+            let saved = expectation(for: NSPredicate(format: "value == %@", "1 photo taken"), evaluatedWith: shutter)
+            XCTAssertEqual(XCTWaiter().wait(for: [saved], timeout: 15), .completed, title)
+        }
+        nextCamera("PIXIE P80")
+        app.terminate()
+        let drawer = launch(hinge: "open", library: library)
+        XCTAssertTrue(drawer.staticTexts["\(packCameras.count) pictures"].waitForExistence(timeout: 15))
+        saveScreenshot(named: "all-pack-prints")
+    }
+
+    func testPackBodyContactSheet() throws {
+        guard ProcessInfo.processInfo.environment["SCREENSHOT_DIR"] != nil else {
+            throw XCTSkip("Set TEST_RUNNER_SCREENSHOT_DIR to capture the ten pack prototypes")
+        }
+        for (id, title) in packCameras {
+            let app = XCUIApplication()
+            app.launchArguments = ["-hinge", "closed", "-library", UUID().uuidString,
+                                   "-cameraPacks", "all", "-camera", id, "-camerasShelved", "()"]
+            app.launch()
+            XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 15), title)
+            XCTAssertTrue(app.buttons["Shutter"].waitForExistence(timeout: 8))
+            let flash = app.buttons["Flash"]
+            XCTAssertTrue(flash.waitForExistence(timeout: 5))
+            saveScreenshot(named: id)
+            flash.tap()
+            expectFlash(flash, "On")
+            saveScreenshot(named: id + "-flash")
+            app.terminate()
+        }
+    }
+
+    private func expectFlash(_ flash: XCUIElement, _ value: String) {
+        let changed = expectation(for: NSPredicate(format: "value == %@", value), evaluatedWith: flash)
+        wait(for: [changed], timeout: 5)
+    }
+
+    func testCinemaFlashSlidesAndFollowsTheOtherCameras() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-hinge", "closed", "-library", UUID().uuidString,
+                               "-cameraPacks", "cinema", "-camera", "cinema-blockbuster", "-camerasShelved", "()"]
+        app.launch()
+        let flash = app.buttons["Flash"]
+        XCTAssertTrue(flash.waitForExistence(timeout: 15))
+        expectFlash(flash, "Off")
+        flash.tap()
+        expectFlash(flash, "On")
+        app.swipeLeft()
+        XCTAssertTrue(app.staticTexts["Storybook 35"].waitForExistence(timeout: 8))
+        expectFlash(flash, "On")
+        let left = flash.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.5))
+        let right = flash.coordinate(withNormalizedOffset: CGVector(dx: 0.78, dy: 0.5))
+        right.press(forDuration: 0.12, thenDragTo: left)
+        expectFlash(flash, "Off")
+        left.press(forDuration: 0.12, thenDragTo: right)
+        expectFlash(flash, "On")
+        XCTAssertTrue(app.staticTexts["Storybook 35"].exists)
+        app.swipeRight()
+        XCTAssertTrue(app.staticTexts["Marquee X"].waitForExistence(timeout: 8))
+        expectFlash(flash, "On")
+        flash.tap()
+        expectFlash(flash, "Off")
     }
 
     func testSwipingPicksUpTheNextCameraAndWrapsAround() {
@@ -426,6 +591,28 @@ import XCTest
         XCTAssertTrue(app.otherElements["ActivityListView"].firstMatch.waitForExistence(timeout: 20))
     }
 
+    func testBagLabelsDefaultAndExtraCamerasEvenWhenThePackIsShelved() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-hinge", "open", "-library", UUID().uuidString, "-bagFirst", "YES",
+                               "-cameraPacks", "professional", "-camerasFound", "()",
+                               "-camerasShelved", "(\"professional-sitter\")"]
+        app.launch()
+        let note = app.staticTexts["bag-pack-note"]
+        XCTAssertTrue(note.waitForExistence(timeout: 15))
+        XCTAssertTrue(note.label.contains("10 default cameras"))
+        XCTAssertTrue(note.label.contains("sold separately"))
+        let included = app.descendants(matching: .any)["bag-pink-compact"]
+        XCTAssertTrue(included.waitForExistence(timeout: 5))
+        XCTAssertTrue(included.label.contains("Default"))
+        XCTAssertEqual(included.value as? String, "In the bag")
+        saveScreenshot(named: "bag-pack-badges")
+        let extra = app.descendants(matching: .any)["bag-professional-sitter"]
+        if !extra.exists { app.swipeUp() }
+        XCTAssertTrue(extra.waitForExistence(timeout: 5))
+        XCTAssertTrue(extra.label.contains("Extra pack"))
+        XCTAssertEqual(extra.value as? String, "On the shelf")
+    }
+
     /// A camera held and dragged below the shelf's label is left at home; dragged back above it, it is carried again.
     func testACameraIsDraggedToTheShelfAndBackToTheBag() {
         let app = XCUIApplication()
@@ -442,6 +629,7 @@ import XCTest
 
         camera.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).press(forDuration: 0.7, thenDragTo: app.staticTexts["ON THE SHELF"].coordinate(withNormalizedOffset: CGVector(dx: 3, dy: 4)))
         XCTAssertEqual(camera.value as? String, "On the shelf", "held and dragged below the shelf's label, it is left at home")
+        XCTAssertTrue(camera.label.contains("Default"))
         saveScreenshot(named: "bag-one-shelved")
 
         camera.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).press(forDuration: 0.7, thenDragTo: app.staticTexts["IN THE BAG"].coordinate(withNormalizedOffset: CGVector(dx: 3, dy: 2)))

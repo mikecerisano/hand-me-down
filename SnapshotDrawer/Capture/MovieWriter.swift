@@ -2,13 +2,20 @@ import AVFoundation
 import CoreGraphics
 import Foundation
 
+/// Microphone setup can succeed without the writer ever receiving audio.
+struct RecordedMovie: Sendable, Equatable {
+    let duration: TimeInterval
+    let hasAudio: Bool
+}
+
 /// Something that turns a run of finished frames (and sound) into a movie file.
 protocol MovieRecording: Sendable {
     func start(url: URL) async throws
+    func omitAudio(for url: URL) async
     func append(_ image: CGImage, at time: CMTime, to url: URL) async
     func appendAudio(_ chunk: AudioChunk, to url: URL) async
     /// Only an empty press returns nil. An encoding failure must never trigger a still photo.
-    func finish() async throws -> TimeInterval?
+    func finish() async throws -> RecordedMovie?
 }
 
 enum MovieError: Error { case cannotWrite }
@@ -21,6 +28,7 @@ actor MovieWriter: MovieRecording {
     private var first: CMTime?
     private var last: CMTime?
     private var lastAudio: CMTime?
+    private var includeAudio = true
     private var failed = false
 
     func start(url: URL) throws {
@@ -31,7 +39,14 @@ actor MovieWriter: MovieRecording {
         first = nil
         last = nil
         lastAudio = nil
+        includeAudio = true
         failed = false
+    }
+
+    /// The camera knows the result of microphone setup before sending frames.
+    func omitAudio(for url: URL) {
+        guard writer?.outputURL == url, first == nil else { return }
+        includeAudio = false
     }
 
     /// Wait for the first rendered frame so a square camera records a square movie.
@@ -43,10 +58,12 @@ actor MovieWriter: MovieRecording {
         let attributes = CVPixelBufferCreationAttributes(pixelFormatType: .init(rawValue: kCVPixelFormatType_32BGRA),
                                                          size: size)
         video = writer.inputPixelBufferReceiver(for: input, pixelBufferAttributes: attributes)
-        let audio = AVAssetWriterInput(mediaType: .audio, outputSettings: [
-            AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44_100, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 96_000,
-        ])
-        if writer.canAdd(audio) { sound = writer.inputReceiver(for: audio) }
+        if includeAudio {
+            let audio = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44_100, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 96_000,
+            ])
+            if writer.canAdd(audio) { sound = writer.inputReceiver(for: audio) }
+        }
         try writer.start()
         writer.startSession(atSourceTime: time)
         first = time
@@ -86,6 +103,13 @@ actor MovieWriter: MovieRecording {
                     last = time
                     return
                 }
+                // An empty audio track can block video interleaving. Only close
+                // it under backpressure, after the 0.55 s chime and mic startup.
+                // Never cut off a track that already delivered sound.
+                if let sound, let first, lastAudio == nil, (time - first).seconds >= 1.5 {
+                    sound.finish()
+                    self.sound = nil
+                }
                 if attempt < 25 { try? await Task.sleep(for: .milliseconds(2)) }
             }
         } catch {
@@ -105,9 +129,11 @@ actor MovieWriter: MovieRecording {
         }
     }
 
-    func finish() async throws -> TimeInterval? {
+    func finish() async throws -> RecordedMovie? {
         guard let writer else { return nil }
         let video = self.video, sound = self.sound
+        // Another start can reset the timestamps while finishWriting suspends.
+        let hasAudio = lastAudio != nil
         self.writer = nil
         self.video = nil
         self.sound = nil
@@ -125,6 +151,6 @@ actor MovieWriter: MovieRecording {
             try? FileManager.default.removeItem(at: writer.outputURL)
             throw MovieError.cannotWrite
         }
-        return (last - first).seconds + 1.0 / 30
+        return RecordedMovie(duration: (last - first).seconds + 1.0 / 30, hasAudio: hasAudio)
     }
 }

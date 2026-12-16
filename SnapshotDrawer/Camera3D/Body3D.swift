@@ -27,6 +27,10 @@ import SwiftUI
     var lift: CGFloat = 0
     /// What shows on the part's cut edge, if different from its face: the pale core of card, the backing of leatherette.
     var edge: SCNMaterial?
+    /// Raised ribs move with the thumb slider.
+    var ridged = false
+    /// Smaller reliefs such as cast letters need a tighter shadow than a knob.
+    var fineRelief = false
 
     /// A screw: a small metal head with a dark slot, turned to `angle`.
     /// A screw head: cross-head, as moulded plastic cameras used, or `slotted` for older metal ones.
@@ -153,6 +157,17 @@ import SwiftUI
 struct Control {
     enum Kind { case press, dial, wheel }
 
+    struct SlideSwitch {
+        let isOn: Bool
+        let travel: CGFloat
+        var position: CGFloat { isOn ? travel : -travel }
+
+        func position(offset: CGFloat) -> CGFloat {
+            min(travel, max(-travel, position + offset))
+        }
+    }
+
+    var slider: SlideSwitch?
     var kind = Kind.press
     /// The part that sinks when this is pressed, or turns when it is dragged.
     var part: String?
@@ -327,7 +342,7 @@ struct Control {
         switch part.shape {
         case .disc(let radius):
             foot = UIBezierPath(ovalIn: CGRect(x: -radius, y: -radius, width: radius * 2, height: radius * 2))
-            node = Studio.disc(radius: radius, depth: part.depth, chamfer: part.chamfer, material: part.material)
+            node = Studio.disc(radius: radius, depth: part.depth, chamfer: part.chamfer, material: part.material, edge: part.edge)
             if let well = part.well.map({ $0 * Studio.gap }) { outline = UIBezierPath(ovalIn: CGRect(x: -radius - well, y: -radius - well, width: (radius + well) * 2, height: (radius + well) * 2)) }
         case .rect(let size, let corner):
             node = Studio.roundedRect(size, corner: corner, depth: part.depth, chamfer: part.chamfer, material: part.material, edge: part.edge)
@@ -378,6 +393,15 @@ struct Control {
             node.addChildNode(lip)
             node.addChildNode(dark)
         }
+        if part.ridged, case .rect(let size, _) = part.shape {
+            for offset in [-1, 0, 1] {
+                let rib = Studio.roundedRect(CGSize(width: 0.52, height: size.height * 0.6),
+                                             corner: 0.25, depth: 0.42, chamfer: 0.19, material: part.material)
+                rib.position.x = Float(offset) * 1.22
+                rib.position.z += Float(part.depth / 2)
+                node.addChildNode(rib)
+            }
+        }
         if !part.castsShadow { node.castsShadow = false }
         if part.lit, let geometry = node.geometry?.copy() as? SCNGeometry {
             geometry.materials = [Studio.rimLight]
@@ -392,9 +416,18 @@ struct Control {
         body.addChildNode(holder)
         if !part.name.isEmpty { holders[part.name] = holder }
         // Anything that stands up off the body gathers a soft dark round its foot.
-        if part.castsShadow, part.depth >= 0.8, let foot, let seat = Studio.seat(foot, reach: min(Studio.knob("reachMax", 6), max(2.4, part.depth * Studio.knob("reach", 2.2)))) {
-            seat.position = SCNVector3(holder.position.x + seat.position.x, holder.position.y + seat.position.y, Float(part.lift) + 0.11)
-            body.addChildNode(seat)
+        if part.castsShadow, let foot, part.depth >= 0.8 || part.fineRelief {
+            let reach = part.fineRelief ? part.depth * 1.1
+                : min(Studio.knob("reachMax", 6), max(2.4, part.depth * Studio.knob("reach", 2.2)))
+            if let seat = Studio.seat(foot, reach: reach) {
+                if part.fineRelief {
+                    // Follow the fixed key light. The shadow map misses relief this shallow.
+                    seat.position.x += Float(part.depth * 0.6)
+                    seat.position.y -= Float(part.depth * 0.8)
+                }
+                seat.position.z = 0.11
+                holder.addChildNode(seat)
+            }
         }
         if let outline {
             // A hairline gap, not an outline: a wide black ring round every part is what a drawing has.
@@ -442,10 +475,10 @@ struct Control {
     }
 
     /// Slides a part to a new place, for switches.
-    func move(_ name: String, to p: CGPoint) {
+    func move(_ name: String, to p: CGPoint, animated: Bool = true) {
         guard let holder = holders[name] else { return }
         SCNTransaction.begin()
-        SCNTransaction.animationDuration = 0.12
+        SCNTransaction.animationDuration = animated && !UIAccessibility.isReduceMotionEnabled ? 0.12 : 0
         let target = point(p, z: CGFloat(holder.position.z))
         holder.position = target
         SCNTransaction.commit()
@@ -491,11 +524,40 @@ struct Control {
     private var spun: [SCNMaterial]?
 }
 
+/// The first word in a body key is the camera ID. New geometry or wear replaces
+/// the previous version. Only a handful of bodies around the current one stay hot.
+struct RecentBodies<Value> {
+    private let limit: Int
+    private var entries: [(key: String, value: Value)] = []
+
+    init(limit: Int) { self.limit = max(1, limit) }
+
+    subscript(key: String) -> Value? {
+        mutating get {
+            guard let index = entries.firstIndex(where: { $0.key == key }) else { return nil }
+            let hit = entries.remove(at: index)
+            entries.append(hit)
+            return hit.value
+        }
+        set {
+            let camera = key.prefix { $0 != " " }
+            entries.removeAll { $0.key.prefix { $0 != " " } == camera }
+            guard let newValue else { return }
+            entries.append((key, newValue))
+            if entries.count > limit { entries.removeFirst() }
+        }
+    }
+
+    mutating func removeAll() { entries.removeAll() }
+}
+
 /// Still pictures of the built bodies. A swipe slides these instead of the live 3D views and video feed,
 /// which cannot be kept in step with each other while they move.
 @MainActor enum BodyStills {
     private static var views: [String: () -> SCNView?] = [:]
-    private static var stills: [String: UIImage] = [:]
+    private static var stills = RecentBodies<UIImage>(limit: 3)
+
+    static func releaseMemory() { stills.removeAll() }
 
     static func register(_ view: SCNView, for id: String) {
         views[id] = { [weak view] in view }
@@ -550,29 +612,26 @@ struct Control {
     }
 }
 
-/// Bodies shown as things lying about (the cameras in the bag) are drawn once and then kept as still
-/// pictures: a row of live 3D views under a scrolling finger is far too much to redraw. A frozen body never
-/// touches the stills or the built bodies the camera in hand uses.
+/// One bag thumbnail owns this intermediate image until it has composited
+/// the lettering, finder and glass. Other thumbnails never wait on it.
 @MainActor @Observable final class BodyFreezer {
-    static let shared = BodyFreezer()
-    /// The still of each body, by the key it was built for.
-    private(set) var stills: [String: UIImage] = [:]
-    @ObservationIgnored private var views: [String: () -> SCNView?] = [:]
+    private(set) var readyKey: String?
+    private var image: UIImage?
+    @ObservationIgnored weak var view: SCNView?
 
-    func register(_ view: SCNView, for key: String) { views[key] = { [weak view] in view } }
+    func still(for key: String) -> UIImage? { readyKey == key ? image : nil }
 
     /// Takes the still once the body is on screen and drawn. Returns whether it could.
-    func freeze(_ key: String) -> Bool {
-        guard let view = views[key]?(), view.bounds.width > 10, view.window != nil else { return false }
-        stills[key] = view.snapshot()
-        views[key] = nil
+    func freeze(_ key: String, scene: SCNScene) -> Bool {
+        guard let view, view.scene === scene, view.bounds.width > 10, view.window != nil else { return false }
+        image = view.snapshot()
+        readyKey = key
         return true
     }
 }
 
 extension EnvironmentValues {
-    /// True for a body that is only to be looked at: it is drawn once and kept as a still picture.
-    @Entry var bodyFrozen = false
+    @Entry var bodyFreezer: BodyFreezer? = nil
 }
 
 /// Told by a frozen body that it drew from its still, so whoever is making a picture of it knows the picture is whole.
@@ -585,8 +644,8 @@ extension EnvironmentValues {
 private struct SceneLayer: UIViewRepresentable {
     let scene: SCNScene
     let id: String
-    /// Set for a frozen body: the key its still is kept under.
-    var frozenKey: String?
+    @Environment(\.bodyFreezer) private var freezer
+    @Environment(\.bodyOnShow) private var onShow
 
     /// A scene view that redraws when its size changes. It otherwise draws only when the scene changes, and
     /// after the phone was opened and closed it kept showing its last frame stretched to the new shape.
@@ -620,7 +679,8 @@ private struct SceneLayer: UIViewRepresentable {
 
     func updateUIView(_ view: SCNView, context: Context) {
         if view.scene !== scene { view.scene = scene }
-        if let frozenKey { BodyFreezer.shared.register(view, for: frozenKey) } else { BodyStills.register(view, for: id) }
+        if let freezer { freezer.view = view }
+        else if !onShow { BodyStills.register(view, for: id) }
     }
 }
 
@@ -632,13 +692,14 @@ private struct SceneLayer: UIViewRepresentable {
 
 /// Built bodies, kept so that coming back to a camera (or sliding a neighbour in) does not rebuild it.
 @MainActor enum BodySceneCache {
-    private static var scenes: [String: BodyScene] = [:]
+    // The three visible or waiting bodies, plus room to reverse a swipe.
+    private static var scenes = RecentBodies<BodyScene>(limit: 5)
     static func scene(for key: String) -> BodyScene? { scenes[key] }
-    /// One built body per camera: a new stage of wear or a new size replaces the old one, which is let go.
-    static func keep(_ scene: BodyScene, for key: String) {
-        let camera = key.prefix { $0 != " " }
-        scenes = scenes.filter { $0.key.prefix { $0 != " " } != camera }
-        scenes[key] = scene
+    static func keep(_ scene: BodyScene, for key: String) { scenes[key] = scene }
+
+    static func releaseMemory() {
+        scenes.removeAll()
+        BodyStills.releaseMemory()
     }
 }
 
@@ -648,7 +709,7 @@ struct Body3D<Print: View, Live: View>: View {
     let ctx: BodyContext
     /// Changes when the body must be rebuilt.
     let id: String
-    /// The camera's printed name, announced to assistive technology (the visible lettering is a texture).
+    /// The camera's name, announced to assistive technology independently of the visible lettering.
     let title: String
     /// The PostScript name of this maker's typeface.
     var font: String?
@@ -672,20 +733,21 @@ struct Body3D<Print: View, Live: View>: View {
     @State private var tiltToken: UUID?
     @Environment(\.bodyIsActive) private var isActive
     @Environment(\.flashIsOn) private var flashIsOn
-    @Environment(\.bodyFrozen) private var frozen
+    @Environment(\.bodyFreezer) private var freezer
+    @Environment(\.bodyOnShow) private var onShow
     @Environment(\.bagPictureProbe) private var probe
 
     var body: some View {
         let u = ctx.unit
         let width = ctx.size.width / u
         let hole = ctx.hole.applying(CGAffineTransform(scaleX: 1 / u, y: 1 / u))
-        let still = frozen ? BodyFreezer.shared.stills[key(width: width, hole: hole)] : nil
+        let still = freezer?.still(for: key(width: width, hole: hole))
         ZStack(alignment: .topLeading) {
             if let still {
                 let _ = probe?.found = true
                 Image(uiImage: still).resizable().ignoresSafeArea()
             } else if let stage {
-                SceneLayer(scene: stage.scene, id: id, frozenKey: frozen ? key(width: width, hole: hole) : nil).ignoresSafeArea()
+                SceneLayer(scene: stage.scene, id: id).ignoresSafeArea()
             }
             if stage != nil || still != nil { Finish().ignoresSafeArea() }
             live().environment(\.bodyFont, font)
@@ -703,12 +765,12 @@ struct Body3D<Print: View, Live: View>: View {
         // Built for the screen's current shape (once: bodies are kept), and rebuilt if that changes.
         .task(id: key(width: width, hole: hole)) {
             let key = key(width: width, hole: hole)
-            if frozen {
-                await freeze(key, width: width, hole: hole)
+            if let freezer {
+                await freeze(key, into: freezer, width: width, hole: hole)
                 return
             }
             let scene: BodyScene
-            if let kept = BodySceneCache.scene(for: key) {
+            if !onShow, let kept = BodySceneCache.scene(for: key) {
                 scene = kept
             } else {
                 let made = build(width, hole)
@@ -729,26 +791,28 @@ struct Body3D<Print: View, Live: View>: View {
                         await MainActor.run { scene.engrave(normals) }
                     }
                 }
-                BodySceneCache.keep(scene, for: key)
-                BodyStills.forget(id)
+                if !onShow {
+                    BodySceneCache.keep(scene, for: key)
+                    BodyStills.forget(id)
+                }
             }
-            for (name, place) in poses { scene.move(name, to: place) }
+            for (name, place) in poses { scene.move(name, to: place, animated: false) }
             scene.lightFlash(flashIsOn, animated: false)
             stage = scene
             handle.scene = scene
+            follow(isActive || onShow)
+            guard !onShow else { return }
             BodyStills.note(scene, for: id)
-            follow(isActive)
-            // Once it has had a moment to draw, keep a still of it for swipes.
-            Task {
-                try? await Task.sleep(for: .milliseconds(500))
-                BodyStills.capture(id)
-            }
             #if DEBUG
             // `-tilt "0.6,0.3"` holds the light at a fixed lean, for checking reflections without a real phone.
             if let fixed = UserDefaults.standard.string(forKey: "tilt")?.split(separator: ",").compactMap({ Double($0) }), fixed.count == 2 {
                 scene.tilt(x: fixed[0], y: fixed[1])
             }
             #endif
+            // A fast swipe or resize can retire this view before it has drawn.
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            BodyStills.capture(id)
         }
         .onChange(of: isActive) { _, active in follow(active) }
         // The camera fills the screen from its top-left corner, so its own measurements are the screen's.
@@ -759,11 +823,13 @@ struct Body3D<Print: View, Live: View>: View {
             }
         }
         .onChange(of: flashIsOn) { _, on in
-            guard !frozen, flashPart != nil else { return }
+            guard !onShow, flashPart != nil else { return }
             stage?.lightFlash(on)
             BodyStills.forget(id)
         }
         .onChange(of: poses) { _, new in
+            guard !onShow else { return }
+            BodyStills.forget(id)
             for (name, place) in new { stage?.move(name, to: place) }
         }
         .onDisappear {
@@ -773,35 +839,36 @@ struct Body3D<Print: View, Live: View>: View {
     }
 
     /// Builds the body only long enough to take its picture. Nothing the camera in hand uses is touched.
-    private func freeze(_ key: String, width: CGFloat, hole: CGRect) async {
-        guard BodyFreezer.shared.stills[key] == nil else { return }
-        let scene: BodyScene
-        if let kept = BodySceneCache.scene(for: key) {
-            scene = kept
-        } else {
-            let made = build(width, hole)
-            scene = BodyScene(width: width, shell: made.shell, parts: made.parts)
-            let lettering = Decal.image(ZStack(alignment: .topLeading) {
-                print()
-                Scuffs(camera: id, level: Wear.level(for: id), size: ctx.size)
-            }.environment(\.bodyFont, font).blur(radius: 0.35), size: ctx.size)
-            if let lettering {
-                scene.print(lettering)
-                // Waited for here, so the still has the lettering pressed into it.
-                if let normals = await Task.detached(priority: .userInitiated, operation: { Decal.engraving(of: lettering) }).value {
-                    scene.engrave(normals)
-                }
+    private func freeze(_ key: String, into freezer: BodyFreezer, width: CGFloat, hole: CGRect) async {
+        guard !Task.isCancelled, freezer.still(for: key) == nil else { return }
+        let made = build(width, hole)
+        let scene = BodyScene(width: width, shell: made.shell, parts: made.parts)
+        let lettering = Decal.image(ZStack(alignment: .topLeading) {
+            print()
+            Scuffs(camera: id, level: Wear.level(for: id), size: ctx.size)
+        }.environment(\.bodyFont, font).blur(radius: 0.35), size: ctx.size)
+        if let lettering {
+            scene.print(lettering)
+            // Waited for here, so the still has the lettering pressed into it.
+            if let normals = await Task.detached(priority: .userInitiated, operation: { Decal.engraving(of: lettering) }).value {
+                guard !Task.isCancelled else { return }
+                scene.engrave(normals)
             }
         }
-        for (name, place) in poses { scene.move(name, to: place) }
+        guard !Task.isCancelled else { return }
+        for (name, place) in poses { scene.move(name, to: place, animated: false) }
         stage = scene
         // Once it has had a moment to draw. Tried again if the view was not yet on screen.
         for _ in 0..<8 {
             try? await Task.sleep(for: .milliseconds(450))
             if Task.isCancelled { return }
-            if BodyFreezer.shared.freeze(key) { break }
+            if freezer.freeze(key, scene: scene.scene) {
+                stage = nil
+                return
+            }
         }
-        stage = nil
+        // If the grid scrolled off screen before the snapshot, leave the
+        // actual body visible until another appearance can take its picture.
     }
 
     private func key(width: CGFloat, hole: CGRect) -> String {
@@ -823,8 +890,14 @@ struct Body3D<Print: View, Live: View>: View {
         // The touch is never smaller than a fingertip, however small the button is drawn.
         let least: CGFloat = control.kind == .press ? 44 : 0
         let frame = CGSize(width: max(least, control.size.width * u), height: max(least, control.size.height * u))
-        switch control.kind {
-        case .press:
+        if let slider = control.slider, let part = control.part {
+            ThumbSwitch(control: control, slider: slider, unit: u) { offset, animated in
+                let x = control.at.x + offset
+                stage?.move(part, to: CGPoint(x: x, y: control.at.y), animated: animated)
+            }
+            .frame(width: frame.width, height: frame.height)
+            .position(x: control.at.x * u, y: control.at.y * u)
+        } else if control.kind == .press {
             Button {
                 if control.click { Feedback.button() }
                 control.action()
@@ -849,12 +922,59 @@ struct Body3D<Print: View, Live: View>: View {
                     }
                 }
             }
-        case .dial, .wheel:
+        } else {
             Turner(control: control, size: frame) { angle in
                 if let part = control.part { stage?.turn(part, by: angle, roller: control.kind == .wheel, animated: false) }
             }
             .position(x: control.at.x * u, y: control.at.y * u)
         }
+    }
+}
+
+/// The tab follows the thumb. Only releasing past halfway flips the switch.
+private struct ThumbSwitch: View {
+    let control: Control
+    let slider: Control.SlideSwitch
+    let unit: CGFloat
+    let move: (CGFloat, Bool) -> Void
+    @GestureState private var translation: CGFloat?
+
+    var body: some View {
+        Color.clear.contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 5).exclusively(before: TapGesture())
+                .updating($translation) { event, offset, _ in
+                    if case .first(let drag) = event { offset = drag.translation.width }
+                }
+                .onEnded { event in
+                    switch event {
+                    case .first(let drag):
+                        guard abs(drag.translation.width) >= 5 else { return }
+                        let stop = slider.position(offset: drag.translation.width / unit)
+                        if (stop > 0) != slider.isOn { control.action() }
+                    case .second: control.action()
+                    }
+                })
+            .onChange(of: translation) { _, distance in
+                if let distance {
+                    move(slider.position(offset: distance / unit), false)
+                } else {
+                    move(slider.position, true)
+                }
+            }
+            .onDisappear { if translation != nil { move(slider.position, false) } }
+            .accessibilityElement()
+            .accessibilityIdentifier(control.label)
+            .accessibilityLabel(control.label)
+            .accessibilityValue(slider.isOn ? "On" : "Off")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { control.action() }
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: if !slider.isOn { control.action() }
+                case .decrement: if slider.isOn { control.action() }
+                @unknown default: break
+                }
+            }
     }
 }
 

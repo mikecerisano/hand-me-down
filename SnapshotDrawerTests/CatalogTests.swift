@@ -3,10 +3,10 @@ import Testing
 @testable import SnapshotDrawer
 
 @Suite struct CatalogTests {
-    @Test func thereAreTenDistinctCameras() {
-        #expect(CameraCatalog.all.count == 10)
-        #expect(Set(CameraCatalog.all.map(\.id)).count == 10)
-        #expect(Set(CameraCatalog.all.map(\.name)).count == 10)
+    @Test func thereAreTenIncludedCamerasAndEveryCameraIsDistinct() {
+        #expect(CameraCatalog.included.count == 10)
+        #expect(Set(CameraCatalog.all.map(\.id)).count == CameraCatalog.all.count)
+        #expect(Set(CameraCatalog.all.map(\.name)).count == CameraCatalog.all.count)
         #expect(CameraCatalog.all.first?.id == "pink-compact")
     }
 
@@ -20,8 +20,8 @@ import Testing
     @Test func savedCameraAndLookIDsRemainInDrawerOrder() {
         let ids = ["pink-compact", "silver-brick", "disposable", "instant", "flip-phone",
                    "camcorder", "toy", "bw-rangefinder", "tough", "superzoom"]
-        #expect(CameraCatalog.all.map(\.id) == ids)
-        #expect(LookRegistry.all.map(\.id) == ids)
+        #expect(CameraCatalog.included.map(\.id) == ids)
+        #expect(Array(LookRegistry.all.prefix(ids.count)).map(\.id) == ids)
         #expect(LookRegistry.look(id: "unknown").id == "pink-compact")
     }
 

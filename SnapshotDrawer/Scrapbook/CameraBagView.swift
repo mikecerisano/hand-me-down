@@ -32,23 +32,29 @@ struct CameraBagView: View {
             ZStack {
                 Desk().ignoresSafeArea()
                 ScrollView {
+                    let available = finds.cameras
                     VStack(alignment: .leading, spacing: 18) {
                         HStack(alignment: .center) {
                             Text("CAMERA BAG").modifier(Taped(tape: .blue, size: 18, lean: -1)).accessibilityAddTraits(.isHeader)
                             Spacer()
                             Button("DONE") { close() }.buttonStyle(LabelTape(tape: .green, size: 14, lean: 0.8))
                         }
-                        Text(Device.say(duo: "Close the phone and swipe: only what is in the bag comes round.",
-                                        phone: "On the camera, a swipe goes between what is in the bag.",
-                                        pad: "On the camera, a swipe goes between what is in the bag.")
-                             + " Tap a camera to set it up your way. Hold one and drag it to move it between the bag and the shelf.")
-                            .font(.custom("AvenirNext-Medium", size: 14)).foregroundStyle(Self.ink)
-                            .fixedSize(horizontal: false, vertical: true)
+                        VStack(alignment: .leading, spacing: 6) {
+                            if available.contains(where: { $0.cameraPack != nil }) {
+                                Text("All \(CameraCatalog.included.count) default cameras stay free. Extra packs are free to try in this beta and will be sold separately on the App Store.")
+                                    .font(.custom("AvenirNext-DemiBold", size: 14))
+                                    .accessibilityIdentifier("bag-pack-note")
+                            }
+                            Text("Tap to set up a camera. Hold and drag it to the shelf to skip it when you swipe.")
+                                .font(.custom("AvenirNext-Medium", size: 14))
+                        }
+                        .foregroundStyle(Self.ink)
+                        .fixedSize(horizontal: false, vertical: true)
 
-                        section("In the bag", finds.cameras.filter { finds.isCarried($0.id) }, carried: true)
-                        section("On the shelf", finds.cameras.filter { !finds.isCarried($0.id) }, carried: false)
+                        section("In the bag", available.filter { !finds.shelved.contains($0.id) }, carried: true)
+                        section("On the shelf", available.filter { finds.shelved.contains($0.id) }, carried: false)
 
-                        let unfound = CameraCatalog.all.count - finds.cameras.count
+                        let unfound = CameraCatalog.included.filter { !available.contains($0) }.count
                         if unfound > 0 {
                             Text(unfound == 1 ? "One more camera is still to turn up in the drawer." : "\(unfound) more cameras are still to turn up in the drawer.")
                                 .font(.custom("AvenirNext-Medium", size: 13)).foregroundStyle(Self.ink.opacity(0.75))
@@ -96,10 +102,6 @@ struct CameraBagView: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityAddTraits(.isModal)
             }
-        }
-        // Each camera's sample picture is drawn as soon as the bag is open, so a camera tapped shows it at once.
-        .task(id: "\(CameraDefaults.shared.settings) \(model.testPicture?.id.uuidString ?? "") \(finds.cameras.count)") {
-            await model.warmTuning(finds.cameras)
         }
         .onDisappear { model.forgetTuning() }
         #if DEBUG
@@ -187,10 +189,48 @@ struct CameraBagView: View {
     }
 }
 
+private struct BagPictureKey: Hashable {
+    let camera: String
+    let wear: Int
+    let width: CGFloat
+    let scale: CGFloat
+    let hasHinge: Bool
+}
+
 /// The small stills of the cameras in the bag, kept for as long as the app runs.
-@MainActor @Observable final class BagPictures {
+@MainActor @Observable private final class BagPictures {
     static let shared = BagPictures()
-    var kept: [String: UIImage] = [:]
+    private(set) var kept: [BagPictureKey: UIImage] = [:]
+
+    func keep(_ image: UIImage, key: BagPictureKey) {
+        // Retire scuffs from earlier wear levels while retaining the current
+        // sizes, which can be visible at the same time in different windows.
+        kept = kept.filter { $0.key.camera != key.camera || $0.key.wear == key.wear }
+        kept[key] = image
+    }
+}
+
+/// This view goes away as soon as the small picture replaces it, taking the
+/// full-size SceneKit snapshot with it.
+private struct BagPortrait: View {
+    let camera: CameraSpec
+    let cameras: CameraModel
+    let pictureKey: BagPictureKey
+    @State private var freezer = BodyFreezer()
+
+    var body: some View {
+        FoundCamera(camera: camera, model: cameras, width: pictureKey.width)
+            .environment(\.bodyFreezer, freezer)
+            .task(id: freezer.readyKey) {
+                guard !Task.isCancelled, freezer.readyKey != nil, BagPictures.shared.kept[pictureKey] == nil else { return }
+                let probe = BagPictureProbe()
+                let renderer = ImageRenderer(content: FoundCamera(camera: camera, model: cameras, width: pictureKey.width, shadowed: false)
+                    .environment(\.bodyFreezer, freezer).environment(\.bagPictureProbe, probe))
+                renderer.scale = pictureKey.scale
+                guard let image = renderer.uiImage, probe.found else { return }
+                BagPictures.shared.keep(image, key: pictureKey)
+            }
+    }
 }
 
 extension EnvironmentValues {
@@ -214,9 +254,13 @@ private struct BagCamera: View {
     var move: () -> Void
     @Environment(\.bagScreen) private var screen
     @Environment(\.displayScale) private var displayScale
-    @State private var probe = BagPictureProbe()
 
-    private var pictureKey: String { "\(camera.id) w\(Wear.level(for: camera.id)) \(Int(width)) \(Device.hasHinge)" }
+    private var pictureKey: BagPictureKey {
+        BagPictureKey(camera: camera.id, wear: Wear.level(for: camera.id), width: width,
+                      scale: displayScale, hasHinge: Device.hasHinge)
+    }
+
+    private var badge: String { camera.cameraPack == nil ? "Default" : "Extra pack" }
 
     private static let ink = Color(red: 0.25, green: 0.16, blue: 0.09)
 
@@ -230,17 +274,8 @@ private struct BagCamera: View {
                         .accessibilityHidden(true)
                 } else if let cameras {
                     // The first time only: the body itself, until its picture has been taken.
-                    FoundCamera(camera: camera, model: cameras, width: width).environment(\.bodyFrozen, true)
-                        .task(id: BodyFreezer.shared.stills.count) {
-                            guard BagPictures.shared.kept[pictureKey] == nil else { return }
-                            let renderer = ImageRenderer(content: FoundCamera(camera: camera, model: cameras, width: width, shadowed: false)
-                                .environment(\.bodyFrozen, true).environment(\.bagPictureProbe, probe))
-                            renderer.scale = displayScale
-                            probe.found = false
-                            // Only once the body inside has its own still: until then the picture would be an empty shell.
-                            guard let image = renderer.uiImage, probe.found else { return }
-                            BagPictures.shared.kept[pictureKey] = image
-                        }
+                    BagPortrait(camera: camera, cameras: cameras, pictureKey: pictureKey)
+                        .id(pictureKey)
                 } else {
                     RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.25)).frame(width: width, height: width * 466 / 678)
                 }
@@ -251,11 +286,18 @@ private struct BagCamera: View {
             .overlay(alignment: .topTrailing) {
                 if inHand { Text("IN HAND").modifier(Taped(tape: .green, size: 9, lean: 2)).padding(4) }
             }
-            HStack(spacing: 4) {
-                Text(camera.name).font(.custom("AvenirNextCondensed-Bold", size: 15)).foregroundStyle(Self.ink)
-                if tuned { Image(systemName: "slider.horizontal.3").font(.system(size: 11, weight: .bold)).foregroundStyle(Self.ink.opacity(0.7)) }
-                Spacer(minLength: 0)
-                Text(camera.era).font(.custom("AvenirNextCondensed-DemiBold", size: 13)).foregroundStyle(Self.ink.opacity(0.65))
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 4) {
+                    Text(camera.name).font(.custom("AvenirNextCondensed-Bold", size: 15)).foregroundStyle(Self.ink)
+                    if tuned { Image(systemName: "slider.horizontal.3").font(.system(size: 11, weight: .bold)).foregroundStyle(Self.ink.opacity(0.7)) }
+                }
+                HStack(spacing: 4) {
+                    Text(badge.uppercased())
+                        .modifier(Taped(tape: camera.cameraPack == nil ? .black : .blue, size: 10, lean: -0.8))
+                        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                    Spacer(minLength: 0)
+                    Text(camera.era).font(.custom("AvenirNextCondensed-DemiBold", size: 13)).foregroundStyle(Self.ink.opacity(0.65))
+                }
             }
             .padding(.horizontal, 4)
             .opacity(lifted ? 0 : 1)
@@ -271,7 +313,7 @@ private struct BagCamera: View {
         .gesture(HoldAndCarry(changed: carry, ended: { letGo($0, screen) }))
         .accessibilityElement(children: .ignore)
         .accessibilityIdentifier("bag-\(camera.id)")
-        .accessibilityLabel("\(camera.name), \(camera.era)\(inHand ? ", in hand" : "")\(tuned ? ", set up your way" : "")")
+        .accessibilityLabel("\(camera.name), \(camera.era), \(badge)\(inHand ? ", in hand" : "")\(tuned ? ", set up your way" : "")")
         .accessibilityValue(carried ? "In the bag" : "On the shelf")
         .accessibilityHint("Sets up this camera")
         .accessibilityAddTraits(.isButton)
@@ -364,7 +406,8 @@ private struct CameraTuner: View {
             model.clearTuningDraft()
             model.tune(camera.id, edits: draft)
         }
-        .onChange(of: model.testPicture?.id) { _, _ in
+        .onChange(of: model.sampleSource) { _, _ in
+            comparing = false
             model.clearTuningDraft()
             model.tune(camera.id, edits: draft)
         }
@@ -398,7 +441,7 @@ private struct CameraTuner: View {
     private var resetButton: some View {
         Button("AS IT CAME") {
             draft = Edits()
-            model.tune(camera.id, edits: draft)
+            showComparison(false)
         }
         .buttonStyle(LabelTape(size: 13, lean: -0.6))
         .disabled(draft.light.isUntouched).opacity(draft.light.isUntouched ? 0.4 : 1)
@@ -432,10 +475,21 @@ private struct CameraTuner: View {
             }
             .frame(maxWidth: .infinity).aspectRatio(4 / 3, contentMode: .fit)
             .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+        } else if model.unavailablePreview == camera.id {
+            VStack(spacing: 12) {
+                Text("Couldn’t make a test print from the latest photo.")
+                    .font(.custom("AvenirNext-Medium", size: 14)).multilineTextAlignment(.center)
+                    .foregroundStyle(.white.opacity(0.8))
+                Button("TRY AGAIN") {
+                    comparing = false
+                    model.tune(camera.id, edits: draft, comparisonChanged: true)
+                }
+                .buttonStyle(LabelTape(tape: .blue, size: 12, lean: -0.6))
+            }
+            .padding(12).frame(maxWidth: .infinity).aspectRatio(4 / 3, contentMode: .fit)
+            .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
         } else {
-            // The picture drawn ahead when the bag was opened, until one drawn for these rulers arrives.
-            let shown = model.tuning.flatMap { $0.camera == camera.id ? $0.image : nil }
-                ?? model.tuned[camera.id].flatMap { $0.edits == saved.light ? $0.image : nil }
+            let shown = model.tuningImage(for: camera.id)
             Color(white: 0.15).aspectRatio(4 / 3, contentMode: .fit)
                 .overlay {
                     // One not yet drawn comes up out of the dark, never popping in while the bench is still arriving.
@@ -450,34 +504,28 @@ private struct CameraTuner: View {
                         .accessibilityHidden(true)
                 }
                 // Held, the camera as it came; let go, as the rulers have it.
-                .onLongPressGesture(minimumDuration: 0.15, perform: {}, onPressingChanged: { pressing in
-                    comparing = pressing
-                    model.tune(camera.id, edits: pressing ? Edits() : draft)
-                })
+                .onLongPressGesture(minimumDuration: 0.15, perform: {}, onPressingChanged: showComparison)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("The newest picture, as the \(camera.name) takes it with these settings")
-                .accessibilityValue(shown == nil ? "Loading" : "Shown")
+                .accessibilityLabel("Test print from the \(camera.name)")
+                .accessibilityValue(shown == nil ? "Loading" : comparing ? "Factory settings" : "Shown")
+                .accessibilityAction(named: comparing ? "Show my adjustments" : "Compare with factory settings") {
+                    showComparison(!comparing)
+                }
                 .accessibilityIdentifier("tuner-picture")
         }
     }
 
-    private var rulers: some View {
-        Grid(horizontalSpacing: 14, verticalSpacing: 10) {
-            GridRow {
-                ruler("Brightness", \.brightness, ends: ("darker", "brighter"))
-                ruler("Punch", \.contrast, ends: ("softer", "punchier"))
-            }
-            GridRow {
-                ruler("Warmth", \.warmth, ends: ("cooler", "warmer"))
-                ruler("Look", \.effect, ends: ("lighter", "heavier"))
-            }
-        }
-        .padding(12)
-        .background(Color(red: 0.07, green: 0.27, blue: 0.22), in: RoundedRectangle(cornerRadius: 10))
+    private func showComparison(_ enabled: Bool) {
+        comparing = enabled
+        model.tune(camera.id, edits: enabled ? Edits() : draft, comparisonChanged: true)
     }
 
-    private func ruler(_ name: String, _ value: WritableKeyPath<Edits, Double>, ends: (String, String)) -> some View {
-        RulerDial(name: name, value: Binding(get: { draft[keyPath: value] }, set: { draft[keyPath: value] = $0 }), ends: ends,
-                  changed: { model.tune(camera.id, edits: draft) }, commit: { model.tune(camera.id, edits: draft) })
+    private var rulers: some View {
+        LightRulers(edits: $draft, lookID: camera.id, changed: {
+            if comparing { showComparison(false) }
+            else { model.tune(camera.id, edits: draft) }
+        })
+        .padding(12)
+        .background(Color(red: 0.07, green: 0.27, blue: 0.22), in: RoundedRectangle(cornerRadius: 10))
     }
 }

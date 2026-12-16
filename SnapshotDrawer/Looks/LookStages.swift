@@ -42,6 +42,53 @@ enum Stage {
         return filter.outputImage!.cropped(to: image.extent)
     }
 
+    /// Meter a small copy of the whole frame. A dark room alone or a few
+    /// pinlights at night should never turn on the fill. Leave the single
+    /// coverage pixel on the GPU and use it as a constant mask, so there are
+    /// no halos at a window edge and no synchronous readback in the finder.
+    static func balanceBacklight(_ image: CIImage) -> CIImage {
+        let rect = image.extent
+        guard rect.width > 1, rect.height > 1, !rect.isInfinite else { return image }
+        let scale = min(1, 96 / max(rect.width, rect.height))
+        let small = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let meter = CIFilter.areaAverage()
+        meter.inputImage = apply(cube: coverage, to: small)
+        meter.extent = small.extent
+        guard let reading = meter.outputImage else { return image }
+        let amount = apply(cube: fillAmount, to: reading).clampedToExtent().cropped(to: rect)
+        let blend = CIFilter.blendWithMask()
+        blend.maskImage = amount
+        blend.inputImage = apply(cube: fillLight, to: image)
+        blend.backgroundImage = image
+        return blend.outputImage?.cropped(to: rect) ?? image
+    }
+
+    static func ramp(_ x: Float, from a: Float, to b: Float) -> Float {
+        let t = min(1, max(0, (x - a) / (b - a)))
+        return t * t * (3 - 2 * t)
+    }
+
+    // R counts recoverable shadows, G counts bright background. Pure black
+    // letterboxing and clipped channels in saturated objects are poor cues.
+    private static let coverage = cube { c in
+        let y = luma(c)
+        let shade = ramp(y, from: 0.025, to: 0.12) * (1 - ramp(y, from: 0.27, to: 0.46))
+        return (shade, ramp(y, from: 0.67, to: 0.87), 0)
+    }
+    private static let fillAmount = cube { c in
+        let mix = ramp(c.r, from: 0.065, to: 0.27) * ramp(c.g, from: 0.055, to: 0.24)
+        return (mix, mix, mix)
+    }
+    private static let fillLight = cube { c in
+        let y = luma(c)
+        // Share a gain across channels to leave the hue of a shaded face alone.
+        let toe = max(0, 1 - y / 0.63)
+        let lift = 1.15 * toe * toe * ramp(y, from: 0, to: 0.12)
+        let shoulder = ramp(y, from: 0.56, to: 0.83) * (1 - ramp(y, from: 0.83, to: 1))
+        let gain = min(1 + lift - 0.09 * shoulder, 1 / max(0.001, c.r, c.g, c.b))
+        return (c.r * gain, c.g * gain, c.b * gain)
+    }
+
     /// Multiplies colour, adds a constant, and clamps. Used for clipping, lifting blacks and tints.
     static func scale(_ image: CIImage, by gain: (CGFloat, CGFloat, CGFloat), plus bias: (CGFloat, CGFloat, CGFloat) = (0, 0, 0)) -> CIImage {
         let matrix = CIFilter.colorMatrix()
@@ -136,9 +183,22 @@ enum Stage {
         return multiply.outputImage!.cropped(to: extent)
     }
 
-    /// On-camera flash: a hot centre that dies away quickly.
-    static func flash(_ image: CIImage, lift: (CGFloat, CGFloat, CGFloat) = (1.32, 1.35, 1.40), edgeLevel: CGFloat = 0.5) -> CIImage {
-        falloff(scale(image, by: lift), inner: 0.15, outer: 1.0, edgeLevel: edgeLevel)
+    /// The original already contains the real flash exposure. A shared
+    /// gain based on the brightest channel keeps warm highlights coloured.
+    /// Build once per bulb, outside the frame loop.
+    static func flashTable(extra: RGB) -> Data {
+        cube { c in
+            let room = 1 - max(c.r, c.g, c.b)
+            let gain = room * (0.46 + 0.54 * room)
+            return (c.r * (1 + gain * extra.r), c.g * (1 + gain * extra.g), c.b * (1 + gain * extra.b))
+        }
+    }
+
+    static let compactFlash = flashTable(extra: (0.72, 0.80, 0.96))
+    static let neutralFlash = flashTable(extra: (0.65, 0.65, 0.68))
+
+    static func flash(_ image: CIImage, bulb: Data = compactFlash, edgeLevel: CGFloat) -> CIImage {
+        falloff(apply(cube: bulb, to: image), inner: 0.24, outer: 1, edgeLevel: edgeLevel)
     }
 
     static func monochrome(_ image: CIImage) -> CIImage {

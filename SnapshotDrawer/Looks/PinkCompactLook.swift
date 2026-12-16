@@ -18,8 +18,8 @@ struct PinkCompactLook: Look {
         // In the order the camera did it. The lens: a small zoom, soft in the corners.
         var result = Stage.cornerSmear(image, sigma: 4 * scale, clear: 0.6)
         result = Self.radialFalloff(result, innerRadius: 0.55, outerRadius: 1.1, edgeLevel: 0.84)
-        // The flash, before the sensor: what it lit burns out in the next step, as it did.
-        if request.flashFired { result = Stage.flash(result, lift: (1.34, 1.38, 1.46), edgeLevel: 0.32) }
+        // Keep the flash cool and concentrated. The sensor still clips the hottest highlights.
+        if request.flashFired { result = Stage.flash(result, edgeLevel: 0.32) }
         // The sensor and its colour: a steep curve that runs out of range abruptly, crude strong colour.
         result = Self.colourResponse(result)
         // Bright things spill a violet edge into the dark beside them.
@@ -124,19 +124,6 @@ struct PinkCompactLook: Look {
         multiply.inputImage = gradient.outputImage!.cropped(to: extent)
         multiply.backgroundImage = image
         return multiply.outputImage!.cropped(to: extent)
-    }
-
-    /// On-camera flash: a hot, slightly cool centre that dies away quickly.
-    static func flash(_ image: CIImage) -> CIImage {
-        let lift = CIFilter.colorMatrix()
-        lift.inputImage = image
-        lift.rVector = CIVector(x: 1.32, y: 0, z: 0, w: 0)
-        lift.gVector = CIVector(x: 0, y: 1.35, z: 0, w: 0)
-        lift.bVector = CIVector(x: 0, y: 0, z: 1.40, w: 0)
-        let clamp = CIFilter.colorClamp()
-        clamp.inputImage = lift.outputImage
-        return radialFalloff(clamp.outputImage!.cropped(to: image.extent),
-                             innerRadius: 0.15, outerRadius: 1.0, edgeLevel: 0.5)
     }
 
     /// The violet rim a small sensor and lens put round anything blown out.
