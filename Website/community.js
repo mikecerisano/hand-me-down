@@ -51,20 +51,23 @@
     parent.append(print);
     if(!ready){
       image.src='/workshop/assets/pier.png';
-      ready=Promise.all([image.decode(),document.fonts.ready]);
+      ready=Promise.all([image.decode(),document.fonts.ready]).catch(()=>{ready=null;return false});
     }
+    const sample=ready;
+    let disposed=false;
     const observer=new IntersectionObserver(entries=>{
       if(!entries.some(e=>e.isIntersecting))return;
       observer.disconnect();
-      ready.then(()=>{
-        if(!parent.isConnected)return;
+      sample.then(loaded=>{
+        if(disposed||!parent.isConnected)return;
+        if(!loaded)throw Error('Sample unavailable');
         develop(print,developSource(image,p.frame,large?720:420),p,false);
         Surface(camera,p,print);
       }).catch(()=>{parent.replaceChildren(document.createTextNode('Preview unavailable'))});
     });
     observer.observe(parent);
     return ()=>{
-      observer.disconnect();
+      disposed=true;observer.disconnect();
       camera.width=print.width=1;
     };
   }
@@ -107,16 +110,20 @@
   async function gallery() {
     if($('communityCamera')){
       const {items}=await api();
-      const approved=items.map(CameraGallery.row);
       const id=location.pathname.split('/')[2];
-      const row=approved.find(r=>r.id===id);
+      const [row]=CameraGallery.readable(items.filter(r=>r?.id===id));
       if(row) detail(row);
       else status('This camera is unavailable. It may have been removed.');
       return;
     }
-    const starters=Array.from(document.querySelectorAll('.starters li'),card=>({
-      card,recipe:JSON.parse(card.dataset.camera)
-    }));
+    if(!$('noMatches'))return; // A cached static gallery still has working links.
+    const starters=Array.from(document.querySelectorAll('.starters li')).flatMap(card=>{
+      try{
+        const recipe=JSON.parse(card.dataset.camera);
+        if(typeof recipe?.name==="string")return [{card,recipe}];
+      }catch{}
+      card.hidden=true;return []
+    });
     const makers=[],visible=new Map(),size=16;
     const tools=CameraGallery.picker($('sortTools'),draw);
     $('noMatches').querySelector('button').onclick=tools.clear;
@@ -124,11 +131,11 @@
     let page=0;
     function turn(delta){
       page+=delta;draw();
-      $('makers').querySelector('a').focus();
+      $('makers').querySelector('a')?.focus();
     }
-    const back=action(pager,'Previous',()=>turn(-1));
+    const back=add(pager,'button','Previous');back.onclick=()=>turn(-1);
     const position=add(pager,'span');
-    const next=action(pager,'Next',()=>turn(1));
+    const next=add(pager,'button','Next');next.onclick=()=>turn(1);
     function cardFor(row){
       const {id,recipe:p}=row;
       const li=document.createElement('li');
@@ -154,6 +161,7 @@
       $('noMatches').hidden=found.size!==0;
       const ordered=CameraGallery.sorted(makers.filter(row=>found.has(row)),tools.order);
       $('fromMakers').hidden=!ordered.length;
+      page=Math.max(0,Math.min(page,Math.ceil(ordered.length/size)-1));
       pager.hidden=ordered.length<=size;
       back.disabled=page===0;
       next.disabled=(page+1)*size>=ordered.length;
@@ -177,15 +185,20 @@
     }
     draw();
     const {items}=await api();
-    makers.push(...items.map(CameraGallery.row));
+    makers.push(...CameraGallery.readable(items));
     draw();
   }
   const filters=['pending','flagged','approved','returned','removed'];
   let filter='pending',rows=[],generation=0,session=0;
   const feedback=new Map();
+  const previews=[];
+  function clearQueue(){
+    for(const dispose of previews.splice(0))dispose();
+    $('queue').replaceChildren();
+  }
   function show(){
     const list=$('queue'),nav=$('filters');
-    list.replaceChildren();nav.replaceChildren();
+    clearQueue();nav.replaceChildren();
     const matches=k=>rows.filter(r=>k==='flagged'?r.reported:r.state===k);
     for(const kind of filters){
       const text=kind[0].toUpperCase()+kind.slice(1)+' ('+matches(kind).length+')';
@@ -194,9 +207,11 @@
     const items=matches(filter);
     status(items.length?'':'Nothing here right now.');
     for(const row of items){
-      const p=Recipe.check(row.recipe);
+      let p;
+      try{p=Recipe.check(row.recipe)}
+      catch{add(list,'p','A camera needs a newer or compatible editor to review.');continue}
       const card=add(list,'article','','reviewRow');
-      preview(add(card,'div','','pair'),p,true);
+      previews.push(preview(add(card,'div','','pair'),p,true));
       const controls=add(card,'div');
       add(controls,'h2',p.name);
       add(controls,'p',caption(p));
@@ -262,7 +277,7 @@
   }
   function logout(){
     generation++;session++;feedback.clear();
-    access='';rows=[];$('queue').replaceChildren();$('desk').hidden=true;$('signin').hidden=false;status('');
+    access='';rows=[];clearQueue();$('desk').hidden=true;$('signin').hidden=false;status('');
   }
   $('signin').onsubmit=async event=>{
     event.preventDefault();

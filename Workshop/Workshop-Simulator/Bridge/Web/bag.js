@@ -2,12 +2,12 @@
   const native=window.webkit?.messageHandlers?.workshop;
   const dialog=$("bag"), shelf=$("shelf"), notice=$("bagStatus");
   let saved=[], community=[], browsing=false, busy=false, skipped=0,page=0;
-  let picker, checking=false, offline=false;
+  let picker, reviewing=false, checking=false, offline=false;
   const canonical=p=>JSON.stringify(Recipe.check(p));
   const contains=p=>saved.some(row=>canonical(row.recipe)===canonical(p));
   const message=s=>{if(dialog.open)notice.textContent=s;else say(s)};
   async function change(action,p){
-    if(busy)return;
+    if(busy){message("Still updating the bag. Please try again in a moment.");return}
     busy=true;
     try{
       if(native){
@@ -28,7 +28,7 @@
         if(action==="remove")saved=saved.filter(row=>canonical(row.recipe)!==canonical(p))
       }
       $("bagOpen").textContent=saved.length?"Saved ("+saved.length+")":"Saved";
-      if(dialog.open)draw();
+      if(dialog.open&&!reviewing)draw();
       if(action==="add"){
         // The person may be editing another camera by the time the write returns.
         message(p.name+" is in your bag.")
@@ -77,12 +77,13 @@
     let result;
     if(native)result=JSON.parse(await native.postMessage({action,...fields}));
     else{
-      const options=action==="community"?{}:{
+      const options=action==="community"?{cache:"no-store"}:{
         method:"POST",headers:{"Content-Type":"application/json"},
         body:JSON.stringify(action==="submit"?{action,recipe:JSON.parse(fields.recipe),consent:true,token:fields.token}:{action,...fields})
       };
       const response=await fetch("/api/community/",{...options,credentials:"omit",signal:AbortSignal.timeout(15000)});
-      result=await response.json()
+      result=await response.json();
+      if(!response.ok&&!result?.error)throw Error("Gallery request failed")
     }
     if(result.error)throw Object.assign(Error(result.error),{notice:result.error,rejected:result.rejected,missing:result.missing});
     return result
@@ -141,7 +142,7 @@
   let tab=0;
   async function reviews(){
     const current=++tab;
-    browsing=false;notice.textContent="";
+    reviewing=true;browsing=false;notice.textContent="";
     if(picker)picker.bar.hidden=true;
     pressed($("reviews"),true);pressed($("mine"),false);pressed($("catalog"),false);
     releaseCanvases(shelf);shelf.replaceChildren();
@@ -201,7 +202,7 @@
       loading??=service("community").finally(()=>{loading=null});
       const {items}=await loading;
       if(tab!==current||!dialog.open)return;
-      community=items.map(CameraGallery.row)
+      community=CameraGallery.readable(items)
     }catch{
       if(tab!==current||!dialog.open)return;
       community=[];offline=true
@@ -214,9 +215,10 @@
       // Borrow only the treatment. Never replace the creator, hardware or crop.
       const next={...Recipe.withLayout(model),palette:p.palette};
       for(const key of Object.keys(Recipe.knobs))next[key]=p[key];
-      if(next.flare||p.flare)Object.assign(next,{
+      if(p.streak>0)Object.assign(next,{
         format:"handmedown-workshop-5",flare:p.flare??"Blue",streak:p.streak??0,span:p.span??55
       });
+      else if(next.flare)next.streak=0;
       const recipe=Recipe.check(next);
       dialog.close();panel="Film";proof=true;set(recipe);
       say("Applied the look from "+p.name+".")
@@ -231,7 +233,7 @@
     return true
   }
   function draw(){
-    notice.textContent="";
+    reviewing=false;notice.textContent="";
     pressed($("reviews"),false);pressed($("mine"),!browsing);pressed($("catalog"),browsing);
     $("bagHelp").textContent=(browsing?"Choose “Use look” to keep your body and framing.":native?
       "Private on this device. Changes create a new copy when you add them to your bag.":
@@ -324,6 +326,6 @@
     if(model.format.endsWith("-2")){$("proofs").click();return}
     try{const p=Recipe.check(model);return change("add",p)}catch(e){say(e.message)}
   };
-  $("bagOpen").disabled=true;
-  change("list").finally(()=>{$("bagOpen").disabled=false})
+  $("addBag").disabled=$("bagOpen").disabled=true;
+  change("list").finally(()=>{$("addBag").disabled=$("bagOpen").disabled=false})
 })();

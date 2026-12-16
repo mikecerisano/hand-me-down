@@ -13,6 +13,12 @@ function fineControl(row,slider,display,title){
   tray.id="fine-"+slider.id;
   value.append(display);
   function expand(on){
+    if(on){
+      for(const other of document.querySelectorAll('.amount[aria-expanded="true"]')){
+        other.setAttribute("aria-expanded","false");
+        document.getElementById(other.getAttribute("aria-controls")).hidden=true
+      }
+    }
     tray.hidden=!on;
     value.setAttribute("aria-expanded",String(on));
     if(on)tray.scrollIntoView({block:"nearest"})

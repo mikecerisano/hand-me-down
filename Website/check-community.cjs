@@ -36,6 +36,8 @@ const origin='http://127.0.0.1:18746';
   const items=Array.from({length:500},(_,i)=>({
     id:'c-'+String(i).padStart(20,'0'),recipe:{...recipe,name:'Camera '+i},adds:i,downloads:0
   }));
+  items.unshift({id:'c-'+'a'.repeat(20),recipe:{format:'future'}},null);
+  full.on('pageerror',e=>errors.push(e.message));
   await full.setRequestInterception(true);
   full.on('request',r=>r.url()===origin+'/api/community/'?
     r.respond({contentType:'application/json',body:JSON.stringify({items})}):r.continue());
@@ -44,6 +46,14 @@ const origin='http://127.0.0.1:18746';
   assert.equal(await full.$$eval('#makers canvas',xs=>xs.length),32);
   await full.click('.makerPages button:last-child');
   assert.equal(await full.$eval('#makers strong',e=>e.innerText),'Camera 16');
+  await full.click('.makerPages button:first-child');
+  assert(await full.$eval('.makerPages button:first-child',b=>b.disabled));
+  await full.evaluate(()=>{
+    const next=document.querySelector('.makerPages button:last-child');
+    for(let i=0;i<31;i++)next.click();
+  });
+  assert(await full.$eval('.makerPages button:last-child',b=>b.disabled));
+  assert.equal(await full.$eval('#makers strong',e=>e.innerText),'Camera 496');
   await full.select('#sortTools select','popular');
   assert.equal(await full.$eval('#makers strong',e=>e.innerText),'Camera 499');
   await full.type('#sortTools input','camera 321');
@@ -71,6 +81,8 @@ const origin='http://127.0.0.1:18746';
   assert.equal(await maker.evaluate(()=>model.exposure),0);
   await maker.click('#stepBack');
   assert.equal(await maker.evaluate(()=>model.exposure),1);
+  await maker.click('[aria-controls=fine-grain]');
+  assert(await maker.$eval('#fine-exposure',e=>e.hidden));
   await maker.close();
   const creator=await tab('/workshop/',390);
   await creator.waitForFunction(()=>image&&source);

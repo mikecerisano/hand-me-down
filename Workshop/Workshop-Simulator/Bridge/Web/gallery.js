@@ -3,6 +3,13 @@ const CameraGallery=(()=>{
   const choices=[['new','Newest'],['popular','Most popular'],['adds','Most added'],['downloads','Most download requests'],['name','Name A–Z']];
   const row=({id,recipe,adds,downloads})=>({id,recipe:Recipe.check(recipe),
     adds:Number.isSafeInteger(adds)?adds:0,downloads:Number.isSafeInteger(downloads)?downloads:0});
+  // Older editors can still browse when a newer camera format arrives.
+  function readable(items){
+    return items.flatMap(item=>{
+      if(typeof item?.id!=="string"||!/^c-[a-f0-9]{20}$/.test(item.id))return [];
+      try{return [row(item)]}catch{return []}
+    })
+  }
   const caption=r=>r.adds+(r.adds===1?' app bag add':' app bag adds')+' · '+r.downloads+(r.downloads===1?' download request':' download requests');
   function sorted(entries,key){
     const score=r=>key==='popular'?r.adds+r.downloads:r[key];
@@ -12,7 +19,7 @@ const CameraGallery=(()=>{
   const fold=text=>text.normalize("NFD").replace(/\p{M}/gu,"").toLowerCase().trim();
   function matches(p,query){
     const fields=[p.name,p.by,p.body,p.palette,p.frame,p.finish,p.detail,
-      p.palette==="Silver"?"black and white monochrome b&w":p.palette==="Colour"?"color":"",
+      p.palette==="Silver"?"black and white monochrome b&w &":p.palette==="Colour"?"color":"",
       p.streak?p.flare+" flare":"",p.halation?"halation":"",p.grain?"grain":""];
     const text=fold(fields.join(" "));
     return fold(query).split(/\s+/).every(word=>text.includes(word))
@@ -67,5 +74,5 @@ const CameraGallery=(()=>{
       clear(){search.value="";refresh("search");search.focus()}
     }
   }
-  return {row,caption,sorted,picker};
+  return {row,readable,caption,sorted,picker};
 })();

@@ -263,6 +263,8 @@ const thumbnails=(()=>{
          c.getContext("2d").drawImage(print,0,0)
        }else Surface(c,p,print);
        c.dataset.ready="true"
+     }catch{
+       c.replaceWith(document.createTextNode("Preview unavailable"))
      }finally{print.width=print.height=1;schedule()}
    }else schedule()
  }
