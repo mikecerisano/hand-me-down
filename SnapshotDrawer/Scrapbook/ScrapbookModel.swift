@@ -3,10 +3,60 @@ import ImageIO
 import Photos
 import SwiftUI
 
+/// Drawer filters follow the camera that captured each original, even if
+/// the print has been re-edited or its camera has left the bag.
+struct DrawerCameraFilter: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let label: String
+    let count: Int
+
+    static func make(from records: [PhotoRecord]) -> [Self] {
+        var counts: [String:Int] = [:]
+        var names: [String:String] = [:]
+        var handmade: [String] = []
+        for record in records {
+            let id = record.cameraID
+            counts[id, default: 0] += 1
+            // A valid recipe can come from any print of the same revision.
+            if id.hasPrefix("workshop."), names[id] == nil, let recipe = record.handmade {
+                names[id] = recipe.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                handmade.append(id)
+            }
+        }
+        let builtIn = CameraCatalog.all.compactMap { camera -> Self? in
+            guard let count = counts[camera.id] else { return nil }
+            let short = camera.name.split(separator: " ").first.map(String.init) ?? camera.name
+            return Self(id: camera.id, name: camera.name, label: short.uppercased(), count: count)
+        }
+        var reserved = Set(builtIn.map(\.label) + ["ALL", "STARRED"])
+        var duplicates = Set<String>()
+        for name in names.values where !reserved.insert(name.uppercased()).inserted {
+            duplicates.insert(name.uppercased())
+        }
+        return builtIn + handmade.compactMap { id in
+            guard var name = names[id], let count = counts[id] else { return nil }
+            if duplicates.contains(name.uppercased()) {
+                // Start with the same short ID shown in Workshop's Saved list.
+                let revision = id.dropFirst("workshop.".count)
+                for length in 6...revision.count {
+                    let candidate = name + " · " + revision.prefix(length)
+                    if reserved.insert(candidate.uppercased()).inserted {
+                        name = candidate
+                        break
+                    }
+                }
+            }
+            return Self(id: id, name: name, label: name.uppercased(), count: count)
+        }
+    }
+}
+
 /// What the photo drawer knows: the pictures and videos, their rendered images, and which have just arrived.
 @MainActor @Observable final class ScrapbookModel {
     var storageError: String?
     private(set) var records: [PhotoRecord] = []
+    private(set) var cameraFilters: [DrawerCameraFilter] = []
     /// Bigger renders for viewing one picture at a time.
     private(set) var large: [UUID: (key: String, image: CGImage)] = [:]
     @ObservationIgnored private var redraws: [String: Task<Void, Never>] = [:]
@@ -287,6 +337,7 @@ import SwiftUI
             fresh.formUnion(arrived)
         }
         records = all
+        cameraFilters = DrawerCameraFilter.make(from: all)
         // A newly starred or kept print leaves Tidy immediately, even during a long rescan.
         if !tidyMoments.isEmpty || !tidyRejects.isEmpty {
             let eligible = Set(tidyCandidates.map(\.id))

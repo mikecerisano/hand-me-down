@@ -672,7 +672,7 @@ struct ScrapbookView: View {
     }
 
     @ViewBuilder private var filters: some View {
-        if camerasUsed.count > 1 || model.records.contains(where: { $0.starred == true }) {
+        if model.cameraFilters.count > 1 || model.records.contains(where: { $0.starred == true }) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     Button("ALL \(model.records.count)") { withAnimation(.snappy) { filter = nil; starredOnly = false } }
@@ -684,12 +684,13 @@ struct ScrapbookView: View {
                         }
                         .buttonStyle(LabelTape(tape: starredOnly ? .green : .black, size: 12))
                     }
-                    ForEach(camerasUsed) { camera in
-                        Button("\((camera.name.split(separator: " ").first.map(String.init) ?? camera.name).uppercased()) \(model.records.filter { $0.cameraID == camera.id }.count)") {
+                    ForEach(model.cameraFilters) { camera in
+                        Button("\(camera.label) \(camera.count)") {
                             withAnimation(.snappy) { filter = filter == camera.id ? nil : camera.id; starredOnly = false }
                         }
                         .buttonStyle(LabelTape(tape: filter == camera.id ? .green : .black, size: 12))
                         .accessibilityLabel("Show only the \(camera.name)")
+                        .accessibilityValue(String(camera.count))
                     }
                 }
                 .padding(.vertical, 6).padding(.horizontal, 14)
@@ -717,11 +718,6 @@ struct ScrapbookView: View {
         .buttonStyle(LabelTape(tape: selecting ? .green : .blue, size: 12, lean: 0.8))
         .accessibilityLabel(selecting ? "Stop selecting" : "Select pictures")
         .disabled(saveProgress != nil)
-    }
-
-    private var camerasUsed: [CameraSpec] {
-        let used = Set(model.records.map(\.cameraID))
-        return CameraCatalog.all.filter { used.contains($0.id) }
     }
 
     /// The pictures on show, a day at a time, newest day first.

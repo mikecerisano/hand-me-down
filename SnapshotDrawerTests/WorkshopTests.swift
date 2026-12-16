@@ -112,6 +112,36 @@ import Testing
         #expect(try await library.checkedRecords().isEmpty)
     }
 
+    @Test func drawerFiltersCountCapturesAndDistinguishHandmadeRevisions() throws {
+        let first = try gumdrop()
+        let text = String(decoding: first.data, as: UTF8.self)
+        let second = try RecipeRevision(Data(text.replacingOccurrences(of: "#f992bb", with: "#001122").utf8))
+        func printFrom(_ recipe: RecipeRevision) -> PhotoRecord {
+            PhotoRecord(id: UUID(), capturedAt: .now, cameraID: "workshop." + recipe.id,
+                        lookID: "pink-compact", flashFired: false, dateStampOn: false,
+                        originalFilename: "test.heic", workshopData: recipe.data)
+        }
+        let a = printFrom(first), b = printFrom(second)
+        let custom = DrawerCameraFilter.make(from: [a, b, printFrom(first)])
+        #expect(custom.map(\.id) == [a.cameraID, b.cameraID])
+        #expect(custom.map(\.count) == [2, 1])
+        #expect(Set(custom.map(\.label)).count == 2)
+        let literal = "Gumdrop · " + first.id.prefix(6)
+        let third = try RecipeRevision(Data(text.replacingOccurrences(of: "Gumdrop", with: literal).utf8))
+        let collision = DrawerCameraFilter.make(from: [a, b, printFrom(third)])
+        #expect(Set(collision.map(\.label)).count == 3)
+        #expect(collision.last?.name == literal)
+        var damaged = a
+        damaged.workshopData = second.data
+        #expect(DrawerCameraFilter.make(from: [damaged]).isEmpty)
+        let stock = PhotoRecord(id: UUID(), capturedAt: .now, cameraID: "pink-compact",
+                                lookID: "bw-rangefinder", flashFired: false, dateStampOn: false,
+                                originalFilename: "stock.heic")
+        let mixed = DrawerCameraFilter.make(from: [damaged, a, stock])
+        #expect(mixed.map(\.label) == ["PIXIE", "GUMDROP"])
+        #expect(mixed.map(\.count) == [1, 2])
+    }
+
     @Test func removedCameraCanStillRenderEditAndExportAfterRelaunch() async throws {
         let folder = tempDirectory()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -130,6 +160,7 @@ import Testing
         let print = try #require(records.first)
         #expect(print.printNumber == 1)
         #expect(print.appliedSpec.name == "Gumdrop")
+        #expect(DrawerCameraFilter.make(from: records).first?.name == "Gumdrop")
         #expect(print.balanceBacklight == false)
         #expect(CameraRecipeFile(print) != nil)
         let url = await reopened.originalURL(for: print)
