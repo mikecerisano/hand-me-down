@@ -34,6 +34,27 @@ import UIKit
         }
     }
 
+    static func workshopShutter(_ recipe: WorkshopRecipe) {
+        let sound = recipe.shutterSound
+        Clips.shared.play(sound.clip, volume: sound.volume)
+        switch recipe.body {
+        case "Instant": tap(.soft)
+        case "Toy", "Compact": tap(.light)
+        case "Rangefinder", "Studio": tap(.rigid)
+        case "Cinema": tap(.heavy)
+        default: tap(.medium)
+        }
+    }
+
+    static func workshopZoom(_ recipe: WorkshopRecipe) {
+        let motor: Clips.Clip = switch recipe.body {
+        case "VHS": .zoomMotorTape
+        case "Dive": .zoomMotorHigh
+        default: .zoomMotor
+        }
+        Clips.shared.run(motor, volume: 0.16, for: 0.20)
+    }
+
     static func detent(on camera: PackCamera) {
         switch camera {
         case .storybook, .grindhouse:

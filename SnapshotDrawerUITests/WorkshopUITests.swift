@@ -135,7 +135,7 @@ final class WorkshopUITests: XCTestCase {
     func testNativeCapture() {
         continueAfterFailure=false
         let app=XCUIApplication()
-        app.launchArguments=["-library",UUID().uuidString,"-padDrawer","YES","-hinge","absent","-bagFirst","YES","-workshopTest","live"]
+        app.launchArguments=["-library",UUID().uuidString,"-padDrawer","YES","-hinge","absent","-bagFirst","YES","-workshopTest","live","-workshopTrace","YES"]
         app.launch()
         defer {app.terminate()}
         let shutter=app.buttons["workshop-shutter"]
@@ -154,9 +154,24 @@ final class WorkshopUITests: XCTestCase {
         XCTAssertTrue(control(app,"Flash off").waitForExistence(timeout:8))
         tap(shutter)
         XCTAssertTrue(control(app,"In your drawer").waitForExistence(timeout:15))
-        photo("Native print")
-        tap(app.buttons["Again"])
+        app.buttons["Again"].tap()
         XCTAssertTrue(shutter.wait(for:\.isEnabled,toEqual:true,timeout:12))
+        #if targetEnvironment(simulator)
+        XCTAssertEqual(shutter.value as? String, "Session 1")
+        #endif
+        // Exercise a quick repeat followed by a longer review. The camera
+        // must wake up again even after its short idle timeout has passed.
+        tap(shutter)
+        XCTAssertTrue(control(app,"In your drawer").waitForExistence(timeout:15))
+        photo("Native print")
+        let again = app.buttons["Again"]
+        XCTAssertTrue(again.waitForExistence(timeout: 8))
+        XCTAssertFalse(again.waitForNonExistence(timeout: 6))
+        tap(again)
+        expectLive(app)
+        #if targetEnvironment(simulator)
+        XCTAssertEqual(shutter.value as? String, "Session 2")
+        #endif
         tap(app.buttons["workshop-play"])
         XCTAssertTrue(shutter.waitForNonExistence(timeout:12))
         photo("Native drawer")

@@ -20,44 +20,69 @@ struct WorkshopPrint: Sendable {
 
     private let width, height: Int
     private let pixels: [UInt8]
-    private let tight, wide, grain, edge: [Float]
+    private let texture: Texture
 
-    init(rgba: [UInt8], width w: Int, height h: Int) throws {
-        guard (1...1000).contains(w), (1...1000).contains(h), rgba.count == 4*w*h else {
-            throw WorkshopRecipe.Failure.invalidFrame
+    /// Fixed film texture depends only on pixel dimensions. A finder owns one
+    /// of these for its current crop. Never cache a person's camera pixels.
+    struct Texture: Sendable {
+        let width, height: Int
+        let grain, edge: [Float]
+
+        init(width w: Int, height h: Int) {
+            precondition((1...1000).contains(w) && (1...1000).contains(h))
+            width = w
+            height = h
+            var radial = [Float](repeating: 0, count: w*h)
+            var random = radial, texture = radial
+            var seed: UInt32 = 20261215
+            func noise() -> Double {
+                seed = seed &* 1664525 &+ 1013904223
+                return Double(seed) / 4294967296 - 0.5
+            }
+            for i in radial.indices {
+                let dx = (Double(i % w) + 0.5)/Double(w) - 0.5
+                let dy = (Double(i / w) + 0.5)/Double(h) - 0.5
+                let d = dx*dx + dy*dy
+                radial[i] = Float(3.1 * (d*d))
+                random[i] = Float(noise() + noise() + noise())
+            }
+            let reduced = Double(w)/1000
+            for i in random.indices {
+                let x = i % w
+                let horizontal = Double(random[x > 0 ? i-1 : i]) + Double(random[x+1 < w ? i+1 : i])
+                let neighbours = horizontal + Double(random[i >= w ? i-w : i]) + Double(random[i+w < w*h ? i+w : i])
+                texture[i] = Float(reduced * (Double(random[i])*0.69 + neighbours*0.18))
+            }
+            grain = texture
+            edge = radial
         }
+    }
+
+    init(rgba: [UInt8], width w: Int, height h: Int, texture: Texture? = nil) throws {
+        guard (1...1000).contains(w), (1...1000).contains(h), rgba.count == 4*w*h,
+              stride(from: 3, to: rgba.count, by: 4).allSatisfy({ rgba[$0] == 255 })
+        else { throw WorkshopRecipe.Failure.invalidFrame }
         width = w
         height = h
         pixels = rgba
-        var mask = [Float](repeating: 0, count: w*h)
-        var radial = mask, random = mask, texture = mask
-        var seed: UInt32 = 20261215
-        func noise() -> Double {
-            seed = seed &* 1664525 &+ 1013904223
-            return Double(seed) / 4294967296 - 0.5
+        if let texture, texture.width == w, texture.height == h {
+            self.texture = texture
+        } else {
+            self.texture = Texture(width: w, height: h)
         }
+    }
+
+    private func diffusion(enabled: Bool) -> ([Float], [Float]) {
+        let w = width, h = height
+        var mask = [Float](repeating: 0, count: w*h)
+        guard enabled else { return (mask, mask) }
         for i in mask.indices {
             let j = 4*i
-            guard rgba[j+3] == 255 else { throw WorkshopRecipe.Failure.invalidFrame }
-            let y = 0.2126 * Self.linear[Int(rgba[j])] + 0.7152 * Self.linear[Int(rgba[j+1])]
-                + 0.0722 * Self.linear[Int(rgba[j+2])]
+            let y = 0.2126 * Self.linear[Int(pixels[j])] + 0.7152 * Self.linear[Int(pixels[j+1])]
+                + 0.0722 * Self.linear[Int(pixels[j+2])]
             let t = Self.unit((y - 0.32) / 0.68)
             mask[i] = Float(t*t*(3-2*t))
-            let dx = (Double(i % w) + 0.5)/Double(w) - 0.5
-            let dy = (Double(i / w) + 0.5)/Double(h) - 0.5
-            let d = dx*dx + dy*dy
-            radial[i] = Float(3.1 * (d*d))
-            random[i] = Float(noise() + noise() + noise())
         }
-        let reduced = Double(w)/1000
-        for i in mask.indices {
-            let x = i % w
-            let horizontal = Double(random[x > 0 ? i-1 : i]) + Double(random[x+1 < w ? i+1 : i])
-            let neighbours = horizontal + Double(random[i >= w ? i-w : i]) + Double(random[i+w < w*h ? i+w : i])
-            texture[i] = Float(reduced * (Double(random[i])*0.69 + neighbours*0.18))
-        }
-        grain = texture
-        edge = radial
         var near = Self.scatter(mask, w, h, radius: max(1, Int((0.005*Double(w)).rounded())))
         var far = Self.scatter(mask, w, h, radius: max(1, Int((0.021*Double(w)).rounded())))
         for i in mask.indices {
@@ -66,8 +91,7 @@ struct WorkshopPrint: Sendable {
             near[i] = Float(0.86*a + 0.14*b)
             far[i] = Float(0.26*a + 0.74*b)
         }
-        tight = near
-        wide = far
+        return (near, far)
     }
 
     // Use the same tap order, replicated edges and Float storage as the web version.
@@ -126,6 +150,9 @@ struct WorkshopPrint: Sendable {
             p.flare == "Blue" ? (0.13,0.53,1) : p.flare == "Amber" ? (1,0.54,0.16) : (1,1,1)
         let boost = max(0,p.halation-100)/100
         let spill = boost*boost
+        let (tight, wide) = diffusion(enabled: p.halation != 0 || p.bloom != 0)
+        let edge = texture.edge, grain = texture.grain
+        let sepia = p.palette == "Sepia"
         for i in edge.indices {
             let j = 4*i
             let bloom = Double(wide[i])*p.bloom*0.0022
@@ -138,7 +165,7 @@ struct WorkshopPrint: Sendable {
             var mid = Double(curve[Self.index(y)]) * (1-Double(edge[i])*p.vignette*0.01)
             let scale = y > 0 ? sat*mid/y : 0
             var u = (r-y)*scale, v = (g-y)*scale, z = (b-y)*scale
-            if p.palette == "Sepia" { u = 0.225*mid; v = -0.027*mid; z = -0.395*mid }
+            if sepia { u = 0.225*mid; v = -0.027*mid; z = -0.395*mid }
             let hi = max(u,v,z), lo = min(u,v,z)
             var amount = mid+lo < 0 ? -mid/lo : 1
             let peak = mid+hi*amount

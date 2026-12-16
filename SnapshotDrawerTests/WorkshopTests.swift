@@ -30,6 +30,24 @@ import Testing
         #expect(trial.phase == .idle)
     }
 
+    @Test func finderTextureStaysIndependentOfTheSceneAndCrop() throws {
+        let recipe = try WorkshopRecipe(json: gumdrop().data)
+        let curve = WorkshopPrint.tone(recipe)
+        let texture = WorkshopPrint.Texture(width: 40, height: 30)
+        for (w, h, value) in [(40,30,24), (40,30,192), (30,40,128)] {
+            var pixels = [UInt8](repeating: UInt8(value), count: w*h*4)
+            for i in 0..<w*h { pixels[i*4+3] = 255 }
+            pixels.replaceSubrange(100..<140, with: repeatElement(UInt8(255), count: 40))
+            let fresh = try WorkshopPrint(rgba: pixels, width: w, height: h)
+            let reused = try WorkshopPrint(rgba: pixels, width: w, height: h, texture: texture)
+            #expect(reused.render(recipe, preparedCurve: curve) == fresh.render(recipe))
+            pixels[3] = 0
+            #expect(throws: WorkshopRecipe.Failure.invalidFrame) {
+                try WorkshopPrint(rgba: pixels, width: w, height: h, texture: texture)
+            }
+        }
+    }
+
     @Test func innerScreenUsesLensGravityInQuarterTurns() {
         for (angle, expected) in [(0,0), (89,90), (181,180), (-91,270), (359,0), (450,90)] {
             #expect(DeviceCamera.quarterTurn(CGFloat(angle), previous: nil) == CGFloat(expected))

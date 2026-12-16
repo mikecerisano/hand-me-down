@@ -1,6 +1,19 @@
 import CoreImage
 
 extension WorkshopRecipe {
+    /// Reuse the same quiet recordings as the corresponding built-in bodies.
+    var shutterSound: (clip: Clips.Clip, volume: Float) {
+        switch body {
+        case "Instant": (.instantEject, 0.55)
+        case "Toy": (.plasticShutter, 0.6)
+        case "Rangefinder": (.motorShutter, 0.55)
+        case "Cinema": (.marquee, 0.61)
+        case "Studio": (.sitter, 0.6)
+        case "VHS": (.camcorderShutter, 0.6)
+        default: (.digitalShutter, 0.6)
+        }
+    }
+
     var aspect: Double {
         switch frame {
         case "1:1": 1
@@ -23,7 +36,7 @@ extension PhotoRecord {
         // Only used for this print’s look sheet. Never add to the global catalog.
         return CameraSpec(body:.pointAndShoot,look:WorkshopLook(id:cameraID,recipe:recipe),
                           name:recipe.name,era:"Workshop",trait:recipe.palette + " · " + recipe.frame,
-                          shutterSound:(.digitalShutter,0.6),hasDateStamp:false,hasFlash:false)
+                          shutterSound:recipe.shutterSound,hasDateStamp:false,hasFlash:false)
     }
 
     var appliedSpec: CameraSpec {
@@ -57,7 +70,7 @@ struct WorkshopLook: Look {
     }
 
     // The finder already consumes CGImage. Avoid a second Core Image round trip per frame.
-    func processed(_ image: CIImage) -> CGImage? {
+    func processed(_ image: CIImage, texture: WorkshopPrint.Texture? = nil) -> CGImage? {
         let box = image.extent.integral
         guard box.width > 0, box.height > 0, max(box.width,box.height) <= 1002,
               let space = CGColorSpace(name: CGColorSpace.sRGB),
@@ -71,7 +84,7 @@ struct WorkshopLook: Look {
             ctx.draw(source, in:CGRect(x:0,y:0,width:w,height:h))
             return true
         }
-        guard drawn, let engine = try? WorkshopPrint(rgba:raw,width:w,height:h),
+        guard drawn, let engine = try? WorkshopPrint(rgba:raw,width:w,height:h,texture:texture),
               let provider = CGDataProvider(data: Data(engine.render(recipe, preparedCurve:liveCurve)) as CFData),
               let output = CGImage(width:w,height:h,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:w*4,space:space,
                                    bitmapInfo:CGBitmapInfo(rawValue:CGImageAlphaInfo.noneSkipLast.rawValue),

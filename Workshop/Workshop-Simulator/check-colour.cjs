@@ -1,10 +1,14 @@
 const fs=require('node:fs'),cp=require('node:child_process'),engine=require('./Bridge/Web/look.js');
-const root='App/SnapshotDrawer/Workshop/';
+// --app exercises the actual finder with a checked-in fixture, so a fresh
+// checkout can compare it to the editor without a simulator export.
+const app=process.argv.includes('--app');
+const root=app?'../../SnapshotDrawer/Workshop/':'App/SnapshotDrawer/Workshop/';
 const source=['WorkshopRecipe','Flare','WorkshopPrint'].map(name=>fs.readFileSync(root+name+'.swift','utf8')).join('\n');
-const sample=JSON.parse(fs.readFileSync('Checks/Recovered/HandMeDown-Camera-93fabbdc.json'));
-const wide=JSON.parse(fs.readFileSync('Checks/Recovered/HandMeDown-Camera-540b0e5c.json'));
+const sample=JSON.parse(fs.readFileSync(app?'../../SnapshotDrawerTests/Fixtures/gumdrop.json':'Checks/Recovered/HandMeDown-Camera-93fabbdc.json'));
+const wide=app?{...sample,frame:'2.39:1',streak:90}:JSON.parse(fs.readFileSync('Checks/Recovered/HandMeDown-Camera-540b0e5c.json'));
 const cases=[sample,wide,{...sample,streak:100,span:100,flare:'Amber',halation:200,shadows:100,highlights:-100},
  {...sample,streak:0,exposure:-20,contrast:100,bloom:0,halation:0,grain:0}];
+if(app)cases.push({...sample,palette:'Sepia',bloom:0}, {...sample,palette:'Silver',halation:0,grain:100});
 const tests=cases.map((p,idx)=>{
  const w=64,h=idx===1?27:64;
  const raw=Buffer.alloc(w*h*4);
@@ -24,6 +28,9 @@ for (w,h,encoded,bytes,expected) in cases {
  let cached=WorkshopPrint.tone(recipe)
  let result=print.render(recipe,preparedCurve:cached)
  precondition(result==print.render(recipe))
+ ${app?`let texture=WorkshopPrint.Texture(width:w,height:h)
+ let finder=try WorkshopPrint(rgba:Array(Data(base64Encoded:bytes)!),width:w,height:h,texture:texture)
+ precondition(result==finder.render(recipe,preparedCurve:cached))`:''}
  let diff=zip(result,Data(base64Encoded:expected)!).map { abs(Int($0)-Int($1)) }
  Swift.print(recipe.name,w,h,"peak",diff.max()!,"of 255","changed channels",diff.filter{$0 != 0}.count)
  precondition(diff.max()!<=1)
