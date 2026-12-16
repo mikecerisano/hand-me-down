@@ -247,7 +247,7 @@ struct WorkshopPanel: UIViewControllerRepresentable {
                 guard presentedViewController == nil, let scene = view.window?.windowScene,
                       let shell = try? WorkshopShell(payload) else {replyHandler(nil,"Camera unavailable");return}
                 owner.trial.begin(owner.slot)
-                let screen = WorkshopCapture(shell:shell,library:owner.library,scene:scene,trial:owner.trial) { [weak self] destination in
+                let screen = WorkshopCapture(shell:shell,library:owner.library,scene:scene,trial:owner.trial) { [weak self] destination, saveFailed in
                     guard let self, !self.recovery.exited, !self.recovery.leavingForDrawer else {return}
                     self.recovery.leavingForDrawer = destination == .drawer
                     self.dismiss(animated:true) { [weak self] in
@@ -255,7 +255,8 @@ struct WorkshopPanel: UIViewControllerRepresentable {
                         self.owner.trial.end(self.owner.slot)
                         if destination == .drawer {self.route(self.recovery.exit(drawer:true));return}
                         if self.recovery.terminated {self.restoreIfNeeded();return}
-                        self.web.callAsyncJavaScript("finishLive(review)", arguments:["review":destination == .review],
+                        self.web.callAsyncJavaScript("finishLive(review, saveFailed)",
+                                                     arguments:["review":destination == .review, "saveFailed":saveFailed],
                                                      in:nil, in:.page, completionHandler:nil)
                     }
                 }

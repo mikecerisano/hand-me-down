@@ -147,7 +147,7 @@ struct WorkshopCapture: View {
     let library: PhotoLibrary
     let scene: UIWindowScene
     let trial: HingeRouting
-    let leave: (Destination) -> Void
+    let leave: (Destination, Bool) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var leaving = false
     // This UIHostingController is presented by UIKit. It has its own SwiftUI
@@ -167,6 +167,7 @@ struct WorkshopCapture: View {
     @State private var error: String?
     @State private var status = "Starting camera…"
     @State private var saved = false
+    @State private var saveFailed = false
     @State private var switching = false
     @State private var flipping = false
     @State private var zoomTarget: CGFloat?
@@ -201,7 +202,7 @@ struct WorkshopCapture: View {
                     Text(shell.recipe.name).font(.subheadline.bold()).lineLimit(1)
                     Spacer()
                     Text("Open to edit").font(.footnote)
-                }.padding(.horizontal, 10)
+                }.padding(.horizontal, 10).padding(.top, 5)
             } else {
                 HStack {
                     Button { close(.edit) } label: {
@@ -369,7 +370,24 @@ struct WorkshopCapture: View {
             cameraStarts += 1
             #endif
             try Task.checkCancellation()
-            if front { try await camera.setFront(true) }
+            // A new session starts on the rear camera. Don't trap Retry in
+            // a loop when the previous front lens can't be restored.
+            var fellBackToRear = false
+            if front {
+                do {
+                    #if DEBUG && targetEnvironment(simulator)
+                    if UserDefaults.standard.bool(forKey: "workshopFailRestore") { throw DeviceCameraError.noCamera }
+                    #endif
+                    try await camera.setFront(true)
+                } catch {
+                    try Task.checkCancellation()
+                    front = false
+                    flash = false
+                    zoom = 1
+                    fellBackToRear = true
+                }
+            }
+            try Task.checkCancellation()
             zoom = (try? await applyZoom(zoom, to: camera)) ?? zoom
             focusLocked = false
             // Session interruptions can stop callbacks without closing the stream.
@@ -400,6 +418,11 @@ struct WorkshopCapture: View {
                         #else
                         status="Tap the shutter"
                         #endif
+                        if fellBackToRear {
+                            status = "Front camera unavailable. Using rear camera."
+                            fellBackToRear = false
+                        }
+                        if saveFailed { status = "Last photo didn’t save. Tap the shutter to try again." }
                     }
                     lastFrame=clock.now
                     if error != nil {error=nil}
@@ -418,7 +441,7 @@ struct WorkshopCapture: View {
     }
 
     private func take() {
-        guard let source, !busy, !switching, !saved, active, display.ready, error == nil else {return}
+        guard let source, canShoot else {return}
         busy=true
         Feedback.workshopShutter(shell.recipe)
         status="Developing…"
@@ -428,9 +451,16 @@ struct WorkshopCapture: View {
             defer {busy=false;protection.end()}
             do {
                 let original=try await source.capture(flash:flash)
+                #if DEBUG && targetEnvironment(simulator)
+                if UserDefaults.standard.bool(forKey: "workshopFailSave") {
+                    try await Task.sleep(for: .seconds(3))
+                    throw LibraryError.writeFailed
+                }
+                #endif
                 let record=try await library.add(original:original.data,fileExtension:original.fileExtension,
                     capturedAt:when,cameraID:"workshop."+revision.id,flashFired:original.flashFired,
                     dateStampOn:false,workshopData:revision.data)
+                saveFailed = false
                 try? await library.numberPrint(record.id)
                 let url=await library.originalURL(for:record)
                 printImage=await Thumbnailer().render(record:record,originalAt:url,longEdge:1000,from:1000)
@@ -443,8 +473,12 @@ struct WorkshopCapture: View {
                 status=printImage == nil ? "Saved. Open the drawer to view." : "In your drawer"
                 UIAccessibility.post(notification:.announcement,argument:status)
             } catch {
+                saveFailed = true
                 if active { Feedback.error() }
                 status="Couldn’t save. Tap the shutter to retry."
+                if active && trial.phase != .returning {
+                    UIAccessibility.post(notification: .announcement, argument: status)
+                }
             }
         }
     }
@@ -455,7 +489,7 @@ private extension WorkshopCapture {
         guard !busy, !switching, !leaving else { return }
         leaving = true
         cancelTimer()
-        leave(destination)
+        leave(destination, saveFailed)
     }
 
     func part(_ control: WorkshopShell.Control, scale: CGFloat) -> some View {

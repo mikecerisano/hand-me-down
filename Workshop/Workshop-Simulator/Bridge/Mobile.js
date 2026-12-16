@@ -6,8 +6,9 @@ backToBag.id="returnBag";document.querySelector("header").prepend(backToBag);
 const test=button(document.querySelector("header .actions"),"Try",()=>shootCamera());
 test.id="testCamera";$("addBag").before(test);
 let locked=false;
-function finishLive(review){
+function finishLive(review,saveFailed=false){
  test.focus({preventScroll:true});
+ if(saveFailed)say("Your last photo didn’t save. Tap Try to take it again.");
  if(review)requestReview(model)
 }
 function tileFor(p){

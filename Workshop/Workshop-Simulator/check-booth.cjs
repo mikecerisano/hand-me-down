@@ -21,7 +21,7 @@ function editor(){
       }
     }}}},
     button:(_,label,onclick)=>({onclick,focus(){calls.push("focus "+label)}}),
-    requestReview(){calls.push("consent")},say(){},controls(){},
+    requestReview(){calls.push("consent")},say(message){env.notice=message},controls(){},
     sample:"pier",source:null,chooseImage(){calls.push("editor sample");env.source={}},
     json:()=>JSON.stringify(env.model)
   });
@@ -36,6 +36,10 @@ function editor(){
   assert.deepEqual(saved.calls,["live","editor sample"]);
   saved.finishLive(false);
   assert.equal(saved.calls.at(-1),"focus Try");
+  assert.equal(saved.notice,undefined);
+  saved.finishLive(false,true);
+  assert.match(saved.notice,/last photo didn’t save/);
+  assert.equal(saved.calls.filter(v=>v==="live").length,1);
   const draft=editor();
   await draft.bootMobile(recovered,"",true);
   assert.deepEqual(draft.calls,["editor sample"]);

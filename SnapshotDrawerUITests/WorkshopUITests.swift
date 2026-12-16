@@ -135,7 +135,7 @@ final class WorkshopUITests: XCTestCase {
     func testNativeCapture() {
         continueAfterFailure=false
         let app=XCUIApplication()
-        app.launchArguments=["-library",UUID().uuidString,"-padDrawer","YES","-hinge","absent","-bagFirst","YES","-workshopTest","live","-workshopTrace","YES"]
+        app.launchArguments=["-library",UUID().uuidString,"-padDrawer","YES","-hinge","absent","-bagFirst","YES","-workshopTest","live","-workshopTrace","YES","-workshopFailRestore","YES"]
         app.launch()
         defer {app.terminate()}
         let shutter=app.buttons["workshop-shutter"]
@@ -158,6 +158,8 @@ final class WorkshopUITests: XCTestCase {
         XCTAssertTrue(shutter.wait(for:\.isEnabled,toEqual:true,timeout:12))
         #if targetEnvironment(simulator)
         XCTAssertEqual(shutter.value as? String, "Session 1")
+        tap(flip)
+        XCTAssertTrue(control(app,"Front camera").waitForExistence(timeout:8))
         #endif
         // Exercise a quick repeat followed by a longer review. The camera
         // must wake up again even after its short idle timeout has passed.
@@ -171,6 +173,8 @@ final class WorkshopUITests: XCTestCase {
         expectLive(app)
         #if targetEnvironment(simulator)
         XCTAssertEqual(shutter.value as? String, "Session 2")
+        XCTAssertTrue(control(app,"Front camera unavailable. Using rear camera.").waitForExistence(timeout:5))
+        XCTAssertFalse(flip.isSelected)
         #endif
         tap(app.buttons["workshop-play"])
         XCTAssertTrue(shutter.waitForNonExistence(timeout:12))
@@ -274,6 +278,22 @@ final class WorkshopUITests: XCTestCase {
         app.launch()
         defer { app.terminate() }
         tryCameraAcrossFold(app) { _ in self.tap(app.buttons["simulate-hinge"]) }
+    }
+
+    func testFailedSaveFollowsTheFoldBackToTheEditor() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-library", UUID().uuidString, "-hinge", "open", "-bagFirst", "YES",
+                               "-testTrialHinge", "YES", "-workshopFailSave", "YES", "-workshopTest", "live"]
+        app.launch()
+        defer { app.terminate() }
+        expectLive(app)
+        tap(app.buttons["simulate-hinge"])
+        XCTAssertTrue(app.staticTexts["workshop-cover"].waitForExistence(timeout: 12))
+        tap(app.buttons["workshop-shutter"])
+        tap(app.buttons["simulate-hinge"])
+        XCTAssertTrue(control(app, "Your last photo didn’t save. Tap Try to take it again.").waitForExistence(timeout: 16))
+        XCTAssertTrue(control(app, "Try").isHittable)
     }
 
     private func tryCameraAcrossFold(_ app: XCUIApplication, setClosed: (Bool) -> Void) {
