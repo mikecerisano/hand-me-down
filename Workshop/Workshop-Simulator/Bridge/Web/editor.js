@@ -154,7 +154,7 @@ function choices(key,title,preview=false){
   if((key==="body"||key==="palette")&&$("reviews")){
     const heading=item("div",desk,undefined,"galleryShortcut");
     item("h2",heading,title);
-    button(heading,"Browse gallery",()=>window.openGallery())
+    button(heading,"Community cameras",()=>window.openGallery())
   }else item("h2",desk,title);
   const row=item("div",desk,undefined,"grid");
   row.setAttribute("role","group");row.setAttribute("aria-label",title);

@@ -48,6 +48,44 @@ final class WorkshopUITests: XCTestCase {
         XCTAssertTrue(control(app, "Lens").waitForExistence(timeout: 15))
     }
 
+    func testCommunityFromBagAndSubmitFromEditor() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-library", UUID().uuidString, "-padDrawer", "YES", "-hinge", "absent", "-bagFirst", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["open-community"].waitForExistence(timeout:25))
+        photo("Camera bag shortcuts")
+        tap(app.buttons["open-community"],timeout:25)
+        let gallery = app.webViews.firstMatch
+        XCTAssertTrue(gallery.waitForExistence(timeout:20))
+        XCTAssertTrue(control(app, "Community cameras").waitForExistence(timeout:15))
+        // WebKit can expose the heading before it has painted the first card.
+        let cover = gallery.buttons.matching(NSPredicate(format:"label BEGINSWITH 'Use ' AND label != 'Use look'")).firstMatch
+        XCTAssertTrue(cover.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        photo("Community cameras")
+        tap(control(app, "Close ×"))
+        XCTAssertTrue(gallery.waitForNonExistence(timeout:12))
+        XCTAssertFalse(app.buttons["resume-design"].firstMatch.exists)
+
+        tap(app.buttons["open-workshop"])
+        tap(control(app,"Lens"),timeout:25)
+        tap(control(app,"Amber"))
+        XCTAssertTrue(control(app,"My Cameras").isHittable)
+        photo("Editor toolbar")
+        tap(control(app,"Submit to gallery"))
+        XCTAssertTrue(app.buttons["Submit camera"].firstMatch.waitForExistence(timeout:8))
+        photo("Review consent")
+        tap(control(app,"Cancel"))
+        XCTAssertTrue(control(app,"Try").isHittable)
+        tap(control(app,"‹ Bag"))
+        tap(app.buttons["resume-design"].firstMatch,timeout:12)
+        tap(control(app,"Lens"),timeout:30)
+        let restored = control(app,"Amber")
+        XCTAssertTrue(restored.waitForExistence(timeout:8))
+        XCTAssertTrue(restored.isSelected || (restored.value as? String) == "1")
+    }
+
     func testHandmade() throws {
         continueAfterFailure=false
         let app = XCUIApplication()

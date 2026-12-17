@@ -27,7 +27,8 @@
         if(action==="add"&&!contains(p))saved.unshift({recipe:Recipe.check(p)});
         if(action==="remove")saved=saved.filter(row=>canonical(row.recipe)!==canonical(p))
       }
-      $("bagOpen").textContent=saved.length?"Saved ("+saved.length+")":"Saved";
+      // A changing count must not push Submit off the phone toolbar.
+      if(!native)$("bagOpen").textContent=saved.length?"Saved ("+saved.length+")":"Saved";
       if(dialog.open&&!reviewing)draw();
       if(action==="add"){
         // The person may be editing another camera by the time the write returns.
@@ -88,6 +89,7 @@
     if(result.error)throw Object.assign(Error(result.error),{notice:result.error,rejected:result.rejected,missing:result.missing});
     return result
   }
+  const reviewsPath=native?"My Cameras → Reviews":"Saved → Reviews";
   const labels={pending:"Submitted for review",approved:"In the gallery",returned:"Changes requested",removed:"Removed from the gallery"};
   function decision(r){return (labels[r.state]||"Check again later")+(r.reason?" · "+r.reason:"")+(r.state==="returned"?" · Edit a copy before submitting again.":"")}
   function published(p){
@@ -114,7 +116,7 @@
     }
     const credit=p.by?" and credit “"+p.by+"”":"";
     decide("Submit "+p.name+" for review?",
-      "Send this camera’s name, body, settings"+credit+" for private review. Photos and location stay here. If approved, the design and any credit become public. By submitting, you confirm it’s your work and allow others to use and adapt it if approved. Check Saved → Reviews on this device for feedback.",
+      "Only your camera recipe goes to review. It includes the name, body and settings"+credit+". Photos and location stay here. If approved, your design and credit appear in the community gallery. By submitting, you confirm it’s your work and let others use and adapt it once published. Check "+reviewsPath+" for feedback.",
       "Submit camera",async()=>{
         if(submitting)return;
         submitting=true;
@@ -122,7 +124,7 @@
           if(native&&!dialog.open&&!await keepDesign()){message("Save your design before submitting.");return}
           message("Sending camera…");
           const token=await receiptFor(recipe);
-          if(token==="full"){message("Saved → Reviews is full. Save a copy and remove an old receipt first.");return}
+          if(token==="full"){message(reviewsPath+" is full. Save a copy and remove an old receipt first.");return}
           let result;
           try{result=await service("submit",{recipe,token})}
           catch(e){
@@ -131,9 +133,9 @@
             throw e
           }
           await updateReceipt("confirmReceipt",token,{recipe});
-          message(p.name+" · "+decision(result))
+          message(p.name+" · "+decision(result)+(result.state==="pending"?" · Check "+reviewsPath+" for updates.":""))
         }catch(e){
-          message(e.name==="QuotaExceededError"?"Browser storage is full. Back up your designs and free space in Saved → Reviews.":e.notice||"Couldn’t confirm submission. Check Saved → Reviews or retry on this device.")
+          message(e.name==="QuotaExceededError"?"Browser storage is full. Back up your designs and free space in "+reviewsPath+".":e.notice||"Couldn’t confirm submission. Check "+reviewsPath+" or retry on this device.")
         }
         finally{submitting=false}
       })
@@ -142,6 +144,7 @@
   let tab=0;
   async function reviews(){
     const current=++tab;
+    $("bagTitle").textContent="Submission reviews";
     reviewing=true;browsing=false;notice.textContent="";
     if(picker)picker.bar.hidden=true;
     pressed($("reviews"),true);pressed($("mine"),false);pressed($("catalog"),false);
@@ -194,20 +197,29 @@
       }
     }catch{message("Couldn’t read your receipts.")}
   }
-  let loading;
+  let loading, galleryEmpty=false;
+  function galleryHelp(){
+    const hint=dialog.returnValue==="bag"?
+      "Tap a camera to edit a copy, try it live or add it to your bag.":
+      "Choose “Use look” to keep your body and framing.";
+    return galleryEmpty?"No community cameras yet. Be the first to share yours!":hint
+  }
   async function browse(){
     const current=++tab;
-    page=0;browsing=true;checking=true;offline=false;draw();
+    page=0;browsing=true;galleryEmpty=false;checking=true;offline=false;draw();
     try{
       loading??=service("community").finally(()=>{loading=null});
       const {items}=await loading;
       if(tab!==current||!dialog.open)return;
       const fresh=CameraGallery.readable(items);
+      // An offline, filtered or newer-format catalogue isn't an empty gallery.
+      galleryEmpty=items.length===0;
       // A published recipe is immutable. Keep focused buttons and in-flight
       // taps attached when a background refresh returns the same cards.
       if(fresh.length===community.length&&fresh.every(({id,adds,downloads},i)=>
         id===community[i].id&&adds===community[i].adds&&downloads===community[i].downloads)){
         checking=false;
+        if(galleryEmpty)updateHelp();
         if(notice.textContent==="Checking for community cameras…")notice.textContent="";
         return
       }
@@ -229,25 +241,29 @@
       });
       else if(next.flare)next.streak=0;
       const recipe=Recipe.check(Recipe.withGrain(next,p.grainStyle,p.grainSize,p.roughness));
-      dialog.close();panel="Film";proof=true;set(recipe);
+      dialog.close("edit");panel="Film";proof=true;set(recipe);
       say("Applied the look from "+p.name+".")
     }catch(e){message(e.message)}
   }
   async function use(p,preview=true){
     if(blocked())return false;
-    dialog.close();panel="Body";proof=false;
+    dialog.close("edit");panel="Body";proof=false;
     if(native){if(!await switchDesign(p,preview))return false}
     else set(Recipe.check(p));
     if(!matchMedia("(max-width:820px)").matches)say("Loaded "+p.name+". Undo restores your previous camera.");
     return true
   }
-  function draw(){
-    reviewing=false;notice.textContent="";
-    pressed($("reviews"),false);pressed($("mine"),!browsing);pressed($("catalog"),browsing);
-    $("bagHelp").textContent=(browsing?"Choose “Use look” to keep your body and framing.":native?
+  function updateHelp(){
+    $("bagHelp").textContent=(browsing?galleryHelp():native?
       "Private on this device. Changes create a new copy when you add them to your bag.":
       "This bag lasts until you reload the page. Save a recipe file to keep it.")+
       (skipped?" "+skipped+" unreadable file(s) left untouched.":"");
+  }
+  function draw(){
+    reviewing=false;notice.textContent="";
+    $("bagTitle").textContent=browsing?"Community cameras":"My Cameras";
+    pressed($("reviews"),false);pressed($("mine"),!browsing);pressed($("catalog"),browsing);
+    updateHelp();
     releaseCanvases(shelf);shelf.replaceChildren();
     if(!picker&&browsing){
       picker=CameraGallery.picker($("bagHelp").parentNode,reason=>{
@@ -275,7 +291,7 @@
       const empty=item("div",shelf,undefined,"empty");
       item("h3",empty,"Your first camera starts here.");
       item("p",empty,"Add the camera on your workbench or try one from the Workshop.");
-      button(empty,"Browse the Workshop",browse);
+      button(empty,"Browse community cameras",browse);
       return
     }
     const count=9;
@@ -298,7 +314,7 @@
       }
       item("h3",card,p.name);if(p.by)item("p",card,"By "+p.by);
       item("p",card,[p.body,p.frame,p.palette,...(p.grainStyle&&p.grain?[p.grainStyle+" grain"]:[]),...(id&&!browsing&&entries.some(e=>e.recipe!==p&&e.recipe.name===p.name)?[id.slice(0,6)]:[])].join(" · "));
-      if(browsing&&id.startsWith("c-"))item("p",card,CameraGallery.caption(row));
+      if(browsing)item("p",card,id.startsWith("c-")?CameraGallery.caption(row):"Workshop starter");
       const actions=item("div",card);
       button(actions,native?"Try":"Use camera",async()=>{if(await use(p)&&native)shootCamera()});
       if(browsing){
@@ -321,11 +337,21 @@
     if(blocked()||!image)return;
     tab++;page=0;browsing=false;draw();dialog.showModal()
   };
-  window.openGallery=()=>{
+  window.openGallery=async(fromBag=false)=>{
+    // A cold launch from the native bag can beat the initial list response.
+    // Wait for saved IDs, but show bundled starters while the network loads.
+    if(fromBag)await initialList;
     if($("bagOpen").disabled||blocked()||!image)return;
+    dialog.returnValue=native&&fromBag?"bag":"";
     browse();dialog.showModal();dialog.scrollTop=0
   };
-  dialog.onclose=()=>{if(!dialog.open){tab++;releaseCanvases(shelf);shelf.replaceChildren()}};
+  dialog.onclose=()=>{
+    if(dialog.open)return;
+    tab++;releaseCanvases(shelf);shelf.replaceChildren();
+    // Only a plain dismissal goes back to the native bag. Choosing a
+    // camera or borrowing a look continues in the Workshop.
+    if(dialog.returnValue==="bag")exitWorkshop("leave")
+  };
   $("bagDone").onclick=()=>dialog.close();
   $("reviews").onclick=reviews;
   $("mine").onclick=()=>{tab++;page=0;browsing=false;draw()};
@@ -336,5 +362,5 @@
     try{const p=Recipe.check(model);return change("add",p)}catch(e){say(e.message)}
   };
   $("addBag").disabled=$("bagOpen").disabled=true;
-  change("list").finally(()=>{$("addBag").disabled=$("bagOpen").disabled=false})
+  const initialList=change("list").finally(()=>{$("addBag").disabled=$("bagOpen").disabled=false})
 })();

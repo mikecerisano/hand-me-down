@@ -36,6 +36,7 @@ const review=context.window.requestReview;
  review(recipe);
  assert(!$("okChoice").disabled);
  assert($("decision").open);
+ assert.match($("decisionCopy").textContent,/My Cameras → Reviews/);
  assert.match($("decisionCopy").textContent,/Sample \+ maker/);
  $("cancelChoice").onclick();
  assert(!$("decision").open);

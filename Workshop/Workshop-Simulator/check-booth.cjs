@@ -13,7 +13,7 @@ function editor(){
   const env=vm.createContext({
     $,Recipe,calls,clearTimeout,model:null,recipeTicket:0,blocked:()=>false,
     document:{addEventListener(){},querySelector:$,fonts:{ready:Promise.resolve()}},
-    window:{addEventListener(){},webkit:{messageHandlers:{workshop:{
+    window:{addEventListener(){},openGallery:async direct=>calls.push("gallery "+direct),webkit:{messageHandlers:{workshop:{
       async postMessage(data){
         calls.push(data.action);
         if(data.action==="draft"&&env.reject)throw Error("write failed");
@@ -31,6 +31,18 @@ function editor(){
 }
 
 (async()=>{
+  const community=editor();
+  community.model=JSON.parse(recovered);
+  await community.bootMobile("","",false,true);
+  assert.deepEqual(community.calls,["editor sample","gallery true"]);
+  const editing=editor();
+  await editing.bootMobile(recovered,"",true);
+  editing.blocked=()=>true;
+  editing.$("submitDesign").onclick();
+  assert.deepEqual(editing.calls,["editor sample"]);
+  editing.blocked=()=>false;
+  editing.$("submitDesign").onclick();
+  assert.deepEqual(editing.calls,["editor sample","consent"]);
   const saved=editor();
   await saved.bootMobile(recovered,"");
   assert.deepEqual(saved.calls,["live","editor sample"]);

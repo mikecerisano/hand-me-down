@@ -101,6 +101,7 @@ struct WorkshopPanel: UIViewControllerRepresentable {
     var camera: HandmadeCamera?
     let slot:UUID
     var resume: Bool
+    let gallery: Bool
     let editorFolds: Int
     var exit: (Bool)->Void
     func makeUIViewController(context:Context) -> Controller { Controller(owner:self) }
@@ -206,10 +207,11 @@ struct WorkshopPanel: UIViewControllerRepresentable {
             let notice = "Workshop restarted. Check your last changes."
             web.callAsyncJavaScript("""
                 if (sourceID) window.gallerySource={id:sourceID,recipe:JSON.parse(sourceRecipe)};
-                await bootMobile(recipe,mode,resume); if (notice) say(notice); return true
+                await bootMobile(recipe,mode,resume,gallery); if (notice) say(notice); return true
                 """,
                 arguments:["sourceID":owner.camera?.communityID ?? "", "sourceRecipe":owner.camera?.json ?? "",
                            "recipe":recipe,"mode":mode,"resume":restoring || owner.resume,
+                           "gallery":owner.gallery && !restoring,
                            "notice":restoring ? notice : ""],in:nil,in:.page){ result in
                 FileHandle.standardError.write(Data("Workshop test finished in \(Date().timeIntervalSince(self.start)) s\n".utf8))
                 if case .failure(let error)=result {FileHandle.standardError.write(Data("Workshop load error \(error)\n".utf8))}

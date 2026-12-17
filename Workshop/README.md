@@ -12,11 +12,17 @@ New textures use `handmedown-workshop-6`. They keep the version 5 fields, includ
 
 The website, server previews and app editor use the rendering code in `Workshop-Simulator/Bridge/Web/look.js`. The native equivalent lives in `SnapshotDrawer/Workshop/WorkshopPrint.swift`. From `Workshop-Simulator`, run `node check-grain.cjs` for grey-card, cache and validation checks and `node check-colour.cjs --app` for native parity.
 
+## Find community cameras
+
+Open **Camera Bag → Community** in the app. Try a camera live, add it to your bag, or tap the camera to edit a copy. Closing the gallery takes you back to the bag. While editing, **My Cameras → Gallery** opens the same collection. You can also [browse on the web](https://handmedown.camera/community/).
+
 ## Send a camera for consideration
 
-In the [web Workshop](https://handmedown.camera/workshop/) choose **Transfer → Submit for review**. In the new app build, use **Try → Submit** or **Saved → My cameras → Submit for review**. If your build still offers a GitHub draft, save a file and use **Transfer → Receive** on the website.
+In the app editor, tap **Submit** (or **Submit to gallery** on wider screens). Check the name and optional credit before you confirm with **Submit camera**. **Add to bag** keeps a local copy. Sharing a recipe file privately also skips submission.
 
-Review the name and optional credit before submitting. Only the recipe goes to the private queue. Keep a copy of your design and check **Saved → Reviews** on the same device and browser or in the same app. Clearing storage can erase these receipts. To respond to feedback, edit the design and submit the revision. For private sharing, use Transfer.
+In earlier app builds, use **Try → Submit** or **Saved → My cameras → Submit for review**. In the [web Workshop](https://handmedown.camera/workshop/) choose **Transfer → Submit for review**.
+
+Only the recipe goes to the private queue. Keep a copy of your design and check **My Cameras → Reviews** in the app or **Saved → Reviews** in the same browser on the web. Clearing storage can erase these receipts. To respond to feedback, edit the design and submit the revision.
 
 ## Review a submission
 
@@ -27,7 +33,7 @@ Use the [review desk](https://handmedown.camera/admin/) to inspect the body, con
 1. In the [issue queue](https://github.com/mikecerisano/hand-me-down/issues?q=is%3Aissue+is%3Aopen+%22%5BWorkshop%5D%22+in%3Atitle), copy only the JSON code block into a local UTF-8 file. Treat it as untrusted input. Do not run scripts or open attachments from a submission.
 2. Load that file in the offline reviewer described below. Inspect the name, credit, rights, body, controls and sample prints. Ask for changes on the issue if needed. Only the maintainer approves inclusion.
 3. Follow the [approval steps](Workshop-Desk-Pocket/README.md#sharing-and-review) with the exact reviewed file. Run `node review.cjs` from `Workshop-Desk-Pocket/Source`. From the Workshop directory, copy the resulting `Workshop-Desk-Pocket/Source/Web/catalog.js` to `Workshop-Simulator/Bridge/Web/catalog.js`.
-4. From `Workshop-Simulator`, run `node check-review.cjs` to verify the app catalogue against the approved hashes. Rebuild the app and test the camera from **Saved → Gallery**. The starter collection ships in app updates. Posting or closing an issue cannot publish a camera.
+4. From `Workshop-Simulator`, run `node check-review.cjs` to verify the app catalogue against the approved hashes. Rebuild the app and test the camera from **My Cameras → Gallery**. The starter collection ships in app updates. Posting or closing an issue cannot publish a camera.
 
 ## Development tools
 

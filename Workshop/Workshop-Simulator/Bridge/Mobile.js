@@ -5,6 +5,7 @@ const backToBag=button(document.querySelector("header"),"‹ Bag",()=>exitWorksh
 backToBag.id="returnBag";document.querySelector("header").prepend(backToBag);
 const test=button(document.querySelector("header .actions"),"Try",()=>shootCamera());
 test.id="testCamera";$("addBag").before(test);
+$("submitDesign").onclick=()=>{if(!blocked())requestReview(model)};
 let locked=false;
 function finishLive(review,saveFailed=false){
  test.focus({preventScroll:true});
@@ -21,7 +22,7 @@ function tileFor(p){
  Surface(tile,p,finder);
  return tile.toDataURL("image/png").split(",")[1]
 }
-async function bootMobile(recipe,mode,resume=false){
+async function bootMobile(recipe,mode,resume=false,gallery=false){
  const wait=ms=>new Promise(r=>setTimeout(r,ms));
  const opening=$("opening");
  const main=document.querySelector("main"),head=document.querySelector("header");
@@ -39,14 +40,15 @@ async function bootMobile(recipe,mode,resume=false){
    await document.fonts.ready;
    for(let i=0;i<240&&!source;i++)await wait(50);
    if(!source)throw Error("Missing sample");
-   if(!mode)armDesign();
+   if(!mode||gallery)armDesign();
+   if(gallery)await window.openGallery(true);
    opening.hidden=true;
    main.inert=head.inert=false
  }catch(e){
    opening.querySelector("span").textContent="Couldn’t open this camera. Your saved designs are safe.";
    throw e
  }
- if(recipe)return;
+ if(recipe||gallery)return;
  if(!mode)return;
  const example=approvedSamples[mode==="wide"?0:mode==="layout"?1:2].recipe;
  set(Recipe.check(example));

@@ -17,6 +17,13 @@ struct CameraBagHeader: View {
             .accessibilityIdentifier("open-workshop")
             .accessibilityHint("Design a camera, preview a sample, then try it live.")
     }
+    private var community: some View {
+        Button("COMMUNITY") { workshopRouter.open(camera: nil, gallery: true) }
+            .buttonStyle(LabelTape(tape: .blue, size: 13, lean: 0.6, minimumHitHeight: 44))
+            .accessibilityIdentifier("open-community")
+            .accessibilityLabel("Community cameras")
+            .accessibilityHint("Browse cameras, try them live or add them to your bag.")
+    }
     private var done: some View {
         Button("DONE") { close() }
             .buttonStyle(LabelTape(tape: .green, size: 14, lean: 0.8, minimumHitHeight: 44))
@@ -25,10 +32,10 @@ struct CameraBagHeader: View {
         VStack(alignment:.leading,spacing:8) {
             // Leave room for the shelf drop target on shallow screens.
             ViewThatFits(in: .horizontal) {
-                HStack { title; Spacer(); workshop; done }
+                HStack { title; Spacer(); workshop; community; done }
                 VStack(alignment: .leading, spacing: 4) {
                     HStack { title; Spacer(); done }
-                    workshop
+                    HStack { workshop; community }
                 }
             }
             if !saved.isEmpty {

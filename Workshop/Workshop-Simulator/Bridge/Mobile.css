@@ -1,8 +1,14 @@
 html,body{height:100%;-webkit-text-size-adjust:100%}
 body{padding:0}
-#returnBag{background:#e3eae0;color:#124b40;font-size:15px}
+#returnBag{white-space:nowrap;background:#e3eae0;color:#124b40;font-size:15px}
 header{gap:6px}
 #testCamera{background:#175144;color:#fff}
+#submitDesign{background:#ffce60;color:#34290f;white-space:nowrap}
+header .actions button,#returnBag{min-width:44px}
+@media(max-width:540px){
+ #submitDesign span{display:none}
+ header .actions{gap:3px}
+}
 @media(max-width:1099px){
  header h1{display:none}
  header .actions{margin-left:auto}
@@ -11,7 +17,15 @@ header{gap:6px}
  header{padding:6px 8px}
  header .actions button,#returnBag,#bagOpen,#addBag{font-size:13px;min-height:40px;padding:9px 7px}
 }
-@media(max-width:364px){header .actions{gap:0}header .actions button,#returnBag,#bagOpen,#addBag{padding-inline:5px;font-size:12px}}
+@media(max-width:414px){
+ #bagOpen,#addBag{white-space:normal;max-width:66px;line-height:14px;padding:6px 3px}
+}
+@media(max-width:364px){
+ header{padding-inline:4px;gap:2px}
+ header .actions{gap:2px}
+ header .actions button,#returnBag,#bagOpen,#addBag{padding-inline:3px;font-size:12px}
+ #bagOpen,#addBag{max-width:58px}
+}
 #opening{position:fixed;inset:0;display:grid;place-content:center;justify-items:center;gap:12px;z-index:120;color:#fdf9ee;background:#102922}
 #opening strong{font-size:26px;letter-spacing:-1px}
 #opening span{text-align:center;padding-inline:20px}

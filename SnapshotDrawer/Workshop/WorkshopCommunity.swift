@@ -130,6 +130,7 @@ actor WorkshopCommunity {
         let id: UUID
         let camera: HandmadeCamera?
         let resume: Bool
+        let gallery: Bool
     }
     var session: Session?
     private(set) var links: [String] = []
@@ -143,10 +144,10 @@ actor WorkshopCommunity {
         if !links.contains(id) { links.append(id) }
     }
 
-    func open(id: UUID = UUID(), camera: HandmadeCamera?, resume: Bool = false) {
+    func open(id: UUID = UUID(), camera: HandmadeCamera?, resume: Bool = false, gallery: Bool = false) {
         guard session == nil, !dismissing else { return }
         returnToDrawer = false
-        session = Session(id:id, camera:camera, resume:resume)
+        session = Session(id:id, camera:camera, resume:resume, gallery:gallery)
     }
 
     func finishLink(_ id: String, camera: HandmadeCamera?) {
@@ -203,7 +204,7 @@ struct WorkshopLink: ViewModifier {
             .fullScreenCover(item:Binding(get:{router.session},set:{ if $0 == nil {router.close(drawer:false)} }),
                              onDismiss:{router.didDismiss()}) { current in
                 let panel = WorkshopPanel(library:library, trial:trial, camera:current.camera,
-                    slot:current.id, resume:current.resume, editorFolds:trial.editorFolds) { showDrawer in
+                    slot:current.id, resume:current.resume, gallery:current.gallery, editorFolds:trial.editorFolds) { showDrawer in
                     if showDrawer { drawer = true }
                     router.close(drawer:showDrawer)
                 }
