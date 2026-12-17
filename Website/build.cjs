@@ -17,7 +17,7 @@ if (!process.argv[2] || stage.startsWith(root) || !fs.statSync(stage).isDirector
 const out=path.join(stage,'public');
 fs.writeFileSync(path.join(stage,'starters.json'),JSON.stringify(samples.map(({id,recipe})=>({id:id.slice('workshop.'.length),recipe}))));
 fs.mkdirSync(path.join(stage,'api'));
-for(const file of ['package.json','package-lock.json','vercel.json','api/community.js','api/card.js']){
+for(const file of ['package.json','package-lock.json','vercel.json','api/community.js','api/card.js','desk-auth.cjs']){
   fs.copyFileSync(path.join(__dirname,file),path.join(stage,file));
 }
 const read = (file, dir=__dirname) => fs.readFileSync(path.join(dir, file), 'utf8');
@@ -47,7 +47,10 @@ for (const part of ['gumdrop','dial','screw','meter','play']) {
   copy(path.join(pocket,'Site/hand-me-down'),'workbench/'+part+'.webp');
 }
 write('site.css',read('site.css',docs)+'\n'+read('extras.css'));
-for (const file of ['site.js','fallback.js','community.js','stats.js','visits.js']) copy(__dirname,file);
+for (const file of ['site.js','fallback.js','community.js','stats.js','visits.js','signin.js']) copy(__dirname,file);
+const webauthn=path.resolve(path.dirname(require.resolve('@simplewebauthn/browser',{paths:[stage,__dirname]})),'..');
+copy(webauthn,'dist/bundle/index.umd.min.js','admin/webauthn.js');
+copy(webauthn,'LICENSE.md','admin/webauthn-license.txt');
 const counter='<script defer src="/visits.js"></script>';
 const nav = `<header class="mat"><nav class="wrap" aria-label="Main">
 <a class="brand" href="/" aria-label="HandMeDown home"><picture>
@@ -128,13 +131,26 @@ page('/shared/','Community camera · HandMeDown Workshop','Try a community camer
 fs.writeFileSync(path.join(stage,'card-template.json'),JSON.stringify(read('shared/index.html',out)));
 fs.unlinkSync(path.join(out,'shared/index.html'));
 page('/admin/','Review desk · HandMeDown','Private Workshop review desk.',
-  `<h1>Review desk</h1><form id="signin"><label for="secret">Workshop password</label>
-  <input id="secret" type="password" autocomplete="current-password" required><button>Sign in</button></form>
+  `<h1>Review desk</h1><section id="entry">
+  <button id="useKey" type="button" hidden>Sign in with a passkey</button>
+  <form id="signin" name="login" method="post" autocomplete="on">
+  <label for="username">Username</label>
+  <input id="username" type="text" name="username" value="admin" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+  <label for="secret">Workshop password</label>
+  <input id="secret" type="password" name="password" autocomplete="current-password" required>
+  <button type="submit">Sign in with password</button></form></section>
   ${status}<section id="desk" hidden>
   <div class="deskTools"><div><button id="moderate" aria-pressed="true">Review</button><button id="activity" aria-pressed="false">Stats</button></div>
   <div><button id="refresh">Refresh</button><button id="logout">Sign out</button></div></div>
+  <section id="keys" hidden>
+    <button type="button" id="addKey">Set up a passkey</button>
+    <span id="keyHint">Next time, use Touch ID, Face ID or your device lock.</span>
+    <details id="keyList" hidden><summary>Manage passkeys</summary><div id="keyRows"></div></details>
+    <p id="keyStatus" role="status"></p>
+  </section>
   <div id="stats" hidden></div>
-  <div id="moderation"><div id="filters"></div><div id="queue"></div></div></section><script src="/stats.js"></script>${scripts}`);
+  <div id="moderation"><div id="filters"></div><div id="queue"></div></div></section>
+  <script src="/admin/webauthn.js"></script><script src="/signin.js"></script><script src="/stats.js"></script>${scripts}`);
 let editor=read('index.html',web).replace('<script src="editor.js">','<script src="adjustments.js"></script><script src="editor.js">').replace('<script src="bag.js">','<script src="gallery.js"></script><script src="bag.js">').replace("connect-src 'none'","connect-src 'self'").replace('HandMeDown by Mike Cerisano. ','');
 editor=replaceOnce(editor,'<button id="catalog">Workshop</button>','<button id="catalog">Gallery</button><button id="reviews">Reviews</button>');
 editor=replaceOnce(editor,'<title>Camera Workshop · HandMeDown</title>',metadata('/workshop/','Camera Workshop · HandMeDown','Design a camera body, tune its film and send the recipe to your phone.'));

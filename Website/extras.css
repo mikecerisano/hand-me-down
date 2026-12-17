@@ -177,3 +177,16 @@ nav a[aria-current="page"] { text-decoration: underline; }
  .cameraRanks li>span,.statsBar { font-size:.93rem }
  .statsCamera { font-size:.78rem; overflow-wrap:anywhere }
 }
+
+#username { display:block; width:100%; max-width:28em; margin:10px 0 16px; font:inherit; padding:12px; border:1px solid var(--muted); border-radius:8px }
+#entry,#keys { margin:1.25rem 0 }
+#entry #useKey { background:var(--yellow); color:var(--ink) }
+#keys { border-bottom:1px solid #123a3038; padding-bottom:1rem }
+#keyHint,#keyRows { font-size:1rem; color:var(--muted) }
+#keyHint { display:inline-block }
+#keyList summary { padding:10px 0; font-weight:650 }
+#keyList summary::before { content:'+ ' }
+#keyList[open] summary::before { content:'− ' }
+#keyRows>div { display:flex; justify-content:space-between; align-items:center; gap:8px; max-width:32em }
+#keyRows button { color:#952d1e; background:none; text-decoration:underline }
+#keyStatus:empty { display:none }

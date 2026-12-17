@@ -1,6 +1,13 @@
 {
   "dependencies": {
     "@napi-rs/canvas": "1.2.1",
+    "@simplewebauthn/browser": "14.2.0",
+    "@simplewebauthn/server": "14.2.1",
     "@vercel/blob": "2.9.0"
+  },
+  "overrides": {
+    "@vercel/cli-config": {
+      "zod": "4.6.7"
+    }
   }
 }

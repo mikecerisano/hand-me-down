@@ -25,14 +25,17 @@
     return b;
   }
   let access='';
-  async function api(data) {
+  async function api(data,token=access) {
     const headers={'Content-Type':'application/json'};
-    if(access) headers.Authorization='Bearer '+access;
+    if(token) headers.Authorization='Bearer '+token;
     const response=await fetch(data?'/api/community/':'/api/community/?format=6',{
-      method:data?'POST':'GET',credentials:'omit',cache:'no-store',
-      headers,body:data?JSON.stringify(data):undefined,signal:AbortSignal.timeout(18000)
+      method:data?'POST':'GET',credentials:'omit',cache:'no-store',redirect:'error',
+      referrerPolicy:data?.action?.startsWith('desk')?'same-origin':'no-referrer',
+      headers,body:data?JSON.stringify(data):undefined,signal:AbortSignal.timeout(18000),
+      keepalive:data?.action==='deskLogout'
     });
     const result=await response.json();
+    if(response.status===401&&access&&token===access)logout();
     if(!response.ok)throw Error(result.error||'Couldn’t load the gallery.');
     return result;
   }
@@ -271,7 +274,7 @@
     catch(e){if(request!==generation)return;throw e}
     if(!access||request!==generation)return;
     rows=result.items;
-    $('signin').hidden=true;$('desk').hidden=false;show();
+    $('desk').hidden=false;show();
   }
   if(!$('signin')){
     gallery().catch(()=>status('Can’t load community cameras right now. Try refreshing.'));
@@ -309,13 +312,11 @@
   function logout(){
     generation++;session++;feedback.clear();
     switchView(false);
-    access='';rows=[];clearQueue();$('desk').hidden=true;$('signin').hidden=false;status('');
+    const previous=access;
+    access='';rows=[];clearQueue();$('desk').hidden=true;resetLogin();status('');
+    if(previous.startsWith('desk.'))api({action:'deskLogout'},previous).catch(()=>{});
   }
-  $('signin').onsubmit=async event=>{
-    event.preventDefault();
-    access=$('secret').value.trim();$('secret').value='';
-    try{await load()}catch(e){logout();status(e.message)}
-  };
+  const resetLogin=deskSignIn({api,logout,status,enter:async token=>{access=token;await load()}});
   $('refresh').onclick=()=>{
     if($('stats')&&!$('stats').hidden)return showStats();
     load().catch(e=>status(e.message));

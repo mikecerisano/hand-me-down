@@ -1,7 +1,7 @@
 // One small private catalogue for this beta. Every edit is conditional on the
 // exact version read. The browser and app only ever receive projections.
 const {get, put, BlobPreconditionFailedError} = require('@vercel/blob');
-const {randomBytes, createHash, createHmac, timingSafeEqual} = require('node:crypto');
+const {randomBytes, createHash, createHmac} = require('node:crypto');
 const Recipe = require('../public/workshop/recipe.js');
 const catalogue = 'workshop/catalogue-v1.json';
 // Keep the original bucket in the sum. New events spread across eight
@@ -154,11 +154,9 @@ async function stats(){
   };
 }
 const receipt = r=>({id:r.id,state:r.state,reason:r.reason || '',name:r.recipe.name});
-function moderate(b,req) {
-  const auth=req.headers.authorization||'';
-  const expected=process.env.WORKSHOP_ADMIN_HASH;
-  if(!/^[0-9a-f]{64}$/.test(expected||'') || !auth.startsWith('Bearer ') ||
-     !timingSafeEqual(Buffer.from(expected),Buffer.from(sha(auth.slice(7))))) error(401,'Sign in to review cameras.');
+const desk=require('../desk-auth.cjs')({read,change,sha,error});
+async function moderate(b,req) {
+  await desk.authorize(req);
   if(b.action==='stats')return stats();
   if(b.action==='queue')return read().then(({data})=>({items:data.items.map(({id,recipe,state,created,reason,reported})=>({id,recipe,state,created,reason,reported}))}));
   return change(data=>{
@@ -194,6 +192,7 @@ async function handle(req){
   const b=req.body;
   if(!b||typeof b!=='object'||Buffer.byteLength(JSON.stringify(b))>10000)invalid();
   if(!process.env.WORKSHOP_ADMIN_HASH)error(503,'Workshop is not accepting cameras.');
+  if(typeof b.action==='string'&&b.action.startsWith('desk'))return desk.handle(req,b);
   if(b.action==='website')return recordPage(req,b);
   if(b.action==='activity')return count(req,b);
   if(b.action==='report')return change(data=>{

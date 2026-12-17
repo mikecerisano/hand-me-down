@@ -4,17 +4,22 @@ The Vercel site lives in Cerisano Creative LLC’s `handmedown` project. The sit
 
 ## Local build
 
-Use Node 20 or newer, Chrome and `puppeteer-core`. The scripts also accept a Chrome executable path in `CHROME`. If using the copy installed with Lighthouse on the development Mac, run the following from the repository root.
+Use Node 22 or newer, Chrome and `puppeteer-core`. The scripts also accept a Chrome executable path in `CHROME`. If using the copy installed with Lighthouse on the development Mac, run the following from the repository root.
 
 ```sh
 export NODE_PATH="$(npm root -g)/lighthouse/node_modules"
-stage="$(mktemp -d)"
+work="$(mktemp -d)"
+stage="$work/web"
+mkdir "$stage"
+cp Website/package*.json "$work/"
+npm ci --ignore-scripts --prefix "$work"
 node Website/build.cjs "$stage"
-npm ci --ignore-scripts --prefix "$stage"
 node Website/local.cjs "$stage" &
 server=$!
 node Website/render.cjs http://127.0.0.1:18746 "$stage/public"
 node Website/check.cjs http://127.0.0.1:18746
+node Website/check-passkeys.cjs
+node Website/check-stats.cjs
 node Website/check-community.cjs
 kill "$server"
 ```
@@ -33,7 +38,11 @@ The app and web Workshop request `/api/community/?format=6` to include cameras w
 
 ## Community operations
 
-The private Blob store requires BLOB_READ_WRITE_TOKEN. Set WORKSHOP_ADMIN_HASH in production to the lowercase SHA-256 hex digest of a random 256-bit password, with no trailing newline in the input. Store the password outside the checkout. Rotate by replacing the hash and deploying again. The review desk holds the password in memory. Sign out when finished.
+The private Blob store requires BLOB_READ_WRITE_TOKEN. Set WORKSHOP_ADMIN_HASH in production to the lowercase SHA-256 hex digest of a random 256-bit password, with no trailing newline in the input. Store the password outside the checkout. Protect the hash as a server secret too. Rotating it and redeploying starts a fresh passkey store and invalidates existing grants on the new deployment.
+
+At https://handmedown.camera/admin/ sign in as `admin` with the password and choose **Set up a passkey**. Confirm on the device, sign out and try **Sign in with a passkey**. Keep the password for recovery. Only a password session can add or remove passkeys. Removing a key also signs out every other session. It does not delete a saved entry from a device’s password manager.
+
+The desk uses a one-hour token in page memory. The private desk object holds public credentials, session digests and short-lived challenge data, separate from the public gallery. No admin cookies are set. Sign out when finished. Production passkeys are scoped to handmedown.camera. Preview deployment URLs can only use the password. The local passkey check uses a virtual authenticator on localhost and the disposable store. Do not use a personal passkey for tests.
 
 The gallery API publishes only approved IDs, recipes, bag additions and download requests. It writes the private workshop/catalogue-v1.json and the activity counters independently with conditional writes. Each approved camera gets a public page and a 1200 × 630 preview drawn with the Workshop renderer and the stock pier scene. The card function checks approval before returning either. Verify the staged image route with /cards/rink-rat-98.png, which renders a bundled starter without touching the review queue. The browser and app keep a local recipe snapshot with a random 256-bit receipt. A private status request can restore older snapshots. A connection failure keeps the same receipt for an idempotent retry. At 200 local receipts a maker must explicitly remove one before submitting a new design. Feedback and receipt hashes stay out of gallery responses. Never copy private records into the source tree. The public feed can take about 20 seconds to refresh.
 
