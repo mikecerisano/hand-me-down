@@ -11,6 +11,8 @@ struct CaptureContext: Codable, Sendable {
     /// A regular extension can receive the last beta handoff after an update.
     /// It must not count a previewed camera as a discovery.
     var betaCamera: String?
+    /// Only an explicit choice in the locked extension should update the app.
+    var pickedWhileLocked: Date?
     var found: [String]?
     var shelved: [String]?
     /// The light and effect values from the camera bag. No photos or access flags.
@@ -22,12 +24,8 @@ struct CaptureContext: Codable, Sendable {
     /// of its own from one opening to the next, so this is what it shows while the real one is being made.
     var still: Data?
 
-    @MainActor static var lastHandOver: String { CaptureHandoff.shared.status }
-    /// Keep the last picture when handing over from the drawer.
-    @MainActor private static var lastStill: (camera: String, data: Data)?
-
     /// In the app: what is remembered now, handed over.
-    @MainActor static func snapshot(from defaults: UserDefaults, inHand: String? = nil, still: Data? = nil,
+    @MainActor static func snapshot(from defaults: UserDefaults, inHand: String? = nil,
                                     selection: Selection = .camera) -> CaptureContext {
         var context = CaptureContext()
         let selected = inHand ?? defaults.string(forKey: selection.rawValue)
@@ -35,23 +33,39 @@ struct CaptureContext: Codable, Sendable {
         case .camera: context.camera = selected
         case .betaCamera: context.betaCamera = selected
         }
-        if let camera = selected {
-            if let still { lastStill = (camera, still) }
-            if lastStill?.camera == camera { context.still = lastStill?.data }
-        }
         context.found = defaults.stringArray(forKey: "camerasFound")
         context.shelved = defaults.stringArray(forKey: shelfKey) ?? []
         context.tuning = defaults.data(forKey: tuningKey)
         context.shots = defaults.dictionaryRepresentation().reduce(into: [:]) { shots, entry in
-            if entry.key.hasPrefix("shots-"), let count = entry.value as? Int { shots[entry.key] = count }
+            if entry.key.hasPrefix("shots-"), !entry.key.hasPrefix("shots-workshop."), let count = entry.value as? Int { shots[entry.key] = count }
         }
         context.knowsTheWay = defaults.bool(forKey: "knowsTheWay")
         context.printsSeen = defaults.bool(forKey: "printsSeen")
         return context
     }
 
-    @MainActor static func handOver(inHand: String, still: Data?, selection: Selection) {
-        CaptureHandoff.shared.submit(snapshot(from: .standard, inHand: inHand, still: still, selection: selection))
+    /// CameraCaptureIntent limits the whole JSON representation to 4 KB,
+    /// including base64 expansion. Preserve the selection before optional data.
+    func fittingIntentBudget() -> CaptureContext {
+        var result = self
+        func fits() -> Bool {
+            guard let data = try? JSONEncoder().encode(result) else { return false }
+            return data.count <= 3900
+        }
+        if fits() { return result }
+        result.still = nil
+        if fits() { return result }
+        result.shots = nil
+        if fits() { return result }
+        if let id = betaCamera ?? camera, let tuning,
+           let values = try? JSONSerialization.jsonObject(with: tuning) as? [String: Any],
+           let current = values[id] {
+            result.tuning = try? JSONSerialization.data(withJSONObject: [id: current])
+            if fits() { return result }
+        }
+        result.tuning = nil
+        if fits() { return result }
+        return CaptureContext(camera: camera, betaCamera: betaCamera, pickedWhileLocked: pickedWhileLocked)
     }
 
     /// On the lock screen: what the app handed over, put where the camera looks for it.
@@ -90,7 +104,7 @@ struct CaptureContext: Codable, Sendable {
     }
 
     @discardableResult func submit(_ context: CaptureContext) -> Task<Void, Never> {
-        pending = context
+        pending = context.fittingIntentBudget()
         if let worker { return worker }
         let work = Task {
             while var next = pending {

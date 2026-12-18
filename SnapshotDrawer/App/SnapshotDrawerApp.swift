@@ -1,8 +1,10 @@
+import AppIntents
 import SwiftUI
 
 @main
 struct SnapshotDrawerApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @Environment(\.scenePhase) private var phase
     @State private var services = Services()
     @State private var unlockCount = 0
 
@@ -35,7 +37,16 @@ struct SnapshotDrawerApp: App {
                 ScrapbookView(library: services.library, cameras: services.model)
                 #endif
             }
-            .task { handOverCamera() }
+            .task(id: phase) {
+                guard phase == .active, PhotoLibrary.scratchDirectory == nil else { return }
+                // Read before writing. A cold launch must not overwrite the last
+                // selection made with Camera Control while the app was suspended.
+                let start = services.model.interaction
+                let context = try? await OpenCameraIntent.appContext
+                guard !Task.isCancelled else { return }
+                if let context { services.model.restoreLockedPick(context, ifUnchangedSince: start) }
+                handOverCamera()
+            }
             #if targetEnvironment(simulator) && DEBUG
             .task {
                 guard UserDefaults.standard.bool(forKey:"inspectLab") else{return}
@@ -67,8 +78,7 @@ struct SnapshotDrawerApp: App {
 
     private func handOverCamera() {
         guard PhotoLibrary.scratchDirectory == nil else { return }
-        let inHand = Finds.shared.lastBuiltIn.id
-        CaptureContext.handOver(inHand: inHand, still: BodyStills.small(inHand), selection: CameraLineup.current.selection)
+        CaptureHandoff.shared.submit(services.model.finds.handoff())
     }
 }
 

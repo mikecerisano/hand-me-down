@@ -5,6 +5,79 @@ import Testing
 @MainActor @Suite struct CameraBagTests {
     private func defaults() -> UserDefaults { UserDefaults(suiteName: "bag-\(UUID().uuidString)")! }
 
+    @Test func lockedSwipeSurvivesAnotherQuickLaunchAndUnlock() async throws {
+        let folder = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let library = PhotoLibrary(directory: folder)
+        for lineup in [CameraLineup.standard, .beta] {
+            let store = defaults()
+            let app = CameraModel(camera: FakeCamera(), library: library, defaults: store, isolatedLineup: lineup)
+            app.select("disposable")
+            let locked = CameraModel(camera: FakeCamera(), library: library, defaults: defaults(), isolatedLineup: lineup)
+            #expect(locked.acceptLateHandoff(app.finds.handoff()))
+            #expect(locked.camera.id == "disposable")
+            let choice = lineup == .beta ? PackCamera.midnight.rawValue : "instant"
+            locked.select(choice)
+            await locked.appear()
+            await locked.shutter()
+            await locked.disappear()
+            let sent = locked.finds.handoff(lockedPick: .now).fittingIntentBudget()
+            let data = try JSONEncoder().encode(sent)
+            let reply = try JSONDecoder().decode(CaptureContext.self, from: data)
+            let again = Finds(defaults: defaults(), lineup: lineup)
+            again.install(reply)
+            #expect(again.lastCamera.id == choice)
+            app.restoreLockedPick(reply, ifUnchangedSince: app.interaction)
+            #expect(app.camera.id == choice)
+            #expect(Finds(defaults: store, lineup: lineup).lastCamera.id == choice)
+            #expect(app.finds.handoff().pickedWhileLocked == nil)
+            app.select("pink-compact")
+            app.restoreLockedPick(reply, ifUnchangedSince: app.interaction)
+            #expect(app.camera.id == "pink-compact")
+        }
+    }
+
+    @Test func lateLockedChoiceCannotInterruptASwipeOrUnshelveACamera() {
+        let folder = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let app = CameraModel(camera: FakeCamera(), library: PhotoLibrary(directory: folder), defaults: defaults())
+        let start = app.interaction
+        let reply = CaptureContext(camera: "instant", pickedWhileLocked: .now)
+        app.beganCameraSwipe()
+        app.restoreLockedPick(reply, ifUnchangedSince: start)
+        #expect(app.camera.id == "pink-compact")
+        #expect(app.finds.shelve("instant"))
+        app.restoreLockedPick(reply, ifUnchangedSince: app.interaction)
+        #expect(app.camera.id == "pink-compact")
+        #expect(app.finds.shelved.contains("instant"))
+        #expect(app.finds.returningCamera(CaptureContext(betaCamera: "disposable", pickedWhileLocked: .now)) == nil)
+    }
+
+    @Test func oversizeHandoffPreservesCurrentCameraAndItsSettings() async throws {
+        let store = defaults()
+        let bag = Finds(defaults: store, lineup: .beta)
+        bag.pickedUp(PackCamera.midnight.spec)
+        store.set(3, forKey: "shots-workshop.private")
+        let settings = CameraDefaults(defaults: store)
+        var edits = Edits()
+        edits.effect = 0.75
+        for camera in bag.cameras { settings.set(edits, for: camera.id) }
+        var request = bag.handoff(lockedPick: .now)
+        #expect(request.shots?["shots-workshop.private"] == nil)
+        request.still = Data(repeating: 1, count: 10_000)
+        request.shots = Dictionary(uniqueKeysWithValues: (0..<500).map { ("shots-\($0)", $0) })
+        let lock = defaults()
+        var size = 0
+        let queue = CaptureHandoff { context in
+            size = try JSONEncoder().encode(context).count
+            context.install(in: lock, selection: .betaCamera)
+        }
+        await queue.submit(request).value
+        #expect(size > 0 && size < 4000)
+        #expect(Finds(defaults: lock, lineup: .beta).lastCamera == PackCamera.midnight.spec)
+        #expect(CameraDefaults(defaults: lock).edits(for: PackCamera.midnight.rawValue)?.effect == 0.75)
+    }
+
     @Test func betaHasEveryBodyWithoutChangingRegularDiscoveryProgress() throws {
         let name = "beta-bag-\(UUID())"
         let store = try #require(UserDefaults(suiteName: name))

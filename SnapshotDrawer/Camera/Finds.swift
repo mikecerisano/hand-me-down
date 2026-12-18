@@ -74,8 +74,26 @@ import Observation
             .first { self.cameras.contains($0) && !self.shelved.contains($0.id) } ?? cameras.first ?? last
     }
 
-    func pickedUp(_ camera: CameraSpec) {
+    private var pickKey: String { "lastPick." + lineup.selection.rawValue }
+
+    func handoff(lockedPick: Date? = nil) -> CaptureContext {
+        var context = CaptureContext.snapshot(from: defaults, inHand: lastBuiltIn.id, selection: lineup.selection)
+        context.pickedWhileLocked = lockedPick
+        return context
+    }
+
+    /// Only import the selection. The app owns its bag, tuning and unlocks.
+    func returningCamera(_ context: CaptureContext) -> String? {
+        guard let date = context.pickedWhileLocked,
+              date > (defaults.object(forKey: pickKey) as? Date ?? .distantPast),
+              let id = lineup.selection == .betaCamera ? context.betaCamera : context.camera,
+              cameras.contains(where: { $0.id == id }), isCarried(id) else { return nil }
+        return id
+    }
+
+    func pickedUp(_ camera: CameraSpec, at date: Date? = .now) {
         guard permits(camera) else { return }
+        if let date { defaults.set(date, forKey: pickKey) }
         if camera.workshopRevision != nil {
             defaults.set(camera.id, forKey: workshopKey)
             carry(camera.id)

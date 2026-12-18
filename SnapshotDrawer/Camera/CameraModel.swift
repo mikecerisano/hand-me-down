@@ -133,6 +133,7 @@ private actor LiveRenderer {
     /// A committed swipe borrows one frame from the live stream for the incoming finder.
     private var incoming: (camera: CameraSpec, image: CIImage?)?
     private var choseCamera = false
+    @ObservationIgnored private(set) var interaction = 0
     private let defaults: UserDefaults
     private let renderer = LookRenderer()
     private var liveView: Task<Void, Never>?
@@ -218,7 +219,7 @@ private actor LiveRenderer {
     /// Once the shot is safe, swiping can dismiss its review just like another
     /// shutter press. A late review render must never cover the next finder.
     func beganCameraSwipe() {
-        // Remember the user's choice even if the capture session is still starting.
+        interaction &+= 1
         choseCamera = true
         if status == .reviewing && canSwipeCamera {
             reviews += 1
@@ -242,7 +243,7 @@ private actor LiveRenderer {
         finds.install(context)
         settings.reload()
         let target = finds.lastCamera.id
-        if target != camera.id { select(target) }
+        if target != camera.id { switchTo(target, pickedAt: nil) }
         return true
     }
 
@@ -262,7 +263,7 @@ private actor LiveRenderer {
         if let added, designs.contains(where: { $0.id == added }) {
             select(added)
         } else if !finds.isCarried(camera.id) || (!choseCamera && finds.lastCamera.workshopRevision != nil) {
-            select(finds.lastCamera.id)
+            switchTo(finds.lastCamera.id, pickedAt: nil)
         }
     }
 
@@ -288,6 +289,16 @@ private actor LiveRenderer {
 
     /// Picks up a different camera. Ignored while a picture or a video is being taken.
     func select(_ id: String) {
+        switchTo(id, pickedAt: .now)
+    }
+
+    func restoreLockedPick(_ context: CaptureContext, ifUnchangedSince start: Int) {
+        guard interaction == start, !captureInProgress, incoming == nil,
+              let id = finds.returningCamera(context) else { return }
+        switchTo(id, pickedAt: context.pickedWhileLocked, publish: false)
+    }
+
+    private func switchTo(_ id: String, pickedAt: Date?, publish: Bool = true) {
         defer { incoming = nil }
         guard status != .saving, status != .recording, !startingRecording, !buttonIsDown else { return }
         guard let selected = finds.resolve(id), finds.permits(selected) else { return }
@@ -297,7 +308,19 @@ private actor LiveRenderer {
         finderSample = nil
         // A camera picked up is ready to shoot: its film is found already wound on. Winding is for between pictures.
         woundFraction = nil
-        finds.pickedUp(camera)
+        finds.pickedUp(camera, at: pickedAt)
+        if let pickedAt, publish {
+            interaction &+= 1
+            // Publish on selection. Locking can suspend the process before
+            // the final background callback finishes.
+            if defaults === UserDefaults.shelf, PhotoLibrary.scratchDirectory == nil {
+                #if LOCKSCREEN
+                CaptureHandoff.shared.submit(finds.handoff(lockedPick: pickedAt))
+                #else
+                CaptureHandoff.shared.submit(finds.handoff())
+                #endif
+            }
+        }
         timerRemaining = nil
         // Nothing wearing the last camera's look stays on this camera's screen.
         lcdImage = incoming?.camera.id == camera.id ? incoming?.image : nil
@@ -548,6 +571,7 @@ private actor LiveRenderer {
             automaticWinding += 1 - woundFraction
             self.woundFraction = nil
         }
+        interaction &+= 1
         reviews += 1
         status = .saving
         let flash = flashOn && camera.hasFlash, stamp = dateStampOn && camera.hasDateStamp, cameraID = camera.id
