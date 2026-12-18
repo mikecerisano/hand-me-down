@@ -50,7 +50,7 @@ struct CameraScreen: View {
             let current = model.camera
             let landscape = geometry.size.width > geometry.size.height
             // The cameras either side wait just off screen, already built, so a swipe has nothing to load.
-            let previous = Finds.shared.camera(after: current.id, by: -1), next = Finds.shared.camera(after: current.id, by: 1)
+            let previous = model.finds.camera(after: current.id, by: -1), next = model.finds.camera(after: current.id, by: 1)
             // With two cameras both edges lead to the same body. Mount it only once.
             let nearby = previous.id == next.id ? [current.id, next.id] : [current.id, previous.id, next.id]
             let incoming = drag < 0 ? next : previous
@@ -59,7 +59,7 @@ struct CameraScreen: View {
             let travel = sliding && missing == nil ? drag : 0
             // The list of built bodies is only brought up to date a beat after a swap settles, so building
             // the next neighbour along never lands in the middle of the slide.
-            let mounted = ([current.id] + mountedIDs.filter { $0 != current.id }).map { CameraCatalog.camera(id: $0) }
+            let mounted = ([current.id] + mountedIDs.filter { $0 != current.id }).compactMap { model.finds.resolve($0) }
             ZStack {
                 Color.black.ignoresSafeArea()
                 // Nothing is built or shown until the screen has turned to the camera's landscape. Built any
@@ -69,7 +69,17 @@ struct CameraScreen: View {
                 // Its neighbours wait off screen and are stood in for by pictures taken ahead of time.
                 ForEach(mounted, id: \.id) { camera in
                     let isCurrent = camera.id == current.id
-                    CameraBodies.body(for: camera, model: model)
+                    Group {
+                        #if !LOCKSCREEN
+                        if let revision = camera.workshopRevision {
+                            CarriedWorkshopBody(model: model, revision: revision, tile: camera.workshopTile, current: isCurrent)
+                        } else {
+                            CameraBodies.body(for: camera, model: model)
+                        }
+                        #else
+                        CameraBodies.body(for: camera, model: model)
+                        #endif
+                    }
                         .environment(\.bodyIsActive, isCurrent)
                         .environment(\.flashIsOn, model.flashOn && camera.hasFlash)
                         // A partial swipe can be cancelled. Leave the outgoing finder running until the handoff.
@@ -150,10 +160,10 @@ struct CameraScreen: View {
                 try? await Task.sleep(for: .milliseconds(700))
                 guard !sliding, !Task.isCancelled else { return }
                 guard previous.id != current.id else { return }
-                BodyStills.matched(previous.id)
+                if previous.workshopRevision == nil { BodyStills.matched(previous.id) }
                 await Task.yield()
                 guard !sliding, !Task.isCancelled, next.id != previous.id else { return }
-                BodyStills.matched(next.id)
+                if next.workshopRevision == nil { BodyStills.matched(next.id) }
             }
             .simultaneousGesture(
                 // Measured against the camera screen itself, which holds still while the body slides, and which is
@@ -315,11 +325,20 @@ struct CameraScreen: View {
         // A mounted neighbour with a cached picture follows the finger immediately.
         stills = [:]
         for id in [previous, next] where !skipSlideStills && mountedIDs.contains(id) {
-            stills[id] = BodyStills.kept(id)
+            stills[id] = slideImage(id, cached:true)
         }
         dissolving = false
         cover = 1
         sliding = true
+    }
+
+    private func slideImage(_ id:String, cached:Bool) -> UIImage? {
+        #if !LOCKSCREEN
+        if let camera = model.finds.resolve(id), camera.workshopRevision != nil {
+            return WorkshopBodyRenderer.cached(id)?.image ?? camera.workshopTile.flatMap { UIImage(data:$0) }
+        }
+        #endif
+        return cached ? BodyStills.kept(id) : BodyStills.matched(id)
     }
 
     private func prepareSlide(to id: String, width: CGFloat) async {
@@ -327,7 +346,7 @@ struct CameraScreen: View {
         var waitsAfterRelease = 0
         while waitsAfterRelease < 60 {
             guard !Task.isCancelled, sliding else { return }
-            if !skipSlideStills, let image = BodyStills.matched(id) {
+            if !skipSlideStills, let image = slideImage(id, cached:false) {
                 if let step = pendingStep {
                     pendingStep = nil
                     drag = 0
@@ -345,7 +364,7 @@ struct CameraScreen: View {
         // provided one, honor the completed swipe on the live camera instead.
         guard !Task.isCancelled, sliding, let step = pendingStep else { return }
         let before = model.camera.id
-        if model.canSwipeCamera, Finds.shared.camera(after: before, by: step).id == id {
+        if model.canSwipeCamera, model.finds.camera(after: before, by: step).id == id {
             model.step(step)
         }
         stopSliding()
@@ -356,7 +375,7 @@ struct CameraScreen: View {
     private func finish(_ offset: Int, width: CGFloat) {
         guard model.canSwipeCamera else { stopSliding(); return }
         let generation = slideGeneration
-        let target = Finds.shared.camera(after: model.camera.id, by: offset)
+        let target = model.finds.camera(after: model.camera.id, by: offset)
         if !settling { model.prepareFinder(for: target) }
         settling = true
         guard stills[target.id] != nil else {
@@ -368,7 +387,7 @@ struct CameraScreen: View {
         } completion: {
             guard generation == slideGeneration, sliding, settling else { return }
             let before = model.camera.id
-            guard model.canSwipeCamera, Finds.shared.camera(after: before, by: offset).id == target.id else {
+            guard model.canSwipeCamera, model.finds.camera(after: before, by: offset).id == target.id else {
                 stopSliding()
                 return
             }
@@ -417,9 +436,9 @@ struct CameraScreen: View {
 
     /// For assistive actions, which have no drag: slide the next camera in as a swipe would.
     private func swap(by offset: Int) {
-        let next = Finds.shared.camera(after: model.camera.id, by: 1).id
+        let next = model.finds.camera(after: model.camera.id, by: 1).id
         guard model.canSwipeCamera, !settling, !tracking, screenWidth > 0, next != model.camera.id else { return }
-        beginSliding(previous: Finds.shared.camera(after: model.camera.id, by: -1).id, next: next)
+        beginSliding(previous: model.finds.camera(after: model.camera.id, by: -1).id, next: next)
         drag = offset > 0 ? -1 : 1
         finish(offset, width: screenWidth)
     }

@@ -566,7 +566,9 @@ struct DrawerCameraFilter: Identifiable, Equatable {
         let id: String
         let edits: Edits?
 
-        @MainActor init(_ id: String, settings: CameraDefaults = .shared) {
+        let workshopData: Data?
+        @MainActor init(_ id: String, settings: CameraDefaults = .shared, workshopData: Data? = nil) {
+            self.workshopData = workshopData
             self.id = id
             edits = settings.starting(id, with: nil)
         }
@@ -579,7 +581,7 @@ struct DrawerCameraFilter: Identifiable, Equatable {
         let coordinate = PrintLocation.shared.authorized ? Self.coordinate(source) : nil
         let record = try? await library.add(original: data, fileExtension: fileExtension.lowercased(), capturedAt: Self.dateTaken(source) ?? .now,
                                             cameraID: camera.id, flashFired: false, dateStampOn: false,
-                                            edits: camera.edits, coordinate: coordinate)
+                                            edits: camera.edits, coordinate: coordinate, workshopData: camera.workshopData)
         if let record {
             Task(priority: .utility) { [library] in
                 try? await library.numberPrint(record.id)

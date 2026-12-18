@@ -113,3 +113,26 @@ struct CameraRecipeFile: Transferable {
             .suggestedFileName { "HandMeDown-Camera-\($0.revision.id.prefix(8)).json" }
     }
 }
+
+// Workshop Try and the everyday camera carousel share one finder treatment.
+actor WorkshopFinder {
+    private var look: WorkshopLook
+    private var texture: WorkshopPrint.Texture?
+    let edits: Edits
+    init(_ look: WorkshopLook, edits: Edits) { self.look = look; self.edits = edits }
+
+    func render(_ frame: CameraFrame) -> CGImage? {
+        guard !Task.isCancelled else {return nil}
+        // The recipe is fixed for this session. Calculate 65,537 entries only once.
+        if look.liveCurve == nil {look.liveCurve = WorkshopPrint.tone(look.recipe)}
+        let crop = LookRenderer.apply(edits, to:frame.image)
+        let small = LookRenderer.resize(crop, longEdge: 300)
+        let size = small.extent.integral.size
+        guard (1...1000).contains(size.width), (1...1000).contains(size.height) else { return nil }
+        let w = Int(size.width), h = Int(size.height)
+        if texture?.matches(width: w, height: h, recipe: look.recipe) != true {
+            texture = WorkshopPrint.Texture(width: w, height: h, recipe: look.recipe)
+        }
+        return look.processed(small, texture: texture)
+    }
+}

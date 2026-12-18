@@ -10,6 +10,21 @@ struct HandmadeCamera: Identifiable, Sendable {
     var communityID: String? = nil
 }
 
+extension HandmadeCamera {
+    func spec() throws -> CameraSpec {
+        let revision = try RecipeRevision(Data(json.utf8))
+        guard revision.id == id else { throw ProofError.invalidRecipe }
+        let recipe = try WorkshopRecipe(json:revision.data)
+        let layout = try JSONSerialization.jsonObject(with: revision.data) as? [String:Any]
+        let parts = layout?["parts"] as? [[String:Any]]
+        let flash = parts?.contains { ["Flash","Flashbulb"].contains($0["kind"] as? String ?? "") } ?? true
+        return CameraSpec(body:.pointAndShoot, look:WorkshopLook(id:"workshop."+id,recipe:recipe),
+                          name:recipe.name, era:"Workshop", trait:recipe.palette + " · " + recipe.frame,
+                          shutterSound:recipe.shutterSound, hasDateStamp:false, hasFlash:flash,
+                          workshopRevision:revision, workshopTile:illustration)
+    }
+}
+
 struct HandmadeDraft: Identifiable, Sendable {
     let id:UUID
     let camera:HandmadeCamera
@@ -27,6 +42,10 @@ actor WorkshopShelf {
         engine = ProofEngine(root: root)
         art = root.appending(path: "CameraTiles")
         drafts = WorkshopDrafts(root: root.appending(path: "HandmadeDrafts"))
+    }
+
+    func carriedDesigns() async throws -> [CameraSpec] {
+        try await cameras().map { try $0.spec() }
     }
 
     func savedDrafts(excluding saved: Set<String> = []) throws -> [HandmadeDraft] {
@@ -297,6 +316,10 @@ struct WorkshopPanel: UIViewControllerRepresentable {
                     }
                     switch try await WorkshopShelf.shared.perform(payload,slot:slot,library:owner.library) {
                     case .text(let result):
+                        if action == "add" || action == "remove" {
+                            let added = action == "add" ? try? RecipeRevision(Data((payload["recipe"] ?? "").utf8)) : nil
+                            owner.trial.workshop.bagChanged(added:added)
+                        }
                         if slot == draftSlot { recovery.didSave(payload) }
                         replyHandler(result,nil)
                         if action == "add", let id = payload["communityID"] {

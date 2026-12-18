@@ -25,7 +25,7 @@ function editor(){
     sample:"pier",source:null,chooseImage(){calls.push("editor sample");env.source={}},
     json:()=>JSON.stringify(env.model)
   });
-  for(const file of ["HandOff","Mobile"])vm.runInContext(fs.readFileSync("Bridge/"+file+".js","utf8"),env);
+  for(const file of ["Shell","HandOff","Mobile"])vm.runInContext(fs.readFileSync("Bridge/"+file+".js","utf8"),env);
   env.nativeShell=p=>({recipe:JSON.stringify(p)});
   return env
 }

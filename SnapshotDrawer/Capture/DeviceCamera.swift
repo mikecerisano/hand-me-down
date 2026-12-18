@@ -189,6 +189,15 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
         get async { (try? await onQueue { self.photoOutput.supportedFlashModes.contains(.on) }) ?? false }
     }
 
+    func releaseFocus() async {
+        _ = try? await onQueue {
+            guard let lens = self.device, lens.focusMode == .locked, lens.isFocusModeSupported(.continuousAutoFocus) else { return }
+            try lens.lockForConfiguration()
+            defer { lens.unlockForConfiguration() }
+            lens.focusMode = .continuousAutoFocus
+        }
+    }
+
     func toggleFocusLock() async throws -> Bool {
         try await onQueue {
             guard let lens = self.device else { throw DeviceCameraError.noCamera }
@@ -219,6 +228,10 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
     }
 
     func capture(flash: Bool) async throws -> CapturedOriginal {
+        try await capture(flash:flash, workshop:workshopCapture)
+    }
+
+    func capture(flash: Bool, workshop: Bool) async throws -> CapturedOriginal {
         try await withCheckedThrowingContinuation { continuation in
             queue.async { [self] in
                 // Asking an unconfigured output for a photo raises an exception, so refuse instead.
@@ -233,7 +246,7 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
                 // many-frame picture instead, and the look is laid on that. A flash makes its own light.
                 // The sensor's own picture is only to be had with no zoom on the lens: asking for one zoomed in stops the app.
                 let zoomed = (self.device?.videoZoomFactor ?? 1) != 1 || (self.device?.isRampingVideoZoom ?? false)
-                let raw = self.workshopCapture || (self.isDim && !flash) || zoomed ? nil : self.bayerRAWFormat
+                let raw = workshop || (self.isDim && !flash) || zoomed ? nil : self.bayerRAWFormat
                 let settings: AVCapturePhotoSettings
                 if let raw {
                     settings = AVCapturePhotoSettings(rawPixelFormatType: raw)
@@ -254,7 +267,7 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
                     }
                 }
                 self.inFlight[id] = delegate
-                if self.workshopCapture {
+                if workshop {
                     // A session interruption can strand a shutter. Arbitrate both paths
                     // on the camera queue so a late delegate cannot finish it twice.
                     self.queue.asyncAfter(deadline:.now() + 15) { [weak self] in

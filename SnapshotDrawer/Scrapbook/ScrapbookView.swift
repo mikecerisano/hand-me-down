@@ -371,7 +371,7 @@ struct ScrapbookView: View {
             // The drawer can open before the camera screen has ever appeared.
             // Keep one camera and one set of adjustments for the whole selection.
             let body = cameras?.camera ?? Finds.shared.lastCamera
-            let camera = ScrapbookModel.ImportCamera(body.id)
+            let camera = ScrapbookModel.ImportCamera(body.id, workshopData:body.workshopRevision?.data)
             Task {
                 var missed = 0
                 for item in items {

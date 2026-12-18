@@ -39,6 +39,9 @@ struct CameraSpec: Identifiable, Equatable, Sendable {
     var flashCharges = false
     /// Whether it has a flash at all. A games console's camera cartridge never did.
     var hasFlash = true
+    // Only the unlocked app installs these immutable, local revisions.
+    var workshopRevision: RecipeRevision? = nil
+    var workshopTile: Data? = nil
 
     static func == (lhs: CameraSpec, rhs: CameraSpec) -> Bool { lhs.id == rhs.id }
 }

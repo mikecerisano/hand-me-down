@@ -297,6 +297,74 @@ final class WorkshopUITests: XCTestCase {
         XCTAssertEqual(camera.value as? String, "In the bag")
     }
 
+    func testUseHandmadeCameraOnRegularPhone() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-library", UUID().uuidString, "-camera", "pink-compact",
+                               "-hinge", "absent", "-padDrawer", "YES", "-bagFirst", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        tap(app.buttons["open-workshop"], timeout: 25)
+        tap(app.buttons["Add to bag"].firstMatch, timeout: 30)
+        tap(control(app, "‹ Bag"))
+        tap(app.buttons["Shelve Rink Rat 98"])
+        tap(app.buttons["Use Rink Rat 98"])
+        expectLive(app)
+        XCTAssertTrue(app.buttons["Open the drawer"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["workshop-edit"].exists)
+        photo("Regular phone handmade camera")
+        app.swipeLeft()
+        XCTAssertTrue(app.staticTexts["PIXIE P80"].waitForExistence(timeout: 10))
+    }
+
+    func testSavedCameraInClosedDuoRotation() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        let args = ["-library", UUID().uuidString, "-camera", "pink-compact",
+                    "-cameraPacks", "all", "-camerasShelved", "()", "-printsSeen", "NO"]
+        // Populate the bag, then cold-launch on the cover with the same library.
+        // No hinge automation is required for this test.
+        app.launchArguments = args + ["-hinge", "open", "-bagFirst", "YES"]
+        app.launch()
+        let pixie = app.staticTexts["PIXIE P80"]
+        tap(app.buttons["open-workshop"], timeout: 25)
+        tap(app.buttons["Add to bag"].firstMatch, timeout: 30)
+        tap(control(app, "‹ Bag"))
+        XCTAssertTrue(app.buttons["In hand, Rink Rat 98"].waitForExistence(timeout: 12))
+        photo("Rink Rat in hand")
+        tap(app.buttons["Shelve Rink Rat 98"])
+        tap(app.buttons["Carry Rink Rat 98"])
+        tap(app.buttons["Use Rink Rat 98"])
+        app.terminate()
+        app.launchArguments = args + ["-hinge", "closed"]
+        app.launch()
+        expectLive(app)
+        XCTAssertFalse(app.staticTexts["workshop-cover"].exists)
+        app.swipeLeft()
+        XCTAssertTrue(pixie.waitForExistence(timeout: 10))
+        app.terminate()
+
+        // Start on Pixie with an existing bag. Never open the editor or Try.
+        app.launch()
+        XCTAssertTrue(pixie.waitForExistence(timeout: 25))
+        XCTAssertTrue(app.buttons["Shutter"].waitForExistence(timeout: 10))
+        app.swipeRight()
+        expectLive(app)
+        let shutter = app.buttons["workshop-shutter"]
+        XCTAssertEqual(shutter.value as? String, "Rink Rat 98")
+        let flash = app.buttons["workshop-flash"]
+        tap(flash)
+        XCTAssertTrue(flash.isSelected)
+        photo("Closed Duo regular Rink Rat")
+        tap(shutter)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'IN THE DRAWER'")).firstMatch.waitForExistence(timeout: 10))
+        app.terminate()
+        app.launch()
+        expectLive(app)
+        XCTAssertEqual(shutter.value as? String, "Rink Rat 98")
+    }
+
     func testWorkshopSurvivesDuoFold() throws {
         guard #available(iOS 27.1, *), ProcessInfo.processInfo.environment["HMD_HINGE"] == "1",
               let hinge = XCUIDevice.shared.hinge else {

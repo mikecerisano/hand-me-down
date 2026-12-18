@@ -67,7 +67,7 @@ struct SnapshotDrawerApp: App {
 
     private func handOverCamera() {
         guard PhotoLibrary.scratchDirectory == nil else { return }
-        let inHand = services.model.camera.id
+        let inHand = Finds.shared.lastBuiltIn.id
         CaptureContext.handOver(inHand: inHand, still: BodyStills.small(inHand), selection: CameraLineup.current.selection)
     }
 }

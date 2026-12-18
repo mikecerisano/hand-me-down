@@ -12,7 +12,7 @@ css='\n'.join((web/(n+'.css')).read_text() for n in ['style','roll','bag','parts
 s=s.replace('<link rel="stylesheet" href="style.css">','<style>'+css+'\n'+(root/'Mobile.css').read_text()+'</style>')
 for name in re.findall(r'<script src="(\w+\.js)"></script>',s):
     s=s.replace('<script src="'+name+'"></script>','<script>\n'+(web/name).read_text()+'\n</script>')
-s=s.replace('</body>','<script>\n'+(root/'Mobile.js').read_text()+'\n;'+(root/'HandOff.js').read_text()+'\n</script></body>')
+s=s.replace('</body>','<script>\n'+(root/'Mobile.js').read_text()+'\n;'+(root/'Shell.js').read_text()+'\n;'+(root/'HandOff.js').read_text()+'\n</script></body>')
 s=s.replace('See the two OFL licenses in the assets folder.',escape('\n'.join(p.read_text() for p in sorted((web/'assets').glob('*.txt')))))
 def inline(m):
     path=web/m[0]
@@ -22,3 +22,10 @@ s=re.sub(r'assets/(?:handmedown\.png|[a-z0-9.-]+\.woff2)',inline,s)
 for name in ['pier.png','neon.jpg','pub.jpg','dogs.jpg']:
     shutil.copyfile(web/'assets'/name,dest/('workshop-'+name+'.bin'))
 (dest/'Mobile.html').write_text(s)
+
+# A saved camera only needs the local body painter, never the editor or gallery.
+fonts='\n'.join(line for line in css.splitlines() if line.startswith('@font-face'))
+fonts=re.sub(r'assets/[a-z0-9.-]+\.woff2',inline,fonts)
+scripts=[web/'layout.js',web/'recipe.js',web/'body.js',root/'Shell.js']
+painter='\n;\n'.join(path.read_text() for path in scripts)
+(dest/'BodyTemplate.html').write_text('<meta charset="utf-8"><style>'+fonts+'</style><script>'+painter+'</script>')

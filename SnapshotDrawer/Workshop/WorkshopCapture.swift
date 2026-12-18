@@ -80,28 +80,6 @@ struct WorkshopShell {
     }
 }
 
-private actor WorkshopFinder {
-    private var look: WorkshopLook
-    private var texture: WorkshopPrint.Texture?
-    let edits: Edits
-    init(_ look: WorkshopLook, edits: Edits) { self.look = look; self.edits = edits }
-
-    func render(_ frame: CameraFrame) -> CGImage? {
-        guard !Task.isCancelled else {return nil}
-        // The recipe is fixed for this session. Calculate 65,537 entries only once.
-        if look.liveCurve == nil {look.liveCurve = WorkshopPrint.tone(look.recipe)}
-        let crop = LookRenderer.apply(edits, to:frame.image)
-        let small = LookRenderer.resize(crop, longEdge: 300)
-        let size = small.extent.integral.size
-        guard (1...1000).contains(size.width), (1...1000).contains(size.height) else { return nil }
-        let w = Int(size.width), h = Int(size.height)
-        if texture?.matches(width: w, height: h, recipe: look.recipe) != true {
-            texture = WorkshopPrint.Texture(width: w, height: h, recipe: look.recipe)
-        }
-        return look.processed(small, texture: texture)
-    }
-}
-
 @MainActor
 final class WorkshopSaveTime {
     private var token = UIBackgroundTaskIdentifier.invalid
@@ -221,38 +199,15 @@ struct WorkshopCapture: View {
             }
             GeometryReader { box in
                 let scale = min(box.size.width/1200,box.size.height/790)
-                ZStack {
-                    Image(uiImage:shell.image).resizable().accessibilityHidden(true)
+                WorkshopFace(shell: shell, scale: scale, flash: flash, grid: grid, timer: timer,
+                             front: front, focusLocked: focusLocked, canShoot: canShoot,
+                             playLabel: onCover ? "How to open the drawer" : "Open drawer",
+                             shutterValue: shutterValue, pressShutter: pressShutter, activate: activate,
+                             controlsDisabled: { rocker in
+                                 !active || busy || saved || seconds > 0 || (switching && !(rocker && zoomTarget != nil)) || !display.ready
+                             }) {
                     WorkshopLCD(display: display)
-                        .frame(width:shell.finder.width*scale,height:shell.finder.height*scale)
-                        .clipShape(RoundedRectangle(cornerRadius:8*scale))
-                        .position(x:shell.finder.midX*scale,y:shell.finder.midY*scale)
-                    if grid {
-                        Path { path in
-                            let rect = shell.finder.applying(CGAffineTransform(scaleX: scale, y: scale))
-                            for n in [CGFloat(1)/3, CGFloat(2)/3] {
-                                let x = rect.minX + n * rect.width, y = rect.minY + n * rect.height
-                                path.move(to: CGPoint(x:x,y:rect.minY))
-                                path.addLine(to: CGPoint(x:x,y:rect.maxY))
-                                path.move(to: CGPoint(x:rect.minX,y:y))
-                                path.addLine(to: CGPoint(x:rect.maxX,y:y))
-                            }
-                        }.stroke(.white.opacity(0.65), lineWidth: 1).allowsHitTesting(false)
-                    }
-                    ForEach(shell.controls) { control in
-                        part(control, scale: scale)
-                    }
-                    Button(action:pressShutter) {
-                        Color.clear.frame(width:max(44,shell.shutter.width*scale),height:max(44,shell.shutter.height*scale))
-                            .contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityLabel("Take photo").accessibilityIdentifier("workshop-shutter")
-                        #if DEBUG && targetEnvironment(simulator)
-                        .accessibilityValue(UserDefaults.standard.bool(forKey: "workshopTrace") ? "Session \(cameraStarts)" : "")
-                        #endif
-                        .disabled(!canShoot)
-                        .position(x:shell.shutter.midX*scale,y:shell.shutter.midY*scale)
                 }
-                .frame(width:1200*scale,height:790*scale)
                 .opacity(saved && printImage != nil ? 0 : 1)
                 .allowsHitTesting(!saved).accessibilityHidden(saved)
                 .frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -492,45 +447,11 @@ private extension WorkshopCapture {
         leave(destination, saveFailed)
     }
 
-    func part(_ control: WorkshopShell.Control, scale: CGFloat) -> some View {
-        let name = control.id
-        let selected = switch name {
-        case "Flash", "Flashbulb": flash
-        case "Grid": grid
-        case "Timer": timer
-        case "Flip": front
-        case "Focus": focusLocked
-        default: false
-        }
-        let label = switch name {
-        case "Play": onCover ? "How to open the drawer" : "Open drawer"
-        case "Wide": "Zoom out"
-        case "Tele": "Zoom in"
-        case "Flashbulb": "Flash"
-        case "Focus": "Focus lock"
-        case "Record": "Video unavailable"
-        default: name
-        }
-        let rocker = name == "Wide" || name == "Tele"
-        return Button { activate(name) } label: {
-            ZStack {
-                if selected, name == "Flash" || name == "Flashbulb", let art = shell.flashArt {
-                    Image(uiImage:art).resizable().accessibilityHidden(true)
-                } else {
-                    RoundedRectangle(cornerRadius: 12 * scale)
-                        .fill(selected ? Color.yellow.opacity(0.4) : Color.clear)
-                }
-            }
-            .frame(width: control.bounds.width * scale, height: control.bounds.height * scale)
-            .frame(minWidth: rocker ? nil : 36, minHeight: 36)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).buttonRepeatBehavior(rocker ? .enabled : .disabled)
-        .accessibilityLabel(label)
-        .accessibilityIdentifier("workshop-" + name.lowercased())
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .disabled(!active || busy || saved || seconds > 0 || (switching && !(rocker && zoomTarget != nil)) || !display.ready)
-        .position(x: control.bounds.midX * scale, y: control.bounds.midY * scale)
+    var shutterValue: String {
+        #if DEBUG && targetEnvironment(simulator)
+        if UserDefaults.standard.bool(forKey: "workshopTrace") { return "Session \(cameraStarts)" }
+        #endif
+        return ""
     }
 
     func activate(_ name: String) {
@@ -640,5 +561,91 @@ private extension WorkshopCapture {
             countdown = nil
             take()
         }
+    }
+}
+
+/// Both Try and the main camera use the same artwork, hit regions and switch states.
+struct WorkshopFace<Finder: View>: View {
+    let shell: WorkshopShell
+    let scale: CGFloat
+    let flash, grid, timer, front, focusLocked, canShoot: Bool
+    let playLabel, shutterValue: String
+    let pressShutter: () -> Void
+    let activate: (String) -> Void
+    let controlsDisabled: (Bool) -> Bool
+    @ViewBuilder let finder: () -> Finder
+
+    var body: some View {
+        ZStack {
+            Image(uiImage:shell.image).resizable().accessibilityHidden(true)
+            finder()
+                .frame(width:shell.finder.width*scale,height:shell.finder.height*scale)
+                .clipShape(RoundedRectangle(cornerRadius:8*scale))
+                .position(x:shell.finder.midX*scale,y:shell.finder.midY*scale)
+            if grid {
+                Path { path in
+                    let rect = shell.finder.applying(CGAffineTransform(scaleX: scale, y: scale))
+                    for n in [CGFloat(1)/3, CGFloat(2)/3] {
+                        let x = rect.minX + n * rect.width, y = rect.minY + n * rect.height
+                        path.move(to: CGPoint(x:x,y:rect.minY))
+                        path.addLine(to: CGPoint(x:x,y:rect.maxY))
+                        path.move(to: CGPoint(x:rect.minX,y:y))
+                        path.addLine(to: CGPoint(x:rect.maxX,y:y))
+                    }
+                }.stroke(.white.opacity(0.65), lineWidth: 1).allowsHitTesting(false)
+            }
+            ForEach(shell.controls) { control in
+                part(control, scale: scale)
+            }
+            Button(action:pressShutter) {
+                Color.clear.frame(width:max(44,shell.shutter.width*scale),height:max(44,shell.shutter.height*scale))
+                    .contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityLabel("Take photo").accessibilityIdentifier("workshop-shutter")
+                .accessibilityValue(shutterValue)
+                .disabled(!canShoot)
+                .position(x:shell.shutter.midX*scale,y:shell.shutter.midY*scale)
+        }
+        .frame(width:1200*scale,height:790*scale)
+    }
+
+    func part(_ control: WorkshopShell.Control, scale: CGFloat) -> some View {
+        let name = control.id
+        let selected = switch name {
+        case "Flash", "Flashbulb": flash
+        case "Grid": grid
+        case "Timer": timer
+        case "Flip": front
+        case "Focus": focusLocked
+        default: false
+        }
+        let label = switch name {
+        case "Play": playLabel
+        case "Wide": "Zoom out"
+        case "Tele": "Zoom in"
+        case "Flashbulb": "Flash"
+        case "Focus": "Focus lock"
+        case "Record": "Video unavailable"
+        default: name
+        }
+        let rocker = name == "Wide" || name == "Tele"
+        return Button { activate(name) } label: {
+            ZStack {
+                if selected, name == "Flash" || name == "Flashbulb", let art = shell.flashArt {
+                    Image(uiImage:art).resizable().accessibilityHidden(true)
+                } else {
+                    RoundedRectangle(cornerRadius: 12 * scale)
+                        .fill(selected ? Color.yellow.opacity(0.4) : Color.clear)
+                }
+            }
+            .frame(width: control.bounds.width * scale, height: control.bounds.height * scale)
+            .frame(minWidth: rocker ? nil : 36, minHeight: 36)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).buttonRepeatBehavior(rocker ? .enabled : .disabled)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier("workshop-" + name.lowercased())
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .disabled(controlsDisabled(rocker))
+        .position(x: control.bounds.midX * scale, y: control.bounds.midY * scale)
     }
 }

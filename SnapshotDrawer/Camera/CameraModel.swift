@@ -18,8 +18,16 @@ private actor LiveRenderer {
     }
 
     private let renderer = LookRenderer()
+    private var workshop: (id:String, finder:WorkshopFinder)?
 
-    func render(_ frame: CameraFrame, _ job: Job) -> CGImage? {
+    func render(_ frame: CameraFrame, _ job: Job) async -> CGImage? {
+        if let look = job.look as? WorkshopLook {
+            if workshop?.id != look.id {
+                workshop = (look.id, WorkshopFinder(look, edits:look.applyingGate(job.light)))
+            }
+            return await workshop?.finder.render(frame)
+        }
+        workshop = nil
         let prepared = LookRenderer.apply(job.light, to: frame.image, balanceBacklight: job.request.balanceBacklight)
         let picture = renderer.preview(frame: prepared, look: job.look, lcdSize: job.size, request: job.request)
         return LookRenderer.context.createCGImage(picture, from: picture.extent.integral)
@@ -39,7 +47,7 @@ private actor LiveRenderer {
         }
     }
 
-    private let finds: Finds
+    let finds: Finds
     /// How each camera has been set up: what its live view and new pictures start from.
     private let settings: CameraDefaults
     /// The size video is recorded at (4:3; a square look records the centre square of it).
@@ -203,7 +211,7 @@ private actor LiveRenderer {
     }
 
     var canSwipeCamera: Bool {
-        wanted && running && (status == .ready || status == .reviewing) && !buttonIsDown && !startingRecording
+        wanted && running && !adjustingFocus && (status == .ready || status == .reviewing) && !buttonIsDown && !startingRecording
     }
 
     /// A handoff that arrives during the drag must not change its neighbours.
@@ -248,12 +256,42 @@ private actor LiveRenderer {
         Feedback.detent(on: body)
     }
 
+    /// The stored bag is authoritative, including designs made before the carousel supported them.
+    func installHandmade(_ designs: [CameraSpec], pickingUp added: String? = nil) {
+        finds.installHandmade(designs)
+        if let added, designs.contains(where: { $0.id == added }) {
+            select(added)
+        } else if !finds.isCarried(camera.id) || (!choseCamera && finds.lastCamera.workshopRevision != nil) {
+            select(finds.lastCamera.id)
+        }
+    }
+
+    private(set) var focusLocked = false
+    private var adjustingFocus = false
+
+    func toggleWorkshopFocus() async {
+        guard camera.workshopRevision != nil, canSwipeCamera, !adjustingFocus else { return }
+        adjustingFocus = true
+        defer { adjustingFocus = false }
+        do {
+            if let device = hardware as? DeviceCamera {
+                focusLocked = try await device.toggleFocusLock()
+            } else { focusLocked.toggle() }
+        } catch { fail("Focus unavailable") }
+    }
+
+    private func releaseWorkshopFocus() {
+        guard focusLocked else { return }
+        focusLocked = false
+        if let device = hardware as? DeviceCamera { Task { await device.releaseFocus() } }
+    }
+
     /// Picks up a different camera. Ignored while a picture or a video is being taken.
     func select(_ id: String) {
         defer { incoming = nil }
         guard status != .saving, status != .recording, !startingRecording, !buttonIsDown else { return }
-        let selected = CameraCatalog.camera(id: id)
-        guard finds.permits(selected) else { return }
+        guard let selected = finds.resolve(id), finds.permits(selected) else { return }
+        releaseWorkshopFocus()
         choseCamera = true
         camera = selected
         finderSample = nil
@@ -279,6 +317,7 @@ private actor LiveRenderer {
         let startedIn = session
         let wantFront = !isFront
         do {
+            releaseWorkshopFocus()
             try await hardware.setFront(wantFront)
             finderSample = nil
             isFront = await hardware.isFront
@@ -307,6 +346,7 @@ private actor LiveRenderer {
     /// The camera screen has gone: stop the camera, but only after any picture or video being taken is safely stored.
     func disappear() async {
         wanted = false
+        releaseWorkshopFocus()
         session += 1
         finderSample = nil
         incoming = nil
@@ -461,6 +501,8 @@ private actor LiveRenderer {
         guard status == .ready || status == .reviewing else { return }
         incoming = nil
         buttonIsDown = true
+        // Handmade cameras support stills. A long press takes a photo on release.
+        guard camera.workshopRevision == nil else { return }
         hold = Task { [weak self, holdDelay] in
             try? await Task.sleep(for: holdDelay)
             guard !Task.isCancelled, let self, self.buttonIsDown else { return }
@@ -509,6 +551,7 @@ private actor LiveRenderer {
         reviews += 1
         status = .saving
         let flash = flashOn && camera.hasFlash, stamp = dateStampOn && camera.hasDateStamp, cameraID = camera.id
+        let workshopData = camera.workshopRevision?.data
         let reading = takeMeterReading(flash: flash)
         var saved: PhotoRecord?
         var failure: String?
@@ -532,7 +575,12 @@ private actor LiveRenderer {
             // In the dark the picture is gathered over a moment. The screen says so until it is safely taken.
             if !flash, await hardware.needsHoldingStill { holdStill = true }
             do {
-                let original = try await hardware.capture(flash: flash)
+                let original: CapturedOriginal
+                if workshopData != nil, let device = hardware as? DeviceCamera {
+                    original = try await device.capture(flash:flash, workshop:true)
+                } else {
+                    original = try await hardware.capture(flash:flash)
+                }
                 #if !LOCKSCREEN
                 let coordinate = PrintLocation.shared.coordinate
                 #else
@@ -543,7 +591,8 @@ private actor LiveRenderer {
                                                   capturedAt: .now, cameraID: cameraID,
                                                   flashFired: original.flashFired, dateStampOn: stamp, edits: finderCrop,
                                                   coordinate: coordinate,
-                                                  finderLight: original.flashFired ? nil : await reading?.value)
+                                                  finderLight: original.flashFired ? nil : await reading?.value,
+                                                  workshopData: workshopData)
                 } catch {
                     failure = "Card error"
                 }
@@ -568,7 +617,7 @@ private actor LiveRenderer {
         }
         frameCount += 1
         exposures[cameraID, default: 0] += 1
-        if defaults === UserDefaults.shelf { Wear.tookPicture(with: cameraID) }
+        if defaults === UserDefaults.shelf, workshopData == nil { Wear.tookPicture(with: cameraID) }
         if camera.windsOn { woundFraction = 0 }
         // A flash that fired has to charge again.
         if flash { chargeFlash() }
@@ -734,7 +783,8 @@ private actor LiveRenderer {
             let look = record.printLook
             guard let original = try? renderer.develop(originalAt: url, longEdge: max(size.width, size.height),
                                                         development: request.development(for: look)) else { return nil }
-            let prepared = LookRenderer.apply(record.edits, to: original, balanceBacklight: request.balanceBacklight)
+            let edits = (look as? WorkshopLook)?.applyingGate(record.edits) ?? record.edits
+            let prepared = LookRenderer.apply(edits, to: original, balanceBacklight: request.balanceBacklight)
             let picture = renderer.preview(frame: prepared, look: look,
                                            lcdSize: size, request: request, live: false)
             // Drawn here, so nothing is left to decode on the main thread when it reaches the screen.

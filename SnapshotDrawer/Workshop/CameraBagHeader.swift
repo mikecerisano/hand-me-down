@@ -2,7 +2,8 @@ import SwiftUI
 
 struct CameraBagHeader: View {
     @Environment(HingeRouting.self) private var trial
-    let model: ScrapbookModel
+    @Environment(\.backToCamera) private var backToCamera
+    let cameras: CameraModel?
     var close:()->Void
     @State private var saved: [HandmadeCamera]=[]
     @State private var drafts: [HandmadeDraft] = []
@@ -57,12 +58,18 @@ struct CameraBagHeader: View {
                                         Text(camera.name).font(.custom("AvenirNext-Bold",size:14)).lineLimit(1).frame(width:145)
                                     }
                                 }.buttonStyle(.plain).accessibilityIdentifier("shoot-"+camera.id)
-                                RemoveDesignButton(name: camera.name, draft: false) {
-                                    Task {
-                                        do {
-                                            try await WorkshopShelf.shared.removeCamera(camera)
-                                            await load(first: false)
-                                        } catch { self.error = true }
+                                HStack(spacing: 8) {
+                                    if let cameras {
+                                        bagControls(camera, model: cameras)
+                                    }
+                                    RemoveDesignButton(name: camera.name, draft: false) {
+                                        Task {
+                                            do {
+                                                try await WorkshopShelf.shared.removeCamera(camera)
+                                                workshopRouter.bagChanged()
+                                                await load(first: false)
+                                            } catch { self.error = true }
+                                        }
                                     }
                                 }
                             }
@@ -105,6 +112,33 @@ struct CameraBagHeader: View {
             else { Task { await load(first:false) } }
         }
     }
+    @ViewBuilder private func bagControls(_ camera: HandmadeCamera, model: CameraModel) -> some View {
+        let id = "workshop." + camera.id
+        let inHand = model.camera.id == id
+        let carried = model.finds.isCarried(id)
+        Group {
+            Button(inHand ? "IN HAND" : "USE") {
+                model.select(id)
+                if model.camera.id == id {
+                    close()
+                    backToCamera?()
+                }
+            }
+            .buttonStyle(LabelTape(tape: inHand ? .green : .blue, size: 11, lean: -0.7, minimumHitHeight: 44))
+            .accessibilityLabel((inHand ? "In hand, " : "Use ") + camera.name)
+            .disabled(model.finds.resolve(id) == nil)
+            Button(carried ? "SHELVE" : "CARRY") {
+                if carried {
+                    if model.finds.shelve(id), inHand { model.step(1) }
+                } else { model.finds.carry(id) }
+            }
+            .buttonStyle(LabelTape(tape: carried ? .black : .green, size: 11, lean: 0.6, minimumHitHeight: 44))
+            .accessibilityLabel((carried ? "Shelve " : "Carry ") + camera.name)
+            .disabled(carried && model.finds.carried.count == 1)
+        }
+        .frame(minWidth: 44, minHeight: 44)
+    }
+
     private func load(first:Bool) async {
         do {
             saved = try await WorkshopShelf.shared.cameras()
@@ -128,8 +162,10 @@ private struct RemoveDesignButton: View {
 
     var body: some View {
         Button { confirming = true } label: {
-            Label(draft ? "Discard" : "Remove", systemImage: "trash")
-                .font(.subheadline).frame(minWidth: 44, minHeight: 44)
+            Group {
+                if draft { Label("Discard", systemImage: "trash") }
+                else { Image(systemName: "trash") }
+            }.font(.subheadline).frame(minWidth: 44, minHeight: 44)
         }
         .foregroundStyle(Color(red: 0.52, green: 0.12, blue: 0.06))
         .accessibilityLabel((draft ? "Discard draft of " : "Remove camera ") + name)

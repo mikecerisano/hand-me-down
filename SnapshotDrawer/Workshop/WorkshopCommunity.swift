@@ -132,6 +132,15 @@ actor WorkshopCommunity {
         let resume: Bool
         let gallery: Bool
     }
+    struct Change: Equatable {
+        let id = UUID()
+        let added: String?
+    }
+    private(set) var change = Change(added:nil)
+    func bagChanged(added: RecipeRevision? = nil) {
+        change = Change(added:added.map { "workshop." + $0.id })
+    }
+
     var session: Session?
     private(set) var links: [String] = []
     private(set) var dismissing = false
@@ -182,6 +191,12 @@ struct WorkshopLink: ViewModifier {
         // race a completed fetch, so check again before either presentation.
         let next = failed || trial.reading == nil || router.next == nil || cameraModel.captureInProgress ? nil : router.next
         return content
+            .task(id: router.change) {
+                let change = router.change
+                guard let designs = try? await WorkshopShelf.shared.carriedDesigns(),
+                      !Task.isCancelled, change == router.change else { return }
+                cameraModel.installHandmade(designs, pickingUp:change.added)
+            }
             .onOpenURL { url in
                 if let id = WorkshopCommunity.cameraID(url) { router.enqueue(id) }
             }

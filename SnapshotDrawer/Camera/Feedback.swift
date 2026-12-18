@@ -23,6 +23,7 @@ import UIKit
     static func shutter() { shutter(for: currentBody) }
 
     static func shutter(for body: CameraSpec) {
+        if let look = body.look as? WorkshopLook { workshopShutter(look.recipe); return }
         let sound = body.shutterSound
         Clips.shared.play(sound.clip, volume: sound.volume)
         switch body.body {
@@ -79,6 +80,7 @@ import UIKit
     static func zoom() {
         // One recording of a real lens motor, run at each camera's own speed: the old silver one slower and
         // lower, the tough one quick and tight, the camcorder's long servo lowest and quietest.
+        if let look = currentBody.look as? WorkshopLook { workshopZoom(look.recipe); return }
         guard let motor = currentBody.zoomSound else { return }
         // The motor runs while the lens moves and winds down when it stops. Another press while it is
         // still running keeps it running: it never starts again from the top.

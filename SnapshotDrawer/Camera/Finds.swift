@@ -31,16 +31,57 @@ import Observation
         self.init(defaults: defaults, lineup: CameraLineup(showsAllIncluded: everything, packs: packs, selection: .camera))
     }
 
-    /// First beta launch can pick up the regular camera. Returning to the
-    /// regular build must not turn a beta selection into a permanent find.
+    // Keep private designs out of the system Lock Screen handoff. It continues
+    // to remember the last stock camera, even when a handmade one is in use.
+    private(set) var handmade: [CameraSpec] = []
+    private var workshopKey: String {
+        let scope = PhotoLibrary.scratchDirectory?.lastPathComponent ?? "app"
+        return "workshop.\(scope).\(lineup.selection.rawValue)"
+    }
+    private var shelf: String { workshopKey + ".shelf" }
+
+    func installHandmade(_ saved: [CameraSpec]) {
+        handmade = saved
+        let installed = Set(saved.map(\.id))
+        let away = Set(defaults.stringArray(forKey: shelf) ?? []).intersection(installed)
+        // Drop the temporary launch fallback when the bag contains only handmade cameras.
+        shelved = Set(defaults.stringArray(forKey: Self.shelfKey) ?? []).union(away)
+        if let id = defaults.string(forKey: workshopKey), !installed.contains(id) {
+            defaults.removeObject(forKey: workshopKey)
+        }
+        if carried.isEmpty, let first = cameras.first { shelved.remove(first.id) }
+        defaults.set(away.sorted(), forKey: shelf)
+    }
+
+    func resolve(_ id: String) -> CameraSpec? {
+        handmade.first { $0.id == id } ?? CameraCatalog.all.first { $0.id == id }
+    }
+
     var lastCamera: CameraSpec {
+        if let id = defaults.string(forKey: workshopKey),
+           let saved = handmade.first(where: { $0.id == id }), !shelved.contains(id) { return saved }
+        let stock = lastBuiltIn
+        return isCarried(stock.id) ? stock : carried.first ?? stock
+    }
+
+    var lastBuiltIn: CameraSpec {
         let id = defaults.string(forKey: lineup.selection.rawValue) ?? defaults.string(forKey: CaptureContext.Selection.camera.rawValue)
         let last = CameraCatalog.camera(id: id ?? "")
-        return isCarried(last.id) ? last : camera(after: last.id, by: 1)
+        if isCarried(last.id) { return last }
+        let row = CameraCatalog.all
+        let start = row.firstIndex(of:last) ?? 0
+        return (1...row.count).lazy.map { row[(start + $0) % row.count] }
+            .first { self.cameras.contains($0) && !self.shelved.contains($0.id) } ?? cameras.first ?? last
     }
 
     func pickedUp(_ camera: CameraSpec) {
         guard permits(camera) else { return }
+        if camera.workshopRevision != nil {
+            defaults.set(camera.id, forKey: workshopKey)
+            carry(camera.id)
+            return
+        }
+        defaults.removeObject(forKey: workshopKey)
         defaults.set(camera.id, forKey: lineup.selection.rawValue)
         keep(camera.id)
         carry(camera.id)
@@ -56,21 +97,23 @@ import Observation
         let saved = Set(defaults.stringArray(forKey: Self.key) ?? [])
         found = saved.intersection(included).union(Self.starting)
         shelved = Set(defaults.stringArray(forKey: Self.shelfKey) ?? [])
+        shelved.formUnion(defaults.stringArray(forKey: shelf) ?? [])
         // The camera last in hand is found, however it got there (it may be from before cameras were hidden).
         if let inHand = defaults.string(forKey: CaptureContext.Selection.camera.rawValue), included.contains(inHand) { found.insert(inHand) }
         // A pack can be the only thing in the bag, and the capture extension
         // might not have it. Lend it one camera without rewriting the shelf.
         let available = cameras
-        if let fallback = available.first, available.allSatisfy({ shelved.contains($0.id) }) {
+        if let fallback = available.first, carried.isEmpty {
             shelved.remove(fallback.id)
         }
     }
 
     func permits(_ camera: CameraSpec) -> Bool {
-        camera.cameraPack.map { lineup.packs.contains($0) } ?? true
+        if camera.workshopRevision != nil { return handmade.contains(camera) }
+        return camera.cameraPack.map { lineup.packs.contains($0) } ?? true
     }
 
-    /// The cameras that can be swiped between, in the drawer's order.
+    /// Stock bodies in the bag UI. Saved designs have their own Handmade section.
     var cameras: [CameraSpec] {
         CameraCatalog.all.filter { camera in
             if camera.cameraPack != nil { return permits(camera) }
@@ -80,7 +123,7 @@ import Observation
 
     /// The cameras in the bag, in the drawer's order. Reload and shelving keep one available.
     var carried: [CameraSpec] {
-        cameras.filter { !shelved.contains($0.id) }
+        (Array(handmade.reversed()) + cameras).filter { !shelved.contains($0.id) }
     }
 
     func isCarried(_ id: String) -> Bool { carried.contains { $0.id == id } }
@@ -93,7 +136,7 @@ import Observation
         if let index = row.firstIndex(where: { $0.id == id }) {
             return row[((index + offset) % row.count + row.count) % row.count]
         }
-        let all = CameraCatalog.all, direction = offset < 0 ? -1 : 1
+        let all = Array(handmade.reversed()) + CameraCatalog.all, direction = offset < 0 ? -1 : 1
         guard let start = all.firstIndex(where: { $0.id == id }) else { return first }
         for step in 1...all.count {
             let next = all[((start + step * direction) % all.count + all.count) % all.count]
@@ -102,18 +145,23 @@ import Observation
         return first
     }
 
+    private func saveShelf() {
+        defaults.set(shelved.filter { !$0.hasPrefix("workshop.") }.sorted(), forKey: Self.shelfKey)
+        defaults.set(shelved.filter { $0.hasPrefix("workshop.") }.sorted(), forKey: shelf)
+    }
+
     /// Leaves a camera at home. Refused for the last camera in the bag: there is always one to shoot with.
     @discardableResult func shelve(_ id: String) -> Bool {
         guard isCarried(id), carried.count > 1 else { return false }
         shelved.insert(id)
-        defaults.set(Array(shelved).sorted(), forKey: Self.shelfKey)
+        saveShelf()
         return true
     }
 
     /// Puts a camera back in the bag.
     func carry(_ id: String) {
         guard shelved.remove(id) != nil else { return }
-        defaults.set(Array(shelved).sorted(), forKey: Self.shelfKey)
+        saveShelf()
     }
 
     /// The camera lying among the prints waiting to be noticed, if enough pictures have been taken for one.

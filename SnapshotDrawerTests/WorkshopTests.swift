@@ -216,6 +216,59 @@ import Testing
         #expect(explicit.contains { $0.kind == "Flashbulb" })
     }
 
+    @MainActor @Test func existingBagJoinsBothLineupsAndPrintsKeepTheirRecipe() async throws {
+        let root = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = PhotoLibrary(directory: root)
+        let revision = try gumdrop()
+        let id = "workshop." + revision.id
+        let shelf = WorkshopShelf(root: root)
+        let add = ["action": "add", "recipe": String(decoding: revision.data, as: UTF8.self)]
+        _ = try await shelf.perform(add, slot: UUID(), library: library)
+        let saved = try await WorkshopShelf(root: root).carriedDesigns()
+        #expect(saved.map(\.id) == [id])
+        for lineup in [CameraLineup.standard, .beta] {
+            let suite = "workshop-carried-\(UUID().uuidString)"
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            func openBag() -> CameraModel {
+                let model = CameraModel(camera: FakeCamera(), library: library, reviewDuration: .zero,
+                                        defaults: defaults, isolatedLineup: lineup)
+                model.installHandmade(saved)
+                return model
+            }
+            let model = openBag()
+            #expect(model.camera.id == "pink-compact")
+            model.step(-1)
+            #expect(model.camera.id == id)
+            #expect(model.finds.lastBuiltIn.id == "pink-compact")
+            #expect(openBag().camera.id == id)
+            model.step(1)
+            #expect(model.camera.id == "pink-compact")
+            #expect(model.finds.shelve(id))
+            #expect(!openBag().finds.isCarried(id))
+            model.installHandmade(saved, pickingUp: id)
+            #expect(model.camera.id == id)
+            #expect(model.finds.carried.filter { $0.id == id }.count == 1)
+            for stock in model.finds.cameras { #expect(model.finds.shelve(stock.id)) }
+            #expect(openBag().finds.carried.map(\.id) == [id])
+            #expect(!model.finds.shelve(id))
+            await model.appear()
+            model.shutterDown()
+            await model.shutterUp()
+            await model.disappear()
+            model.installHandmade([])
+            #expect(model.camera.workshopRevision == nil)
+            #expect(model.finds.isCarried(model.camera.id))
+        }
+        let camera = try #require(try await shelf.cameras().first)
+        try await shelf.removeCamera(camera)
+        #expect(try await shelf.carriedDesigns().isEmpty)
+        let prints = try await library.checkedRecords()
+        #expect(prints.count == 2)
+        #expect(prints.allSatisfy { $0.cameraID == id && $0.workshopData == revision.data && $0.handmade != nil })
+    }
+
     @Test func aPrivateDrawerKeepsItsOwnBagAndDraftsAcrossRelaunch() async throws {
         let root = tempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

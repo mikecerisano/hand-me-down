@@ -54,7 +54,7 @@ async function imports(){
    },
    setTimeout,clearTimeout
  });
- for(const file of ["Web/editor","HandOff"])vm.runInContext(fs.readFileSync("Bridge/"+file+".js","utf8"),context);
+ for(const file of ["Web/editor","Shell","HandOff"])vm.runInContext(fs.readFileSync("Bridge/"+file+".js","utf8"),context);
  vm.runInContext("const actualRefresh=refresh;controls=refresh=say=()=>{};armDesign()",context);
  const original=JSON.parse(context.json());
  function open(){

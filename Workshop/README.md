@@ -16,6 +16,8 @@ The website, server previews and app editor use the rendering code in `Workshop-
 
 Open **Camera Bag → Community** in the app. Try a camera live, add it to your bag, or tap the camera to edit a copy. Closing the gallery takes you back to the bag. While editing, **My Cameras → Gallery** opens the same collection. You can also [browse on the web](https://handmedown.camera/community/).
 
+**Add to bag** puts the saved camera in your hand. Close the Duo or return to the camera and swipe between your designs and the included cameras. Previously saved designs join automatically, with the newest one a swipe right from Pixie when both are carried. Under **Handmade**, tap **Use** to pick one directly, **Shelve** to hide it from swipes, or **Carry** to bring it back. Tapping the artwork opens the Workshop. Drafts and temporary **Try** sessions stay out of the rotation. The separate Lock Screen extension uses a built-in camera.
+
 ## Send a camera for consideration
 
 In the app editor, tap **Submit** (or **Submit to gallery** on wider screens). Check the name and optional credit before you confirm with **Submit camera**. **Add to bag** keeps a local copy. Sharing a recipe file privately also skips submission.

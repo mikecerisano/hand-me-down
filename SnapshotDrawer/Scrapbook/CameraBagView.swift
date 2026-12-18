@@ -34,7 +34,7 @@ struct CameraBagView: View {
                 ScrollView {
                     let available = finds.cameras
                     VStack(alignment: .leading, spacing: 18) {
-                        CameraBagHeader(model: model, close: close)
+                        CameraBagHeader(cameras: cameras, close: close)
                         VStack(alignment: .leading, spacing: 6) {
                             if available.contains(where: { $0.cameraPack != nil }) {
                                 Text("All \(CameraCatalog.included.count) default cameras stay free. Extra packs are free to try in this beta and will be sold separately on the App Store.")
@@ -121,7 +121,7 @@ struct CameraBagView: View {
             .accessibilityAddTraits(.isHeader)
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { if !carried { shelfTop = $0 } }
         if row.isEmpty {
-            Text(carried ? "Nothing in the bag." : "Nothing on the shelf. Hold a camera and drag it down here to leave it at home.")
+            Text(carried ? "Only handmade cameras in the bag." : "No built-in cameras on the shelf. Hold a camera and drag it down here to leave it at home.")
                 .font(.custom("AvenirNext-Medium", size: 13)).foregroundStyle(Self.ink.opacity(0.75))
         } else {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: bodyWidth, maximum: bodyWidth + 30), spacing: 18)], alignment: .leading, spacing: 20) {
