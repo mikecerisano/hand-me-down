@@ -190,3 +190,22 @@ nav a[aria-current="page"] { text-decoration: underline; }
 #keyRows>div { display:flex; justify-content:space-between; align-items:center; gap:8px; max-width:32em }
 #keyRows button { color:#952d1e; background:none; text-decoration:underline }
 #keyStatus:empty { display:none }
+
+/* Camera guide and public beta links */
+.allCameras { text-align:center; margin-top:clamp(28px,4vw,58px) }
+.inner .getApp { display:inline-block; color:var(--mat); font-weight:710; margin-top:12px; padding:10px 0; text-underline-offset:4px }
+.showcase .getApp { margin-top:1em }
+.lead + .joinBeta { margin-top:22px }
+.lineup .galleryShot { aspect-ratio:1100/756 }
+.lineup .galleryShot img, .nativeCamera .pair > img { border-radius:3.5% / 5% }
+.nativeCamera .pair .proof { box-shadow:1px 5px 12px #17120040; display:block }
+.nativeCamera .proof img { transform:none; filter:none }
+.nativeCamera .credit { margin-bottom:8px; line-height:1.15 }
+.nextCamera { border-top:1px solid #17382938; padding-top:22px; display:flex; justify-content:space-between; align-items:center; gap:20px; flex-wrap:wrap }
+.nextCamera small { color:var(--muted); font-size:.94rem }
+.nextCamera a { font-weight:700; color:var(--mat); text-underline-offset:4px }
+@media (max-width:720px) {
+ .nextCamera { margin-top:32px; flex-direction:column-reverse; align-items:flex-start }
+ .lineup strong { font-size:1.35rem; line-height:1.1 }
+ .lineup span { font-size:.94rem }
+}

@@ -5,7 +5,8 @@
      navigator.globalPrivacyControl||navigator.doNotTrack==='1'||navigator.webdriver||window.top!==window)return;
   const path=location.pathname.replace(/index\.html$/,'');
   const page=({'/':'home','/community/':'gallery','/workshop/':'workshop','/privacy/':'privacy','/support/':'support'})[path]||
-    (/^\/cameras\/c-[a-f0-9]{20}\/$/.test(path)?'community':/^\/cameras\/[a-z0-9-]+\/$/.test(path)?'starter':null);
+    (/^\/collection\/(?:[a-z0-9-]+\/)?$/.test(path)?'collection':
+     /^\/cameras\/c-[a-f0-9]{20}\/$/.test(path)?'community':/^\/cameras\/[a-z0-9-]+\/$/.test(path)?'starter':null);
   if(!page)return;
   function count(event){
     fetch('/api/community/',{
@@ -31,8 +32,6 @@
     if(!e.isTrusted||e.defaultPrevented||e.button!==(e.type==='auxclick'?1:0))return;
     if(e.target.closest?.('a[href="https://testflight.apple.com/join/16udURQ9"]'))count('testflight');
   }
-  if(page==='home'||page==='support'){
-    document.addEventListener('click',invite);
-    document.addEventListener('auxclick',invite);
-  }
+  document.addEventListener('click',invite);
+  document.addEventListener('auxclick',invite);
 })();

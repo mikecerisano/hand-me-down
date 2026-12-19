@@ -56,13 +56,16 @@ const nav = `<header class="mat"><nav class="wrap" aria-label="Main">
 <a class="brand" href="/" aria-label="HandMeDown home"><picture>
 <source media="(prefers-color-scheme: dark)" srcset="/icon/handmedown-dark.png">
 <img src="/icon/handmedown.png" width="52" height="52" alt=""></picture>HandMeDown</a>
-<a href="/#cameras">Cameras</a><a class="join-bench" href="/workshop/">Workshop</a>
+<a href="/collection/">Cameras</a><a class="join-bench" href="/workshop/">Workshop</a>
 <a href="/community/">Gallery</a><a href="/support/">Support</a></nav>`;
 const footer = `<footer id="privacy" class="mat"><div class="wrap"><div>
 <h2>HandMeDown</h2><p>For people who miss their old cameras.</p></div>
 <div class="links"><a href="/support/">Support</a><a href="/privacy/">Privacy</a>
 <a href="https://github.com/mikecerisano/hand-me-down/blob/main/docs/CREDITS.md">Photo and sound credits</a>
 <a href="https://github.com/mikecerisano/hand-me-down">GitHub</a></div></div></footer>`;
+const invitation='https://testflight.apple.com/join/16udURQ9';
+const join='<a class="make joinBeta" href="'+invitation+'">Try free on TestFlight ↗</a>';
+const getApp='<a class="getApp" href="'+invitation+'">Get the free beta on TestFlight ↗</a>';
 const urls=[];
 function metadata(route, title, description, image='/social.jpg') {
   if(route!='/admin/' && route!='/shared/') urls.push(base+route);
@@ -81,10 +84,12 @@ function page(route,title,summary,content,image) {
   const home=route==='/';
   const schema=home ? original.match(/<script type="application\/ld\+json">[\s\S]*?<\/script>/)[0]
     .replaceAll('https://mikecerisano.github.io/hand-me-down',base)
-    .replace('Ten vintage cameras for photos and videos, with a drawer of prints to edit and share.',summary) : '';
+    .replace(/"description": "[^"]*"/, () => '"description": '+JSON.stringify(summary)) : '';
   write(route.slice(1)+'index.html',`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 ${metadata(route,title,summary,image)}${schema}
+${home?`<meta name="google-site-verification" content="H_kbDGk4EuyYLEWyUp3GtltqTNHU_oN-WA-x8Zqo56o">
+<meta name="msvalidate.01" content="2C1922C605A9347565E2BEC315AF7467">`:''}
 <link rel="preload" as="font" type="font/woff2" crossorigin href="/fonts/bricolage-grotesque-latin-wght-normal.woff2">
 <link rel="stylesheet" href="/site.css">
 ${route==='/admin/'?'':counter}
@@ -93,7 +98,9 @@ ${home?'<script src="/fallback.js"></script><script defer src="/site.js"></scrip
 }
 page('/','HandMeDown Cameras | Vintage cameras for iPhone and iPad',
   'Shoot with 20 cameras in the free TestFlight beta. Flip through a drawer of prints or build your own camera in the browser.',
-  read('home.html')+gallery);
+  read('home.html')+replaceOnce(gallery,'</ul>',`</ul>
+    <p class="allCameras"><a class="make" href="/collection/">Explore all 20 cameras →</a></p>`));
+require('./collection.cjs')({page,copy,join});
 page('/support/','Support · HandMeDown Cameras','Get help with the beta, original photos, camera recipes and the print drawer.',read('support.html'));
 page('/privacy/','Privacy · HandMeDown Cameras','How HandMeDown handles your pictures, camera designs, location and feedback.',read('privacy.html'));
 const cards=[];
@@ -113,20 +120,21 @@ for (const {id,recipe:p} of samples) {
     <a class="make" href="/workshop/#try=${slug}">Try in Workshop</a>
     <a class="download" href="handmedown://camera/${slug}">Open in HandMeDown</a>
     <a class="download" download href="/recipes/${slug}.json">Download camera recipe</a>
+    ${getApp}
     <p class="instructions">Older betas can’t open camera links. Download the recipe. Open Workshop and choose Transfer, then Receive. On a phone, look under Files. Choose the recipe and tap Use this camera.</p>
     </div></div>`, '/cards/'+slug+'.png');
 }
 const scripts=['layout','recipe','gallery','legacy','flare','look','body'].map(n=>'<script src="/workshop/'+n+'.js"></script>').join('')+'<script src="/community.js"></script>';
 const status='<p id="galleryStatus" role="status"></p>';
 page('/community/','Camera gallery · HandMeDown Workshop','Browse community cameras and take a starter design apart in the Workshop.',
-  `<h1>Camera gallery</h1><p class="lead">Pick a camera or compare prints of the same scene.</p>
+  `<h1>Camera gallery</h1><p class="lead">Pick a camera or compare prints of the same scene.</p>${getApp}
   <div id="sortTools"></div>${status}
   <div id="noMatches" hidden><p>No cameras match that search.</p><button type="button">Clear search</button></div>
   <section id="fromMakers" hidden><h2>Community cameras</h2><p>Popularity counts app bag adds and download requests.</p><ul class="collection" id="makers"></ul></section>
   <section id="starterShelf"><h2>Starter cameras</h2><ul class="collection starters">${cards.join('')}</ul></section>
   <section class="invite"><h2>Made one you love?</h2><p>In the <a href="/workshop/">Workshop</a>, choose Transfer, then Submit for review. <a href="/support/#review">How it works</a></p></section>${scripts}`);
 page('/shared/','Community camera · HandMeDown Workshop','Try a community camera or take a copy with you.',
-  `<a class="back" href="/community/">← Camera gallery</a>${status}<div class="showcase" id="communityCamera"></div>${scripts}`);
+  `<a class="back" href="/community/">← Camera gallery</a>${status}<div class="showcase" id="communityCamera"></div>${getApp}${scripts}`);
 // The function supplies the metadata before any crawler runs JavaScript.
 fs.writeFileSync(path.join(stage,'card-template.json'),JSON.stringify(read('shared/index.html',out)));
 fs.unlinkSync(path.join(out,'shared/index.html'));
@@ -155,6 +163,7 @@ let editor=read('index.html',web).replace('<script src="editor.js">','<script sr
 editor=replaceOnce(editor,'<button id="catalog">Workshop</button>','<button id="catalog">Gallery</button><button id="reviews">Reviews</button>');
 editor=replaceOnce(editor,'<title>Camera Workshop · HandMeDown</title>',metadata('/workshop/','Camera Workshop · HandMeDown','Design a camera body, tune its film and send the recipe to your phone.'));
 editor=replaceOnce(editor,'<img src="assets/handmedown.png" alt="">','<a href="/" aria-label="HandMeDown home"><img src="assets/handmedown.png" alt=""></a>');
+editor=replaceOnce(editor,'</h1>',`</h1><a class="getBeta" target="_blank" rel="noopener noreferrer" href="${invitation}" aria-label="Get HandMeDown free on TestFlight (opens in a new tab)">TestFlight ↗</a>`);
 editor=replaceOnce(editor,'Local prototype &amp; credits','Workshop &amp; credits');
 editor=replaceOnce(editor,'There is no public submission or iOS installation in this prototype.',
   'Save a recipe before leaving this page. <a href="/support/#review">How to submit your design</a> · <a href="/privacy/">Privacy</a>');

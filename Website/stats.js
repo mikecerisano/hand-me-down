@@ -79,7 +79,7 @@ function renderStats(root,{site,cameras},queue,preview){
         for(const k of ['visits','views','clicks'])el(tr,'td',amount(r[k]));
       }
     }
-    const pages={home:'Home',support:'Support',workshop:'Workshop',gallery:'Gallery',starter:'Starter cameras',community:'Community cameras',privacy:'Privacy'};
+    const pages={home:'Home',collection:'Camera guide',support:'Support',workshop:'Workshop',gallery:'Gallery',starter:'Starter cameras',community:'Community cameras',privacy:'Privacy'};
     const table=el(series,'table');
     const header=el(el(table,'thead'),'tr');
     for(const title of ['Page','Views','TestFlight clicks'])el(header,'th',title).scope='col';
@@ -90,7 +90,7 @@ function renderStats(root,{site,cameras},queue,preview){
       const tr=el(body,'tr');
       el(tr,'th',name).scope='row';
       el(tr,'td',amount(total(group,'views')));
-      el(tr,'td',['home','support'].includes(id)?amount(total(group,'clicks')):'—');
+      el(tr,'td',id!=='privacy'?amount(total(group,'clicks')):'—');
     }
   });
   const gallery=heading('Community cameras');

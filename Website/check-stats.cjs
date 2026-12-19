@@ -14,7 +14,7 @@ const stats=async()=>{
   assert.equal((await send({action:'stats'})).status,401);
   assert.equal((await send({action:'stats'},{Authorization:'Bearer wrong'})).status,401);
   const hit={action:'website',event:'visit',page:'home'};
-  for(const invalid of [{page:'/secret'},{url:'test'},{event:'installs'},{page:'admin'},{page:'workshop',event:'testflight'}])
+  for(const invalid of [{page:'/secret'},{url:'test'},{event:'installs'},{page:'admin'},{page:'privacy',event:'testflight'}])
     assert.equal((await send({...hit,...invalid})).status,400);
   assert.equal((await send(hit,{Origin:'https://example.org'})).status,403);
   assert.deepEqual((await stats()).site.rows,[]);
@@ -81,13 +81,21 @@ const stats=async()=>{
     assert(summary.site.rows.every(r=>Object.keys(r).sort().join()==='clicks,day,page,views,visits'));
     await Promise.all(Array.from({length:10},async()=>assert.equal((await send(hit)).status,200)));
     assert.equal((await stats()).site.rows.find(r=>r.page==='home').visits,11);
+    for(const [path,group] of [['/workshop/','workshop'],['/collection/','collection'],['/collection/marquee-x/','collection'],['/community/','gallery'],['/cameras/rink-rat-98/','starter']]){
+      await visit(path);
+      const link='a[href="'+apple+'"]';
+      await page.$eval(link,a=>a.removeAttribute('target'));
+      await Promise.all([waitForHit(),page.click(link)]);
+      assert.deepEqual(events.at(-1).body,{action:'website',event:'testflight',page:group});
+    }
+    const beforeAdmin=events.length;
     await page.goto(origin+'/admin/');
     await page.type('#secret','local-review');
     await page.click('#signin button');
     await page.waitForSelector('#activity',{visible:true});
     await page.click('#activity');
     await page.waitForSelector('#stats .statsSummary');
-    assert.equal(events.length,8);
+    assert.equal(events.length,beforeAdmin);
     assert.match(await page.$eval('#stats',el=>el.innerText),/first approved/);
     for(const width of [320,390,768,1200]){
       await page.setViewport({width,height:840,isMobile:true,hasTouch:true});

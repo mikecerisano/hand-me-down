@@ -110,7 +110,7 @@ async function gallery(textured,strict=false){
 // Independent, bounded daily counters. No request metadata, receipt, camera
 // identifier, timestamp or visitor key belongs in a website count.
 const traffic=Array.from({length:4},(_,n)=>'website/daily-v1-'+n+'.json');
-const pages=['home','workshop','gallery','starter','community','support','privacy'];
+const pages=['home','collection','workshop','gallery','starter','community','support','privacy'];
 const today=()=>Math.floor(Date.now()/86400000);
 function recordPage(req,b){
   const origin=req.headers.origin;
@@ -119,7 +119,7 @@ function recordPage(req,b){
   if(req.headers['sec-fetch-site']==='cross-site')error(403,'Use the public website.');
   if(Object.keys(b).sort().join()!=='action,event,page'||!pages.includes(b.page)||
      !['visit','view','testflight'].includes(b.event)||
-     (b.event==='testflight'&&!['home','support'].includes(b.page)))error(400,'Unknown website count.');
+     (b.event==='testflight'&&b.page==='privacy'))error(400,'Unknown website count.');
   const day=today();
   return change(data=>{
     data.items=data.items.filter(row=>row.day>day-30);

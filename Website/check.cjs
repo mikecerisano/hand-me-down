@@ -36,6 +36,16 @@ const wait = ms => new Promise(resolve => setTimeout(resolve,ms));
       await page.focus('.gallery summary');
       await page.keyboard.press('Space');
       assert(await page.$eval('.gallery details',d=>d.open));
+      await page.click('.allCameras a');
+      await page.waitForSelector('.lineup');
+      const guide=await page.$$eval('.lineup a',links=>links.map(a=>a.pathname));
+      assert.equal(new Set(guide).size,20);
+      for(const path of width===1360?guide:[guide[0]]){
+        await visit(path);
+        assert.equal(await page.$eval('link[rel=canonical]',e=>e.href),'https://handmedown.camera'+path);
+        assert.equal(await page.$eval('.joinBeta',e=>e.href),'https://testflight.apple.com/join/16udURQ9');
+        assert(await page.evaluate(()=>[...document.querySelectorAll('article img')].every(i=>i.complete&&i.naturalWidth)));
+      }
       await visit('/community/');
       const cameras=await page.$$eval('.starters a',links=>links.map(a=>a.pathname));
       assert(cameras.length>=8);

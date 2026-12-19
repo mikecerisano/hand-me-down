@@ -57,3 +57,9 @@ Sign in at /admin/ and select Stats. Website visits, views and TestFlight link c
 The website series starts when counting goes live. It uses four private website/daily-v1-*.json buckets, separate from the catalogue and community activity. Each bucket discards days outside the 30-day window on its next write. The authenticated stats projection omits any older rows. Website writes contain no user input beyond allowlisted page and event categories. The Gallery section shows the existing approximate all-time totals for currently approved community cameras only. A failed read makes that section unavailable rather than silently reporting a partial total.
 
 On a fresh loopback store, run node Website/check-stats.cjs before check-community.cjs. It tests opt-outs, tab counting, the two invitation links, blocked storage, private access, concurrent writes and closing a session with a pending response. Browser checks use local fixtures and intercept Apple navigation. Never point the write tests at a deployment.
+
+## Camera guide
+
+The camera guide at /collection/ uses the ten original body and print pairs from docs plus ten pairs under Website/collection. The extra bodies are simulator screenshots with the app’s test scene in the finder. Each separate sample print was developed with the matching native LookRenderer using seed 42 and the public Workshop references (neon, pub or dogs). The corresponding photographer and licence appear beside each sample. Keep originals and private test shots out of the staging directory.
+
+The homepage includes the public Google and Bing ownership tags. Keep them when revising the homepage. The build generates sitemap.xml from public page routes. The Workshop opens TestFlight in a separate tab to protect unsaved edits.

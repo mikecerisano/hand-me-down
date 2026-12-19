@@ -10,3 +10,16 @@ a { color: var(--green); text-underline-offset: 3px; }
 #sendTools summary { cursor: pointer; font-weight: 680; color: var(--green); }
 #sendTools details a { display: inline-block; padding-block: 8px; }
 #submitCamera { margin-top:14px; width:100%; background:var(--green); color:white; }
+
+/* Open TestFlight separately so a camera in progress stays in the editor. */
+header .getBeta { padding:11px 2px; font-size:15px; font-weight:720; white-space:nowrap; margin-right:auto }
+@media(max-width:1080px) {
+ header .getBeta { font-size:13px }
+ header h1 { font-size:0; gap:0 }
+ header h1:after { display:none }
+}
+@media(max-width:375px) {
+ header { padding-inline:6px; gap:3px }
+ header .actions { gap:1px }
+ header .actions button, header #bagOpen, header #addBag { padding-inline:5px }
+}
