@@ -1,0 +1,39 @@
+{
+  "identifier": "6EB73150-A383-41CD-9571-86B3192824C6",
+  "nonRenewingSubscriptions": [],
+  "products": [
+    {
+      "displayPrice": "0.99",
+      "familyShareable": false,
+      "internalID": "A39BD2FA-F890-4AA8-B3C6-DCE081B63C45",
+      "localizations": [
+        {
+          "description": "Five movie cameras, from wide-screen Marquee X to grainy Ripcord 16R.",
+          "displayName": "Cinema",
+          "locale": "en_US"
+        }
+      ],
+      "productID": "app.snapshotdrawer.pack.cinema",
+      "referenceName": "Cinema",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "0.99",
+      "familyShareable": false,
+      "internalID": "AFAD12A1-29D0-4A0E-8C32-99394EA5E36C",
+      "localizations": [
+        {
+          "description": "Five cameras for portraits, parties, instant prints and faded film.",
+          "displayName": "Mixtape",
+          "locale": "en_US"
+        }
+      ],
+      "productID": "app.snapshotdrawer.pack.mixtape",
+      "referenceName": "Mixtape",
+      "type": "NonConsumable"
+    }
+  ],
+  "settings": { "_locale": "en_US", "_storefront": "USA", "_storeKitErrors": [] },
+  "subscriptionGroups": [],
+  "version": { "major": 3, "minor": 0 }
+}

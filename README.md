@@ -37,7 +37,7 @@ Each camera has its own 3D body, controls, sounds and way of making a picture. W
 |---|---|---|---|
 | ![Bright digital colour](docs/examples/pink-compact.jpg) | ![Warm disposable film](docs/examples/disposable.jpg) | ![Four shades of green](docs/examples/flip-phone.jpg) | ![Black-and-white film](docs/examples/bw-rangefinder.jpg) |
 
-HandMeDown keeps the original. Pick up a print to add a caption, adjust it or reprint it with another camera. Select a few favourites to share as a photo strip, or save the originals to Photos together.
+HandMeDown keeps the original. Pick up a print to add a caption, adjust it or reprint it with another camera. Select a few favourites to share as a photo strip, or use **Save Unfiltered** to send JPEG copies to Photos. The original files stay in HandMeDown.
 
 <details>
 <summary>See a print up close and try another look</summary>

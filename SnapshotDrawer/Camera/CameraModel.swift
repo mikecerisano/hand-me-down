@@ -76,7 +76,16 @@ private actor LiveRenderer {
 
     /// The camera currently in hand.
     private(set) var camera: CameraSpec
-    private(set) var status: Status = .starting
+    private(set) var status: Status = .starting {
+        didSet {
+            if oldValue == .reviewing && status != .reviewing { movieReview = nil }
+        }
+    }
+    struct MovieReview: Identifiable, Equatable {
+        let id: Int
+        let url: URL
+    }
+    private(set) var movieReview: MovieReview?
     /// What the camera's screen shows: the live view or the shot under review, wearing the look.
     private(set) var lcdImage: CIImage?
     /// True while a picture is being gathered in low light and the camera must not be moved.
@@ -144,6 +153,7 @@ private actor LiveRenderer {
         set {
             let clamped = min(4, max(1, newValue))
             guard zoomFactor != clamped else { return }
+            dismissReview()
             interaction &+= 1
             zoomFactor = clamped
             finderSample = nil
@@ -257,10 +267,7 @@ private actor LiveRenderer {
     func beganCameraSwipe() {
         interaction &+= 1
         choseCamera = true
-        if status == .reviewing && canSwipeCamera {
-            reviews += 1
-            status = .ready
-        }
+        if canSwipeCamera { dismissReview() }
     }
 
     func prepareFinder(for target: CameraSpec) {
@@ -363,7 +370,7 @@ private actor LiveRenderer {
         // Nothing wearing the last camera's look stays on this camera's screen.
         lcdImage = incoming?.camera.id == camera.id ? incoming?.image : nil
         chargeFlash()
-        if status == .reviewing { status = .ready }
+        dismissReview()
     }
 
     /// Moves along the drawer by `offset` cameras, wrapping at the ends.
@@ -373,7 +380,8 @@ private actor LiveRenderer {
 
     /// Switches between the camera facing away and the one facing you.
     func flipCamera() async {
-        guard status == .ready, canSwipeCamera else { return }
+        guard canSwipeCamera else { return }
+        dismissReview()
         choseCamera = true
         let startedIn = session
         interaction &+= 1
@@ -409,6 +417,7 @@ private actor LiveRenderer {
     /// The camera screen has gone: stop the camera, but only after any picture or video being taken is safely stored.
     func disappear() async {
         wanted = false
+        dismissReview()
         releaseWorkshopFocus()
         session += 1
         finderSample = nil
@@ -579,6 +588,7 @@ private actor LiveRenderer {
         guard status == .ready || status == .reviewing else { return }
         incoming = nil
         timerRemaining = nil
+        dismissReview()
         pressedBy = source
         // Handmade cameras support stills. A long press takes a photo on release.
         guard camera.workshopRevision == nil else { return }
@@ -731,7 +741,7 @@ private actor LiveRenderer {
 
     private func beginRecording() async {
         guard wanted, running, status == .ready || status == .reviewing, !startingRecording else { return }
-        if status == .reviewing { status = .ready }
+        dismissReview()
         timerRemaining = nil
         finderSample = nil
         startingRecording = true
@@ -742,13 +752,26 @@ private actor LiveRenderer {
     }
 
     private func prepareRecording() async {
-        let url = FileManager.default.temporaryDirectory.appending(path: "recording-\(UUID().uuidString).mov")
+        let started = Date.now
+        let url: URL
+        do {
+            url = try await library.reserveMovie(cameraID: camera.id, capturedAt: started)
+        } catch {
+            guard !Task.isCancelled else { return }
+            if buttonIsDown { status = .failed("Card error") } else { fail("Card error") }
+            return
+        }
         // A video is steadied against shaking hands; stills are not, so the finder shows what they take in.
         await hardware.setSteady(true)
-        guard !Task.isCancelled else { await hardware.setSteady(false); return }
+        guard !Task.isCancelled else {
+            await hardware.setSteady(false)
+            await library.abandonMovie(at: url)
+            return
+        }
         do {
             try await recorder.start(url: url)
         } catch {
+            await library.abandonMovie(at: url)
             await hardware.setSteady(false)
             guard !Task.isCancelled else { return }
             if buttonIsDown { status = .failed("Recording error") }
@@ -763,12 +786,12 @@ private actor LiveRenderer {
             await hardware.stopAudio()
             _ = try? await recorder.finish()
             await hardware.setSteady(false)
-            try? FileManager.default.removeItem(at: url)
+            await library.abandonMovie(at: url)
             return
         }
         recordingURL = url
         recordingCamera = camera.id
-        recordingSince = .now
+        recordingSince = started
         // Sound is kept from just after the start chime has finished.
         let from = CMClockGetTime(CMClockGetHostTimeClock()) + CMTime(seconds: 0.55, preferredTimescale: 600)
         soundWindow.withLock { $0 = (url, from, .positiveInfinity) }
@@ -776,7 +799,7 @@ private actor LiveRenderer {
     }
 
     private enum RecordingResult {
-        case saved(RecordedMovie), noFrames, encoderFailed, storageFailed
+        case saved(RecordedMovie), noFrames, encoderFailed, storageFailed, staged
     }
 
     private func endRecording(allowStill: Bool = true) async {
@@ -794,7 +817,7 @@ private actor LiveRenderer {
         let protection = CaptureSaveTime("Finish recording")
         #endif
         let work = Task {
-            let stored = await storeRecording(capturedAt: capturedAt)
+            let stored = await storeRecording()
             #if !LOCKSCREEN
             protection.end()
             #endif
@@ -804,7 +827,7 @@ private actor LiveRenderer {
         await work.value
     }
 
-    private func storeRecording(capturedAt: Date) async -> RecordingResult {
+    private func storeRecording() async -> RecordingResult {
         await hardware.stopAudio()
         await hardware.setSteady(false)
         await drainMovieFrame()
@@ -812,15 +835,19 @@ private actor LiveRenderer {
         do {
             movie = try await recorder.finish()
         } catch {
+            if let url = recordingURL { await library.abandonMovie(at: url) }
             return .encoderFailed
         }
-        guard let movie else { return .noFrames }
         guard let url = recordingURL else { return .storageFailed }
+        guard let movie else {
+            await library.abandonMovie(at: url)
+            return .noFrames
+        }
         do {
-            _ = try await library.add(movieAt: url, duration: movie.duration, capturedAt: capturedAt, cameraID: recordingCamera)
+            try await library.finishMovie(at: url, duration: movie.duration)
             return .saved(movie)
         } catch {
-            return .storageFailed
+            return await library.hasStagedMovie(at: url) ? .staged : .storageFailed
         }
     }
 
@@ -846,6 +873,8 @@ private actor LiveRenderer {
                 saidNoSound = true
                 fail(micStarted ? "Video saved without sound" : "No sound: mic is off")
             }
+        case .staged:
+            fail("Video pending. Reopen to retry.")
         case .storageFailed:
             fail("Card error")
         }
@@ -853,17 +882,39 @@ private actor LiveRenderer {
 
     // MARK: Review, timer, failures
 
-    /// Shows the newest picture on the screen for a moment.
+    /// A return to shooting also invalidates any review still loading from disk.
+    private func dismissReview() {
+        guard status == .reviewing else { return }
+        reviews += 1
+        status = .ready
+    }
+
+    /// PLAY reviews the newest capture, including movies. A second press
+    /// returns to the finder without waiting for the end of a long clip.
     func reviewLast() async {
-        guard status == .ready, let newest = await library.all().first(where: { !$0.isVideo }),
-              wanted, status == .ready, !startingRecording else { return }
+        guard canSwipeCamera, timerRemaining == nil, incoming == nil else { return }
+        if status == .reviewing {
+            dismissReview()
+            return
+        }
+        let startedIn = session, before = reviews, body = camera.id
+        guard let newest = await library.all().first,
+              session == startedIn, reviews == before, camera.id == body,
+              status == .ready, canSwipeCamera, timerRemaining == nil, incoming == nil else { return }
         let pose = lastFinder.flatMap { $0.id == newest.id ? $0.pose : nil }
         await review(newest, finder: pose ?? FinderPose())
+    }
+
+    func finishMovieReview(_ review: MovieReview, failed: Bool = false) {
+        guard status == .reviewing, movieReview == review else { return }
+        if failed { fail("Can't play video") }
+        else { status = .ready }
     }
 
     /// Counts down, then takes a picture. Pressing it again while counting cancels.
     func selfTimer(seconds: Int) async {
         if timerRemaining != nil { timerRemaining = nil; return }
+        if canSwipeCamera { dismissReview() }
         guard wanted, status == .ready, !buttonIsDown, !startingRecording else { return }
         timerGeneration += 1
         let generation = timerGeneration
@@ -885,6 +936,11 @@ private actor LiveRenderer {
         finderSample = nil
         status = .reviewing
         let url = await library.originalURL(for: record)
+        guard reviews == mine, status == .reviewing, wanted else { return }
+        if record.isVideo {
+            movieReview = MovieReview(id: mine, url: url)
+            return
+        }
         // Developed off the main thread, so the shutter stays live while the last picture is got ready.
         let renderer = renderer, size = lcdSize
         let shown = await Task.detached(priority: .userInitiated) { () -> Developed? in

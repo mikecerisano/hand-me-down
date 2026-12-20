@@ -159,6 +159,7 @@ import XCTest
         let filter = app.buttons["STARRED 2"]
         XCTAssertTrue(filter.waitForExistence(timeout: 5))
         filter.tap()
+        XCTAssertTrue(filter.wait(for: \.isSelected, toEqual: true, timeout: 5))
         photos.firstMatch.tap()
         app.buttons["UNSTAR"].tap()
         XCTAssertTrue(app.staticTexts["Tap or sweep to pick"].waitForExistence(timeout: 5))
@@ -173,6 +174,49 @@ import XCTest
         XCTAssertTrue(camera.staticTexts["101-0002"].waitForExistence(timeout: 15))
         camera.terminate()
         return launch(hinge: "open", library: library)
+    }
+
+    func testLoneVideoPlaysOnOpeningAndReplaysInPlace() {
+        let library = UUID().uuidString
+        let camera = launch(hinge: "closed", library: library)
+        XCTAssertTrue(camera.staticTexts["101-0001"].waitForExistence(timeout: 15))
+        camera.buttons["Shutter"].press(forDuration: 5)
+        let counter = camera.staticTexts["101-0002"]
+        XCTAssertTrue(counter.waitForExistence(timeout: 15))
+        camera.buttons["Review last picture"].tap()
+        XCTAssertTrue(counter.waitForNonExistence(timeout: 3))
+        saveScreenshot(named: "camera-movie-playback", settleSeconds: 0)
+        XCTAssertTrue(counter.waitForExistence(timeout: 10))
+        camera.terminate()
+
+        let app = launch(hinge: "open", library: library)
+        let clip = app.descendants(matching: .any)["New video"].firstMatch
+        let pause = app.buttons["Pause this video"]
+        let play = app.buttons["Play this video"]
+        XCTAssertTrue(pause.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        XCTAssertTrue(clip.exists)
+        saveScreenshot(named: "video-on-open", settleSeconds: 0)
+        // Reaching the end without a tap proves the player actually advanced.
+        XCTAssertTrue(play.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        play.tap()
+        XCTAssertTrue(pause.waitForExistence(timeout: 3))
+        clip.tap()
+        XCTAssertTrue(play.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Delete this video"].isHittable)
+        play.tap()
+        XCTAssertTrue(pause.waitForExistence(timeout: 3))
+        clip.swipeDown()
+        XCTAssertTrue(clip.waitForNonExistence(timeout: 5))
+        let saved = app.buttons.matching(identifier: "photo").firstMatch
+        XCTAssertTrue(saved.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        saved.tap()
+        XCTAssertTrue(app.buttons["Share video"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+        saveScreenshot(named: "movie-in-viewer", settleSeconds: 0)
+        app.buttons["Caption"].tap()
+        XCTAssertTrue(app.textFields.firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Cancel"].tap()
+        app.buttons["Done"].tap()
+        XCTAssertTrue(saved.wait(for: \.isHittable, toEqual: true, timeout: 5))
     }
 
     func testArrivalCanCancelDeletionAndGoStraightToEditing() {
@@ -381,11 +425,11 @@ import XCTest
         let app = XCUIApplication()
         app.launchArguments = ["-hinge", "open", "-library", UUID().uuidString, "-bringIn", folder, "-selectFirst", "2"]
         app.launch()
-        let originals = app.buttons["Save originals to Photos"]
+        let originals = app.buttons["Save unfiltered photos to Photos"]
         XCTAssertTrue(originals.wait(for: \.isHittable, toEqual: true, timeout: 60))
         saveScreenshot(named: "selection-originals")
         originals.tap()
-        XCTAssertTrue(app.staticTexts["Saved 2 originals to Photos."].waitForExistence(timeout: 45))
+        XCTAssertTrue(app.staticTexts["Saved 2 unfiltered JPEGs to Photos."].waitForExistence(timeout: 45))
         XCTAssertFalse(originals.isEnabled)
         let prints = app.buttons["Save the picked ones to Photos"]
         XCTAssertTrue(prints.isEnabled)
@@ -556,6 +600,37 @@ import XCTest
         // The desk only builds the prints that are on screen, so check its own tally instead of counting them.
         XCTAssertTrue(app.staticTexts["\(cameras.count) pictures"].waitForExistence(timeout: 5), "one picture from each camera")
         saveScreenshot(named: "scrapbook-all-cameras")
+    }
+
+    func testHeldPrintActionsStayOnScreenAtBothEdges() throws {
+        guard let folder = ProcessInfo.processInfo.environment["BRING"] else { throw XCTSkip("no test photos") }
+        let library = UUID().uuidString
+        let app = XCUIApplication()
+        app.launchArguments = ["-hinge", "open", "-library", library, "-bringIn", folder, "-printWidth", "84"]
+        app.launch()
+        let count = try FileManager.default.contentsOfDirectory(atPath: folder).filter { $0.hasSuffix(".jpg") }.count
+        XCTAssertTrue(app.staticTexts["\(count) pictures"].waitForExistence(timeout: 90))
+        app.terminate()
+        app.launchArguments = ["-hinge", "open", "-library", library, "-printWidth", "84"]
+        app.launch()
+        let photos = app.buttons.matching(identifier: "photo")
+        XCTAssertTrue(photos.firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        let row = photos.allElementsBoundByIndex.filter { abs($0.frame.midY - photos.firstMatch.frame.midY) < 45 }
+        let left = try XCTUnwrap(row.min { $0.frame.midX < $1.frame.midX })
+        let right = try XCTUnwrap(row.max { $0.frame.midX < $1.frame.midX })
+        XCTAssertGreaterThan(right.frame.midX, left.frame.midX)
+        for (side, print) in [("left", left), ("right", right)] {
+            print.press(forDuration: 0.9)
+            let star = app.buttons["STAR"], delete = app.buttons["DELETE"]
+            XCTAssertTrue(star.waitForExistence(timeout: 4))
+            saveScreenshot(named: "menu-\(side)", settleSeconds: 0)
+            XCTAssertGreaterThanOrEqual(star.frame.minX, app.frame.minX)
+            XCTAssertLessThanOrEqual(delete.frame.maxX, app.frame.maxX)
+            XCTAssertTrue(star.isHittable && delete.isHittable)
+            delete.tap()
+            XCTAssertTrue(app.buttons["Delete Print"].waitForExistence(timeout: 4))
+            app.buttons["Cancel"].tap()
+        }
     }
 
     /// Needs a folder of pictures to fill the drawer: run with TEST_RUNNER_BRING=<folder of .jpg files>.

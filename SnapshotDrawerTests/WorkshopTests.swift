@@ -31,6 +31,24 @@ import Testing
         #expect(router.links.isEmpty)
     }
 
+    @MainActor @Test func deferredEditorFoldIsCancelledByReopeningOrChangingSessions() throws {
+        let trial = HingeRouting()
+        trial.hingeChanged(.fullyOpen)
+        trial.workshop.open(camera: nil)
+        let slot = try #require(trial.workshop.session?.id)
+        let beforeShare = trial.editorFolds
+        trial.hingeChanged(.closed)
+        #expect(trial.shouldLeaveEditor(slot: slot, after: beforeShare))
+        #expect(!trial.shouldLeaveEditor(slot: slot, after: trial.editorFolds))
+        trial.hingeChanged(.fullyOpen)
+        #expect(!trial.shouldLeaveEditor(slot: slot, after: beforeShare))
+        trial.hingeChanged(.closed)
+        trial.workshop.close(drawer: false)
+        trial.workshop.didDismiss()
+        trial.workshop.open(camera: nil)
+        #expect(!trial.shouldLeaveEditor(slot: slot, after: beforeShare))
+    }
+
     @MainActor @Test func onlyANewFoldLeavesTheEditor() {
         let trial = HingeRouting()
         trial.hingeChanged(.closed)
@@ -177,6 +195,31 @@ import Testing
 
     private func gumdrop() throws -> RecipeRevision {
         try RecipeRevision(Data(contentsOf: fixture("gumdrop.json")))
+    }
+
+    @MainActor @Test func handmadeShelfSurvivesSwitchingBetweenBetaAndStore() throws {
+        let suite = "workshop-migration-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let recipe = try gumdrop()
+        let design = try HandmadeCamera(id: recipe.id, json: String(decoding: recipe.data, as: UTF8.self),
+                                        name: "Gumdrop", illustration: nil).spec()
+        let scope = PhotoLibrary.scratchDirectory?.lastPathComponent ?? "app"
+        defaults.set([design.id, "instant"], forKey: "workshop.\(scope).betaCamera.shelf")
+        func bag(_ lineup: CameraLineup) -> Finds {
+            let finds = Finds(defaults: defaults, lineup: lineup)
+            finds.installHandmade([design])
+            return finds
+        }
+        let store = bag(.standard)
+        #expect(!store.isCarried(design.id))
+        #expect(store.isCarried("instant"))
+        store.carry(design.id)
+        let beta = bag(.beta)
+        #expect(beta.isCarried(design.id))
+        #expect(beta.shelve(design.id))
+        #expect(!bag(.standard).isCarried(design.id))
+        #expect(defaults.stringArray(forKey: CaptureContext.shelfKey)?.contains(design.id) != true)
     }
 
     @Test func addingACatalogueCameraDoesNotReplaceTheRecoveredDraft() {

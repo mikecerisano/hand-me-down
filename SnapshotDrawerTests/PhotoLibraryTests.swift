@@ -14,6 +14,46 @@ private func addOne(_ library: PhotoLibrary, bytes: [UInt8] = [1, 2, 3], at date
 }
 
 @Suite struct PhotoLibraryTests {
+    @Test func failedUnlinkDoesNotReviveADeletedPrintDuringRepair() async throws {
+        let dir = tempDirectory(), files = FileManager.default
+        let library = PhotoLibrary(directory: dir)
+        let target = try await addOne(library)
+        let kept = try await addOne(library)
+        let url = await library.originalURL(for: target)
+        let originals = url.deletingLastPathComponent()
+        defer {
+            try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: originals.path)
+            try? files.removeItem(at: dir)
+        }
+        try files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: originals.path)
+        try await library.delete(target.id)
+        try #require(files.fileExists(atPath: url.path))
+        try Data("[".utf8).write(to: dir.appending(path: "index.json"), options: .atomic)
+        let repaired = try await PhotoLibrary(directory: dir).checkedRecords()
+        #expect(repaired.map(\.id) == [kept.id])
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: originals.path)
+        let again = try await PhotoLibrary(directory: dir).checkedRecords()
+        #expect(again.map(\.id) == [kept.id])
+        #expect(!files.fileExists(atPath: url.path))
+    }
+
+    @Test func failedIndexReplacementLeavesRemovalUncommitted() async throws {
+        let dir = tempDirectory(), files = FileManager.default
+        defer { try? files.removeItem(at: dir) }
+        let library = PhotoLibrary(directory: dir)
+        let target = try await addOne(library)
+        let index = dir.appending(path: "index.json")
+        let originalIndex = try Data(contentsOf: index)
+        try files.removeItem(at: index)
+        try files.createDirectory(at: index, withIntermediateDirectories: false)
+        await #expect(throws: LibraryError.writeFailed) { try await library.delete(target.id) }
+        try files.removeItem(at: index)
+        try originalIndex.write(to: index)
+        let again = try await PhotoLibrary(directory: dir).checkedRecords()
+        #expect(again.map(\.id) == [target.id])
+        #expect(try Data(contentsOf: await library.originalURL(for: target)) == Data([1, 2, 3]))
+    }
+
     /// The pre-pack beta wrote these rows without Workshop data, finder
     /// metering, shadows or highlights. Exercise a real index rewrite too.
     @Test func prePackDrawerSurvivesWorkshopCaptureAndBatchEdits() async throws {

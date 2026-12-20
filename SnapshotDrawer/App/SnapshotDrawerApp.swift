@@ -55,6 +55,10 @@ struct SnapshotDrawerApp: App {
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
                 unlockCount &+= 1
             }
+            // A trip to Settings to free space need not require a force quit.
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+                Task { await services.library.recoverMovies() }
+            }
             .task(id: unlockCount) {
                 guard PhotoLibrary.scratchDirectory == nil else { return }
                 try? await services.library.finishPendingSaves()

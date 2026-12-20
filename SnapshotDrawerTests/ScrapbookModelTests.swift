@@ -22,7 +22,7 @@ import Testing
         batch.record(.saved, for: other)
         #expect(batch.retryCount(for: .originals) == 0)
         #expect(batch.retryCount(for: .prints) == 1)
-        #expect(batch.message == "Saved 3 originals to Photos.")
+        #expect(batch.message == "Saved 3 to Photos.")
     }
 
     @Test func retryKeepsSuccessfulPhotosOutOfTheNextAttempt() {
@@ -51,6 +51,34 @@ import Testing
 }
 
 @MainActor @Suite struct ScrapbookModelTests {
+    @Test func layoutReusesGroupsUntilRecordsFiltersOrLocalDayChange() async throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let library = PhotoLibrary(directory: dir)
+        let model = ScrapbookModel(library: library, defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(secondsFromGMT: 0))
+        let now = Date(timeIntervalSince1970: 86400 * 10000 + 3600)
+        let a = try await library.add(original: Data([1]), fileExtension: "jpg", capturedAt: now,
+                                      cameraID: "instant", flashFired: false, dateStampOn: false)
+        let b = try await library.add(original: Data([2]), fileExtension: "jpg", capturedAt: now.addingTimeInterval(-7200),
+                                      cameraID: "camcorder", flashFired: false, dateStampOn: false)
+        await model.reload()
+        let layout = model.layout(camera: nil, starred: false, calendar: calendar, now: now)
+        #expect(layout.days.map(\.title) == ["TODAY", "YESTERDAY"])
+        #expect(layout.positions[b.id] == 1)
+        #expect(model.layout(camera: nil, starred: false, calendar: calendar, now: now) === layout)
+        try await library.setStars([b.id], to: true)
+        await model.reload()
+        #expect(model.layout(camera: nil, starred: false, calendar: calendar, now: now).starCount == 1)
+        #expect(model.layout(camera: nil, starred: true, calendar: calendar, now: now).order == [b.id])
+        #expect(model.layout(camera: "instant", starred: false, calendar: calendar, now: now).order == [a.id])
+        let tomorrow = model.layout(camera: nil, starred: false, calendar: calendar, now: now.addingTimeInterval(86400))
+        #expect(tomorrow.days.first?.title == "YESTERDAY")
+        calendar.timeZone = try #require(TimeZone(secondsFromGMT: 4 * 3600))
+        #expect(model.layout(camera: nil, starred: false, calendar: calendar, now: now).days.count == 1)
+    }
+
     @Test func cameraSamplesFollowRecoveredLightButIgnoreCaptionsAndEdits() {
         var print = PhotoRecord(id: UUID(), capturedAt: .now, cameraID: "unknown", lookID: "unknown",
                                 flashFired: false, dateStampOn: false, originalFilename: "recovered.heic")
@@ -187,6 +215,42 @@ import Testing
         await drawer.reload()
         #expect(drawer.fresh == [only.id])
         #expect(drawer.soloArrival?.id == only.id, "a first picture comes out of the slot on its own")
+    }
+
+    @Test func openingWhileRecordingShowsTheFinishedMovieExactlyOnce() async throws {
+        let directory = tempDirectory()
+        let library = PhotoLibrary(directory: directory)
+        let defaults = try #require(UserDefaults(suiteName: "drawer-\(UUID())"))
+        let drawer = ScrapbookModel(library: library, defaults: defaults)
+        let started = Date.now.addingTimeInterval(-20)
+        await drawer.reload()
+        let source = directory.appending(path: "late.mov")
+        try Data([1, 2, 3]).write(to: source)
+        let clip = try await library.add(movieAt: source, duration: 20, capturedAt: started, cameraID: "camcorder")
+        await drawer.reload()
+        #expect(drawer.soloArrival?.id == clip.id)
+        #expect(drawer.soloArrival?.capturedAt == started)
+        drawer.settled(clip.id)
+        await drawer.reload()
+        #expect(drawer.soloArrival == nil)
+        let reopened = ScrapbookModel(library: PhotoLibrary(directory: directory), defaults: defaults)
+        await reopened.reload()
+        #expect(reopened.fresh.isEmpty)
+    }
+
+    @Test func aLateStillSurvivesRelaunchButAnOldImportDoesNotPopUp() async throws {
+        let directory = tempDirectory()
+        let library = PhotoLibrary(directory: directory)
+        let defaults = try #require(UserDefaults(suiteName: "drawer-\(UUID())"))
+        let before = Date.now.addingTimeInterval(-60)
+        await ScrapbookModel(library: library, defaults: defaults).reload()
+        let still = try await add(library, at: before)
+        _ = try await library.add(original: Data([2]), fileExtension: "heic", capturedAt: before,
+                                  cameraID: "instant", flashFired: false, dateStampOn: false, imported: true)
+        let reopened = ScrapbookModel(library: PhotoLibrary(directory: directory), defaults: defaults)
+        await reopened.reload()
+        #expect(reopened.records.count == 2)
+        #expect(reopened.soloArrival?.id == still.id)
     }
 
     @Test func printsKeepTheSameSmallTiltEveryTime() {

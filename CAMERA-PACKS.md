@@ -2,7 +2,28 @@
 
 The ten included cameras keep their original IDs, order and discovery rules.
 The extra cameras are available for testing. Prices, product names and the
-final lineup are still open. There is no payment or account code here.
+final lineup are still open. The app has no checkout or account requirement.
+
+## Rehearse the store locally
+
+The test target contains a local StoreKit catalog with two proposed US $0.99
+non-consumables. Cinema groups the five cinema bodies. Mixtape groups Sitter
+400, Spark S3, Attic 36, Peel 88 and Ember. The six existing camera families
+and all saved camera IDs stay intact. The product IDs are placeholders.
+
+After generating the project, use a disposable simulator with StoreKit
+services available. This test resets its local StoreKit transaction history.
+
+```sh
+TEST_RUNNER_HMD_LOCAL_STORE=1 xcodebuild test -project SnapshotDrawer.xcodeproj \
+  -scheme SnapshotDrawer -destination "platform=iOS Simulator,id=$UDID" \
+  -only-testing:SnapshotDrawerTests/PackStoreTests -parallel-testing-enabled NO
+```
+
+The rehearsal uses Xcode transactions, rebuilds the bag from verified local
+entitlements and refunds each purchase separately. It never contacts a real
+checkout. Production purchase and restore controls, sandbox validation,
+cross-device restore and App Store Connect setup are still outstanding.
 
 ## Choose the build
 

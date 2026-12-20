@@ -4,6 +4,7 @@ import SwiftUI
 
 /// The web view cannot navigate or send requests. Only these typed actions leave the app.
 actor WorkshopCommunity {
+    enum LinkError: Error { case unavailable }
     static let shared = WorkshopCommunity()
     private static let endpoint = URL(string: "https://handmedown.camera/api/community/")!
     private static let feed = endpoint.appending(queryItems: [URLQueryItem(name: "format", value: "6")])
@@ -85,6 +86,8 @@ actor WorkshopCommunity {
 
     private func fetch(_ request: URLRequest, allowNotice: Bool = false) async throws -> Data {
         let (data,response) = try await session.data(for:request)
+        if !allowNotice, let status = (response as? HTTPURLResponse)?.statusCode,
+           status == 404 || status == 410 { throw LinkError.unavailable }
         guard let http=response as? HTTPURLResponse, http.url?.host == Self.endpoint.host,
               http.mimeType == "application/json", data.count <= 3_200_000,
               http.statusCode == 200 || (allowNotice && (400...599).contains(http.statusCode))
@@ -108,9 +111,9 @@ actor WorkshopCommunity {
         if id.wholeMatch(of: /c-[0-9a-f]{20}/) != nil {
             let response = try await fetch(URLRequest(url:Self.feed,timeoutInterval:18))
             guard let value = try JSONSerialization.jsonObject(with:response) as? [String:Any],
-                  let rows=value["items"] as? [[String:Any]],
-                  let row=rows.first(where:{ $0["id"] as? String == id }), let recipe=row["recipe"]
-            else { throw ProofError.invalidRecipe }
+                  let rows=value["items"] as? [[String:Any]] else { throw ProofError.invalidRecipe }
+            guard let row=rows.first(where:{ $0["id"] as? String == id }) else { throw LinkError.unavailable }
+            guard let recipe=row["recipe"] else { throw ProofError.invalidRecipe }
             data = try JSONSerialization.data(withJSONObject:recipe)
         } else {
             let url = URL(string:"https://handmedown.camera/recipes/")!.appending(path:id+".json")
@@ -184,6 +187,8 @@ struct WorkshopLink: ViewModifier {
     let trial: HingeRouting
     @Binding var drawer: Bool
     @State private var failed = false
+    @State private var failedID: String?
+    @State private var unavailable = false
 
     func body(content: Content) -> some View {
         let router = trial.workshop
@@ -209,13 +214,24 @@ struct WorkshopLink: ViewModifier {
                     router.finishLink(id, camera:result)
                 } catch {
                     guard !Task.isCancelled, !cameraModel.captureInProgress, router.next == id else { return }
+                    // Leave the request at the head of the queue. Dismissing
+                    // Retry re-enables the task once it is safe to present again.
+                    failedID = id
+                    unavailable = error is WorkshopCommunity.LinkError
                     failed = true
-                    router.finishLink(id, camera:nil)
                 }
             }
             .alert("Camera unavailable",isPresented:$failed) {
-                Button("OK",role:.cancel) {}
-            } message: { Text("Check your connection or choose another camera from the gallery.") }
+                if !unavailable {
+                    Button("Retry") { failed = false }
+                }
+                Button(unavailable ? "OK" : "Cancel", role: .cancel) {
+                    if let failedID { router.finishLink(failedID, camera:nil) }
+                }
+            } message: {
+                Text(unavailable ? "This camera is no longer available at that link." :
+                     "Couldn’t load this camera. Check your connection and try again.")
+            }
             .fullScreenCover(item:Binding(get:{router.session},set:{ if $0 == nil {router.close(drawer:false)} }),
                              onDismiss:{router.didDismiss()}) { current in
                 let panel = WorkshopPanel(library:library, trial:trial, camera:current.camera,

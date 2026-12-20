@@ -12,6 +12,10 @@ import UIKit
     #if !LOCKSCREEN
     let workshop = WorkshopRouter()
     private(set) var editorFolds = 0
+
+    func shouldLeaveEditor(slot: UUID, after lastFold: Int) -> Bool {
+        editorFolds > lastFold && workshop.session?.id == slot && reading == .closed && phase == .idle
+    }
     #endif
 
     func begin(_ slot: UUID) {

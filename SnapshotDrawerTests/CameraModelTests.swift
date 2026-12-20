@@ -35,6 +35,61 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
         #expect(model.frameCount == 1)
     }
 
+    @Test func playReviewsTheLatestClipAndGivesWayToTheShutter() async throws {
+        await model.appear()
+        await model.shutter()
+        let file = directory.appending(path: "example.mov")
+        try Data([1, 2, 3]).write(to: file)
+        let clip = try await library.add(movieAt: file, duration: 2, capturedAt: .now, cameraID: "pink-compact")
+        let stored = await library.originalURL(for: clip)
+        await model.reviewLast()
+        let first = try #require(model.movieReview)
+        #expect(first.url == stored)
+        #expect(model.status == .reviewing)
+        await model.reviewLast()
+        #expect(model.status == .ready)
+        #expect(model.movieReview == nil)
+
+        await model.reviewLast()
+        let replay = try #require(model.movieReview)
+        model.finishMovieReview(first, failed: true)
+        #expect(model.movieReview == replay)
+        model.shutterDown()
+        #expect(model.movieReview == nil)
+        await model.shutterUp()
+        model.finishMovieReview(replay)
+        let records = await library.all()
+        #expect(records.count == 3)
+        #expect(records.first?.isVideo == false)
+    }
+
+    @Test func shootingControlsLeavePlaybackAndAPlaybackErrorIsRecoverable() async throws {
+        await model.appear()
+        let file = directory.appending(path: "example.mov")
+        try Data([1, 2, 3]).write(to: file)
+        _ = try await library.add(movieAt: file, duration: 3, capturedAt: .now, cameraID: "pink-compact")
+        await model.reviewLast()
+        let clip = try #require(model.movieReview)
+        model.finishMovieReview(clip, failed: true)
+        #expect(model.status == .failed("Can't play video"))
+        #expect(model.movieReview == nil)
+        for _ in 0..<100 where model.status != .ready { try await Task.sleep(for: .milliseconds(5)) }
+
+        await model.reviewLast()
+        try #require(model.movieReview != nil)
+        await model.flipCamera()
+        #expect(model.isFront && model.movieReview == nil)
+        await model.reviewLast()
+        try #require(model.movieReview != nil)
+        model.zoom = 2
+        #expect(model.status == .ready && model.movieReview == nil)
+        await model.reviewLast()
+        try #require(model.movieReview != nil)
+        await model.selfTimer(seconds: 1)
+        #expect(model.movieReview == nil)
+        #expect(await library.all().count == 2)
+    }
+
     @Test func portraitStillRemainsUprightInDrawerAndReplaysInLandscape() async throws {
         await camera.set(finder: FinderPose(clockwiseTurns: 1))
         await model.appear()

@@ -125,9 +125,10 @@ struct WorkshopPanel: UIViewControllerRepresentable {
     var exit: (Bool)->Void
     func makeUIViewController(context:Context) -> Controller { Controller(owner:self) }
     func updateUIViewController(_ controller:Controller,context:Context) {
-        controller.handleFold(editorFolds)
+        controller.handleFold()
     }
     static func dismantleUIViewController(_ c:Controller,coordinator:()) {
+        c.foldTask?.cancel()
         c.owner.trial.end(c.owner.slot)
         c.web.configuration.userContentController.removeScriptMessageHandler(forName:"workshop",contentWorld:.page)
         c.web.stopLoading()
@@ -140,6 +141,8 @@ struct WorkshopPanel: UIViewControllerRepresentable {
         private var loading = true
         private var draftSlot: UUID
         private var lastFold: Int
+        fileprivate var foldTask: Task<Void, Never>?
+        private var editorReady = false
         private var pending = 0
         private var remote = 0
         private var recovery = WorkshopRecovery()
@@ -173,17 +176,38 @@ struct WorkshopPanel: UIViewControllerRepresentable {
                web.leadingAnchor.constraint(equalTo:safe.leadingAnchor),web.trailingAnchor.constraint(equalTo:safe.trailingAnchor)])
             loadEditor()
         }
-        func handleFold(_ count: Int) {
-            guard count != lastFold else { return }
-            lastFold = count
-            guard owner.trial.reading == .closed, owner.trial.phase == .idle,
-                  !recovery.exited, presentedViewController == nil else { return }
-            // Use the editor's normal exit so the last slider write is flushed
-            // and an unsaved or invalid recipe still gets a choice.
-            web.callAsyncJavaScript("await exitWorkshop('leave')", arguments:[:],
-                                    in:nil, in:.page, completionHandler:nil)
+        func handleFold() {
+            // A share completion can arrive before UIKit finishes dismissing
+            // the sheet and before the bridge promise unlocks the web editor.
+            guard foldTask == nil, editorReady, !sharing,
+                  owner.trial.shouldLeaveEditor(slot: owner.slot, after: lastFold) else { return }
+            foldTask = Task { [weak self] in
+                guard let self else { return }
+                defer { self.foldTask = nil }
+                while !Task.isCancelled, editorReady, !recovery.exited, !recovery.terminated,
+                      owner.trial.shouldLeaveEditor(slot: owner.slot, after: lastFold) {
+                    let fold = owner.trial.editorFolds
+                    if sharing { return } // Completion resumes the pending fold.
+                    if presentedViewController == nil {
+                        // A busy editor asks for another turn. Once exitWorkshop
+                        // accepts, its draft checks and confirmation own the exit.
+                        let accepted: Bool? = await withCheckedContinuation { continuation in
+                            web.callAsyncJavaScript("""
+                                if (locked || switching) return false;
+                                await exitWorkshop('leave'); return true
+                                """, arguments: [:], in: nil, in: .page) { result in
+                                continuation.resume(returning: (try? result.get()) as? Bool)
+                            }
+                        }
+                        guard let accepted else { return }
+                        if accepted { lastFold = fold; continue }
+                    }
+                    do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+                }
+            }
         }
         private func loadEditor() {
+            editorReady = false
             loading=true
             guard let url=Bundle.main.url(forResource:"Mobile",withExtension:"html") else {route(recovery.exit(drawer:false));return}
             web.isOpaque=false
@@ -233,6 +257,7 @@ struct WorkshopPanel: UIViewControllerRepresentable {
                            "gallery":owner.gallery && !restoring,
                            "notice":restoring ? notice : ""],in:nil,in:.page){ result in
                 FileHandle.standardError.write(Data("Workshop test finished in \(Date().timeIntervalSince(self.start)) s\n".utf8))
+                if case .success = result { self.editorReady = true; self.handleFold() }
                 if case .failure(let error)=result {FileHandle.standardError.write(Data("Workshop load error \(error)\n".utf8))}
             }
         }
@@ -339,11 +364,20 @@ struct WorkshopPanel: UIViewControllerRepresentable {
                             try? FileManager.default.removeItem(at:folder)
                             replyHandler(sent ? "saved":"cancelled",nil)
                             self?.sharing=false
+                            self?.handleFold()
                             if let self, self.recovery.terminated {
                                 self.route(self.recovery.resume(busy:self.pending != 0))
                             }
                         }
-                        present(share,animated:true)
+                        present(share, animated: true) { [weak self] in
+                            #if DEBUG && targetEnvironment(simulator)
+                            // Some simulators reject physical hinge commands and
+                            // the ordinary test hinge is behind this system sheet.
+                            if DebugOverrides.hinge == .fullyOpen, UserDefaults.standard.bool(forKey: "testShareFold") {
+                                self?.owner.trial.hingeChanged(.closed)
+                            }
+                            #endif
+                        }
                     }
                 }catch{
                     replyHandler(nil,"Couldn’t save. Your previous print is safe.")

@@ -300,6 +300,15 @@ struct LiveScreen: View {
                             Text(style.tagline).font(font(3))
                         }
                     }
+                } else if isLive, let review = model.movieReview {
+                    FilmPlayback(url: review.url, playing: true, fillsFrame: false,
+                                 ended: { model.finishMovieReview(review) },
+                                 failed: { model.finishMovieReview(review, failed: true) })
+                        .id(review.id)
+                        .allowsHitTesting(false)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Playing last video")
+                        .accessibilityHint("Press Play again to return to the camera.")
                 } else {
                     LCDView(image: isLive ? model.lcdImage : nil).opacity(shown ? 1 : 0)
                     if isLive { overlay.opacity(shown || model.status.showsCameraError ? 1 : 0) }
@@ -459,7 +468,7 @@ struct LiveScreen: View {
             .frame(height: unit * 4.4)
             Spacer(minLength: 0)
             HStack {
-                Text(style.counterPrefix + String(format: "%04d", model.frameCount + (model.status == .reviewing ? 0 : 1)))
+                Text(style.counterPrefix + String(format: "%04d", max(1, model.frameCount + (model.status == .reviewing ? 0 : 1))))
                 Spacer()
             }
         }

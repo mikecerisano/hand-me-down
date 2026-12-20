@@ -11,6 +11,9 @@ struct PhotoRecord: Codable, Identifiable, Equatable, Sendable {
     let flashFired: Bool
     var dateStampOn: Bool
     let originalFilename: String
+    /// A recording can start before the drawer opens and finish saving afterwards.
+    /// The original capture date still controls sorting, captions and exports.
+    var arrivedAt: Date? = nil
     /// Validated camera settings retained independently of the bag.
     var workshopData: Data? = nil
     /// Length in seconds for a video; nil for a photo.

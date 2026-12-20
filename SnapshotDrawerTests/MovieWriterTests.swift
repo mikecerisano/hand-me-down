@@ -4,6 +4,70 @@ import Testing
 @testable import SnapshotDrawer
 
 @Suite struct MovieWriterTests {
+    private func stagedMovie(in library: PhotoLibrary, at date: Date) async throws -> (URL, Double) {
+        let file = try await library.reserveMovie(cameraID: "camcorder", capturedAt: date)
+        let writer = MovieWriter()
+        try await writer.start(url: file)
+        let picture = frame(0.4)
+        for i in 0..<30 {
+            let time = CMTime(value: Int64(i), timescale: 30)
+            await writer.append(picture, at: time, to: file)
+            await writer.appendAudio(try tone(at: time), to: file)
+        }
+        let movie = try #require(try await writer.finish())
+        try #require(movie.hasAudio)
+        return (file, movie.duration)
+    }
+
+    @Test func stagedMovieSurvivesBlockedHandoffAndRepeatedRecovery() async throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let date = Date(timeIntervalSince1970: 1234567890)
+        let library = PhotoLibrary(directory: dir)
+        let (file, duration) = try await stagedMovie(in: library, at: date)
+        let bytes = try Data(contentsOf: file)
+        try await library.finishPendingSaves()
+        #expect(await library.all().isEmpty) // Still owned by the recorder.
+        let pending = dir.appending(path: "Pending")
+        try Data([0]).write(to: pending)
+        await #expect(throws: LibraryError.writeFailed) { try await library.finishMovie(at: file, duration: duration) }
+        #expect(await library.hasStagedMovie(at: file))
+        try FileManager.default.removeItem(at: pending)
+        let relaunched = PhotoLibrary(directory: dir)
+        try await relaunched.finishPendingSaves()
+        try await relaunched.finishPendingSaves()
+        let records = try await PhotoLibrary(directory: dir).checkedRecords()
+        try #require(records.count == 1)
+        let record = records[0]
+        #expect(record.cameraID == "camcorder" && record.capturedAt == date)
+        #expect(record.originalFilename == file.lastPathComponent)
+        #expect((record.duration ?? 0) > 0.8)
+        let original = await relaunched.originalURL(for: record)
+        #expect(try Data(contentsOf: original) == bytes)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path).isEmpty)
+    }
+
+    @Test func stagedLockScreenMovieIsCopiedExactlyOnceAndIncompleteFileBlocksRelease() async throws {
+        let folder = tempDirectory(), dest = tempDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            try? FileManager.default.removeItem(at: dest)
+        }
+        let library = PhotoLibrary(directory: folder.appending(path: "Library"))
+        let drawer = PhotoLibrary(directory: dest)
+        let (file, _) = try await stagedMovie(in: library, at: .now)
+        let partial = try await library.reserveMovie(cameraID: "camcorder", capturedAt: .now)
+        try Data([1, 2]).write(to: partial)
+        #expect(await !LockScreenShots.take(from: folder, into: drawer, invalidate: { Issue.record("Premature release") }))
+        #expect(await drawer.all().count == 1)
+        await library.abandonMovie(at: partial)
+        #expect(await LockScreenShots.take(from: folder, into: drawer, invalidate: {}))
+        let records = try await drawer.checkedRecords()
+        try #require(records.count == 1)
+        #expect(records[0].originalFilename == file.lastPathComponent)
+        #expect(FileManager.default.fileExists(atPath: file.path))
+    }
+
     private func frame(_ level: CGFloat, width: Int = 320, height: Int = 240) -> CGImage {
         let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                 space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!

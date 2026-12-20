@@ -14,7 +14,7 @@ function canvas() {
  return {getContext:()=>ctx,toDataURL:()=>"data:image/png;base64,AA=="}
 }
 const ctx=vm.createContext({Layout,Recipe,window:{addEventListener(){}},document:{createElement:canvas,addEventListener(){}},$:()=>({})});
-for(const file of ['Web/body','Web/catalog','HandOff'])vm.runInContext(fs.readFileSync("Bridge/"+file+".js","utf8"),ctx);
+for(const file of ['Web/body','Web/catalog','Shell','HandOff'])vm.runInContext(fs.readFileSync("Bridge/"+file+".js","utf8"),ctx);
 const cases=[...Recipe.examples,...vm.runInContext('approvedSamples.map(e=>e.recipe)',ctx)];
 for(const body of Layout.bodies)for(const shutter of ['Pill','Square','Round']){
  const parts=Layout.standard(body);

@@ -1,4 +1,6 @@
+import AVFoundation
 import CryptoKit
+import Darwin
 import Foundation
 import ImageIO
 
@@ -70,7 +72,8 @@ actor PhotoLibrary {
 
     func add(original: Data, fileExtension: String, capturedAt: Date,
              cameraID: String, flashFired: Bool, dateStampOn: Bool, edits: Edits? = nil,
-             coordinate: (Double, Double)? = nil, finderLight: FinderLight? = nil, workshopData: Data? = nil) throws -> PhotoRecord {
+             coordinate: (Double, Double)? = nil, finderLight: FinderLight? = nil, workshopData: Data? = nil,
+             imported: Bool = false) throws -> PhotoRecord {
         try ensureIndexAvailable()
         guard !original.isEmpty, !fileExtension.isEmpty,
               fileExtension.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }) else {
@@ -80,6 +83,8 @@ actor PhotoLibrary {
         var record = PhotoRecord(id: id, capturedAt: capturedAt, cameraID: cameraID, lookID: cameraID,
                                  flashFired: flashFired, dateStampOn: dateStampOn,
                                  originalFilename: "\(id.uuidString).\(fileExtension)")
+        // A photo brought in from Photos still lands on its original day.
+        if !imported { record.arrivedAt = .now }
         record.edits = edits
         record.captureAspect = edits?.aspect
         record.captureDateStamp = dateStampOn
@@ -145,6 +150,7 @@ actor PhotoLibrary {
                 notifyListeners()
                 return false
             }
+            incoming.arrivedAt = .now
             _ = try storeCapture(incoming) { target in
                 if !hasBytes { try copyOriginal(record.id, from: source, to: target) }
             }
@@ -178,6 +184,7 @@ actor PhotoLibrary {
         guard existing.cameraID == "unknown", incoming.cameraID != "unknown" else { return }
         try addFacts(existing.id) { current in
             var restored = incoming
+            restored.arrivedAt = current.arrivedAt ?? current.capturedAt
             // The bare original started with no edits. Keep only the changes
             // made since then over the recovered crop and bag settings. A
             // different look has its own ruler, including a centre stop of zero.
@@ -248,14 +255,109 @@ actor PhotoLibrary {
         return Data(hash.finalize())
     }
 
-    /// Takes a finished movie into the library. A movie already wears its camera's look, so it has no settings to change.
+    /// The writer owns this path from before its first frame. No finished movie
+    /// relies on the temporary directory or a successful *second* metadata write.
+    struct Recording: Codable, Sendable {
+        let id: UUID
+        let capturedAt: Date
+        let cameraID: String
+
+        func file(in folder: URL) -> URL { folder.appending(path: "\(id).mov") }
+        func ticket(in folder: URL) -> URL { folder.appending(path: "\(id).json") }
+
+        func record(duration: Double) -> PhotoRecord {
+            var record = PhotoRecord(id: id, capturedAt: capturedAt, cameraID: cameraID, lookID: cameraID,
+                                     flashFired: false, dateStampOn: false, originalFilename: "\(id).mov")
+            record.duration = duration
+            record.arrivedAt = .now
+            return record
+        }
+
+        static func read(_ url: URL) throws -> Recording {
+            guard PhotoLibrary.hasOriginal(at: url) else { throw LibraryError.writeFailed }
+            let ticket = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+            guard url.lastPathComponent == "\(ticket.id).json" else { throw LibraryError.writeFailed }
+            return ticket
+        }
+
+        /// AVAssetWriter can leave a partial container if the process exits.
+        /// Never trust a duration from a ticket or import a loose, unrelated file.
+        func recovered(in folder: URL) async throws -> PhotoRecord {
+            let url = file(in: folder)
+            guard PhotoLibrary.hasOriginal(at: url) else { throw LibraryError.writeFailed }
+            let asset = AVURLAsset(url: url)
+            let (duration, playable) = try await asset.load(.duration, .isPlayable)
+            guard playable, duration.isNumeric, duration.seconds > 0,
+                  try await !asset.loadTracks(withMediaType: .video).isEmpty else { throw LibraryError.writeFailed }
+            return record(duration: duration.seconds)
+        }
+    }
+
+    private var recordings: URL { directory.appending(path: "Recordings") }
+    private var activeMovies: [URL: Recording] = [:]
+
+    func reserveMovie(cameraID: String, capturedAt: Date) throws -> URL {
+        try ensureIndexAvailable()
+        let ticket = Recording(id: UUID(), capturedAt: capturedAt, cameraID: cameraID)
+        try files.createDirectory(at: recordings, withIntermediateDirectories: true)
+        try JSONEncoder().encode(ticket).write(to: ticket.ticket(in: recordings), options: .atomic)
+        let url = ticket.file(in: recordings)
+        activeMovies[url] = ticket
+        return url
+    }
+
+    /// Only called for cancellation, an empty recording or an encoder failure.
+    func abandonMovie(at url: URL) {
+        guard let ticket = activeMovies.removeValue(forKey: url) else { return }
+        if Self.regularFileSize(at: url) != nil { try? files.removeItem(at: url) }
+        try? files.removeItem(at: ticket.ticket(in: recordings))
+    }
+
+    func hasStagedMovie(at url: URL) -> Bool {
+        guard url.deletingLastPathComponent().standardizedFileURL.path == recordings.standardizedFileURL.path,
+              let ticket = try? Recording.read(url.deletingPathExtension().appendingPathExtension("json")),
+              ticket.file(in: recordings) == url else { return false }
+        return Self.hasOriginal(at: url)
+    }
+
+    func finishMovie(at url: URL, duration: Double) throws {
+        guard let ticket = activeMovies.removeValue(forKey: url), duration.isFinite, duration > 0,
+              Self.hasOriginal(at: url) else { throw LibraryError.writeFailed }
+        try commitMovie(ticket.record(duration: duration), ticket: ticket)
+    }
+
+    private func commitMovie(_ record: PhotoRecord, ticket: Recording) throws {
+        let source = ticket.file(in: recordings)
+        _ = try storeCapture(record) { try files.moveItem(at: source, to: $0) }
+        // From the move onward the ordinary Pending/index recovery owns the file.
+        try? files.removeItem(at: ticket.ticket(in: recordings))
+    }
+
+    func recoverMovies() async {
+        guard (try? ensureIndexAvailable()) != nil,
+              let entries = try? files.contentsOfDirectory(at: recordings, includingPropertiesForKeys: nil) else { return }
+        for marker in entries where marker.pathExtension == "json" {
+            guard let ticket = try? Recording.read(marker) else { continue }
+            let file = ticket.file(in: recordings)
+            guard activeMovies[file] == nil else { continue }
+            do {
+                _ = try files.attributesOfItem(atPath: file.path)
+            } catch CocoaError.fileReadNoSuchFile {
+                // Interrupted setup or cleanup after a completed move.
+                try? files.removeItem(at: marker)
+                continue
+            } catch { continue }
+            guard let record = try? await ticket.recovered(in: recordings),
+                  !records.contains(where: { $0.id == ticket.id }), Self.hasOriginal(at: file) else { continue }
+            try? commitMovie(record, ticket: ticket)
+        }
+    }
+
+    /// Import a movie already owned by a caller. On failure it stays with the caller.
     func add(movieAt source: URL, duration: Double, capturedAt: Date, cameraID: String) throws -> PhotoRecord {
         try ensureIndexAvailable()
         guard Self.hasOriginal(at: source), duration.isFinite, duration > 0 else { throw LibraryError.writeFailed }
-        let id = UUID()
-        var record = PhotoRecord(id: id, capturedAt: capturedAt, cameraID: cameraID, lookID: cameraID,
-                                 flashFired: false, dateStampOn: false, originalFilename: "\(id.uuidString).mov")
-        record.duration = duration
+        let record = Recording(id: UUID(), capturedAt: capturedAt, cameraID: cameraID).record(duration: duration)
         return try storeCapture(record) { url in try files.moveItem(at: source, to: url) }
     }
 
@@ -366,8 +468,9 @@ actor PhotoLibrary {
     }
 
     /// A capture can finish just before the process exits, leaving numbering or indexing unfinished.
-    func finishPendingSaves() throws {
+    func finishPendingSaves() async throws {
         try ensureIndexAvailable()
+        await recoverMovies()
         if let last = records.last(where: { $0.numberPending == true && !$0.isVideo }) {
             try numberPrint(last.id)
         } else if !pending.isEmpty {
@@ -384,6 +487,13 @@ actor PhotoLibrary {
     func checkedRecords() throws -> [PhotoRecord] {
         try ensureIndexAvailable()
         return records.sorted { $0.capturedAt > $1.capturedAt }
+    }
+
+    /// Read the cutoff on the same actor as the index. A save can finish before
+    /// the main thread displays this snapshot and must still count as new.
+    func drawerSnapshot() throws -> (records: [PhotoRecord], asOf: Date) {
+        let all = try checkedRecords()
+        return (all, .now)
     }
 
     /// Older lock-screen sessions could stop between saving an original and updating a valid
@@ -463,14 +573,12 @@ actor PhotoLibrary {
                     try Self.digest(original).write(to: receipt, options: .atomic)
                 }
             }
-            try saveIndex(remaining)
+            try commitIndex(remaining, removing: removed)
         } catch {
             throw LibraryError.writeFailed
         }
         records = remaining
         for record in removed {
-            let url = originalURL(for: record)
-            if Self.regularFileSize(at: url) != nil { try? files.removeItem(at: url) }
             try? files.removeItem(at: directory.appending(path: "Tidy/\(record.id.uuidString).json"))
         }
         notifyListeners()
@@ -487,8 +595,106 @@ actor PhotoLibrary {
         notifyListeners()
     }
 
+    /// Removing a row and unlinking its bytes cannot be one filesystem operation.
+    /// Rename the prepared index over index.json as the commit point. While the
+    /// prepared file still exists the deletion is uncommitted, even after a crash.
+    private struct Removal: Codable {
+        let id: UUID
+        let filename: String
+        let inode: UInt64
+
+        init?(_ record: PhotoRecord, url: URL) throws {
+            guard PhotoLibrary.ownsFilename(record) else { throw LibraryError.writeFailed }
+            let info: [FileAttributeKey: Any]
+            do { info = try FileManager.default.attributesOfItem(atPath: url.path) }
+            catch CocoaError.fileReadNoSuchFile { return nil }
+            guard info[.type] as? FileAttributeType == .typeRegular,
+                  let number = info[.systemFileNumber] as? UInt64 else { throw LibraryError.writeFailed }
+            id = record.id
+            filename = record.originalFilename
+            inode = number
+        }
+
+        func clean(in directory: URL) throws {
+            guard PhotoLibrary.ownsFilename(filename, id: id) else { throw LibraryError.writeFailed }
+            let url = directory.appending(path: "Originals").appending(component: filename)
+            let info: [FileAttributeKey: Any]
+            do { info = try FileManager.default.attributesOfItem(atPath: url.path) }
+            catch CocoaError.fileReadNoSuchFile { return }
+            // A subsequent import may have installed a different file here.
+            guard info[.type] as? FileAttributeType == .typeRegular,
+                  info[.systemFileNumber] as? UInt64 == inode else { return }
+            try FileManager.default.removeItem(at: url)
+        }
+    }
+
+    private func commitIndex(_ remaining: [PhotoRecord], removing removed: [PhotoRecord]) throws {
+        let removals = try removed.compactMap { try Removal($0, url: originalURL(for: $0)) }
+        guard !removals.isEmpty else { return try saveIndex(remaining) }
+        let folder = directory.appending(path: "Removals")
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        let key = UUID().uuidString
+        let staged = folder.appending(path: key + ".index")
+        let journal = folder.appending(path: key + ".json")
+        try JSONEncoder().encode(remaining).write(to: staged, options: .atomic)
+        do {
+            try JSONEncoder().encode(removals).write(to: journal, options: .atomic)
+            guard rename(staged.path, indexURL.path) == 0 else { throw LibraryError.writeFailed }
+        } catch {
+            // Never leave a journal looking committed if its rename failed.
+            Self.discardPreparation(staged, journal)
+            throw error
+        }
+        clearPending()
+        Self.clean(removals, in: directory, journal: journal)
+    }
+
+    private static func discardPreparation(_ staged: URL, _ journal: URL) {
+        do { try FileManager.default.removeItem(at: journal) }
+        catch CocoaError.fileNoSuchFile {}
+        catch { return }
+        try? FileManager.default.removeItem(at: staged)
+    }
+
+    private static func clean(_ removals: [Removal], in directory: URL, journal: URL) {
+        var complete = true
+        for removal in removals {
+            do { try removal.clean(in: directory) } catch { complete = false }
+        }
+        if complete { try? FileManager.default.removeItem(at: journal) }
+    }
+
+    /// Even if cleanup is still blocked, exclude committed deletions from
+    /// index repair. An unrelated original without an index remains recoverable.
+    private static func retryRemovals(in directory: URL) throws -> Set<String> {
+        let folder = directory.appending(path: "Removals")
+        let entries: [URL]
+        do { entries = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) }
+        catch CocoaError.fileReadNoSuchFile { return [] }
+        let names = Set(entries.map(\.lastPathComponent))
+        var deleted = Set<String>()
+        for entry in entries {
+            let key = entry.deletingPathExtension().lastPathComponent
+            guard UUID(uuidString: key)?.uuidString == key, regularFileSize(at: entry) != nil else { continue }
+            if entry.pathExtension == "index" {
+                discardPreparation(entry, folder.appending(path: key + ".json"))
+            } else if entry.pathExtension == "json", !names.contains(key + ".index") {
+                let removals = try JSONDecoder().decode([Removal].self, from: Data(contentsOf: entry))
+                for removal in removals where ownsFilename(removal.filename, id: removal.id) {
+                    deleted.insert(removal.filename)
+                }
+                clean(removals, in: directory, journal: entry)
+            }
+        }
+        return deleted
+    }
+
     private func saveIndex(_ records: [PhotoRecord]) throws {
         try JSONEncoder().encode(records).write(to: indexURL, options: .atomic)
+        clearPending()
+    }
+
+    private func clearPending() {
         for id in pending {
             do {
                 try files.removeItem(at: pendingURL(id))
@@ -503,11 +709,14 @@ actor PhotoLibrary {
 
     /// A bad row must never claim a neighbour's original or name a path outside Originals.
     private static func ownsFilename(_ record: PhotoRecord) -> Bool {
-        let name = record.originalFilename
+        ownsFilename(record.originalFilename, id: record.id)
+    }
+
+    private static func ownsFilename(_ name: String, id: UUID) -> Bool {
         guard !name.isEmpty, !name.hasPrefix("."), !name.contains("/"), !name.contains("\0") else { return false }
         // Older imports can have a plain filename. UUID filenames always belong to that ID.
         guard let owner = UUID(uuidString: (name as NSString).deletingPathExtension) else { return true }
-        return owner == record.id
+        return owner == id
     }
 
     private static func regularFileSize(at url: URL) -> Int? {
@@ -556,7 +765,8 @@ actor PhotoLibrary {
     }
 
     private static func load(from directory: URL) throws -> (records: [PhotoRecord], pending: Set<UUID>) {
-        let (records, committed) = try loadIndex(from: directory)
+        let deleted = try retryRemovals(in: directory)
+        let (records, committed) = try loadIndex(from: directory, excluding: deleted)
         let markers: [URL]
         do {
             markers = try FileManager.default.contentsOfDirectory(at: directory.appending(path: "Pending"),
@@ -597,15 +807,15 @@ actor PhotoLibrary {
         return (kept + restored.values.sorted { $0.capturedAt < $1.capturedAt }, pending)
     }
 
-    private static func loadIndex(from directory: URL) throws -> (records: [PhotoRecord], committed: Set<UUID>) {
+    private static func loadIndex(from directory: URL, excluding deleted: Set<String>) throws -> (records: [PhotoRecord], committed: Set<UUID>) {
         let data: Data
         do {
             data = try Data(contentsOf: directory.appending(path: "index.json"))
         } catch CocoaError.fileReadNoSuchFile {
-            return (try recoverOriginals(in: directory), [])
+            return (try recoverOriginals(in: directory, excluding: deleted), [])
         }
         guard let entries = try? JSONDecoder().decode([RecoverableEntry].self, from: data) else {
-            return (try recoverOriginals(in: directory), [])
+            return (try recoverOriginals(in: directory, excluding: deleted), [])
         }
         var ids = Set<UUID>(), names = Set<String>()
         var healthy: [UUID: PhotoRecord] = [:]
@@ -615,7 +825,7 @@ actor PhotoLibrary {
             healthy[record.id] = record
         }
         let committed = Set(healthy.keys)
-        let originals = healthy.count < entries.count ? try recoverOriginals(in: directory) : []
+        let originals = healthy.count < entries.count ? try recoverOriginals(in: directory, excluding: deleted) : []
         for original in originals where healthy[original.id] == nil { healthy[original.id] = original }
         // Preserve save order, preferring a complete row over a damaged duplicate.
         var recovered = entries.compactMap { entry -> PhotoRecord? in
@@ -628,7 +838,7 @@ actor PhotoLibrary {
         return (recovered, committed)
     }
 
-    private static func recoverOriginals(in directory: URL) throws -> [PhotoRecord] {
+    private static func recoverOriginals(in directory: URL, excluding deleted: Set<String> = []) throws -> [PhotoRecord] {
         let originals = directory.appending(path: "Originals")
         let found: [URL]
         do {
@@ -638,7 +848,7 @@ actor PhotoLibrary {
         }
         var seen = Set<UUID>()
         return try found.sorted { $0.lastPathComponent < $1.lastPathComponent }.compactMap { url in
-            guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { return nil }
+            guard !deleted.contains(url.lastPathComponent), let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { return nil }
             // A protected file can be listed before its contents are readable. If even its
             // attributes are unavailable, retry later instead of committing a partial recovery.
             let attributes = try FileManager.default.attributesOfItem(atPath: url.path)

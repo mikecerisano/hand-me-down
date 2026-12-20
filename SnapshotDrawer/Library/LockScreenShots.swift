@@ -42,6 +42,7 @@ enum LockScreenShots {
         private let folder: URL
         private let pocket: URL?
         private let originals: Set<String>
+        private var recordings: [URL] = []
         private let loose: [URL]
         private let hasOtherMedia: Bool
         private var stamps: [URL: Stamp] = [:]
@@ -88,6 +89,9 @@ enum LockScreenShots {
                         let items = try contents(of: entry)
                         names = Set(items.map(\.lastPathComponent))
                         tracked += items
+                    case "Recordings":
+                        recordings = try contents(of: entry)
+                        tracked += recordings
                     case "Pending": tracked += try contents(of: entry)
                     case "index.json": tracked.append(entry)
                     default: break
@@ -111,6 +115,32 @@ enum LockScreenShots {
             if let pocket {
                 let theirs = PhotoLibrary(directory: pocket)
                 guard let roll = try? await theirs.lockScreenRoll() else { return false }
+                // Read staged movies in place. The extension may still be finishing
+                // a move. A changed session must pass another snapshot before release.
+                let staging = pocket.appending(path: "Recordings")
+                var unmatched = Set(recordings.map(\.lastPathComponent))
+                for marker in recordings where marker.pathExtension == "json" {
+                    guard let ticket = try? PhotoLibrary.Recording.read(marker) else { continue }
+                    let file = ticket.file(in: staging)
+                    if !unmatched.contains(file.lastPathComponent) {
+                        if canReleaseEmpty || originals.contains(file.lastPathComponent) {
+                            unmatched.remove(marker.lastPathComponent)
+                        }
+                        continue
+                    }
+                    guard !originals.contains(file.lastPathComponent), !Task.isCancelled else { continue }
+                    do {
+                        let record = try await ticket.recovered(in: staging)
+                        try await library.adopt(record, fileAt: file)
+                        transferred.insert(record.id)
+                        unmatched.remove(marker.lastPathComponent)
+                        unmatched.remove(file.lastPathComponent)
+                    } catch {
+                        // Retain all unreadable or unfinished bytes at the source.
+                        allKept = false
+                    }
+                }
+                if !unmatched.isEmpty { allKept = false }
                 var unaccounted = originals
                 for record in roll.records {
                     guard !Task.isCancelled else { return false }

@@ -88,11 +88,22 @@ struct ScrapbookView: View {
         return visiblePicks
     }
 
-    private var visibleRecords: [PhotoRecord] {
-        model.records.filter { (filter == nil || $0.cameraID == filter) && (!starredOnly || $0.starred == true) }
+    @Environment(\.calendar) private var calendar
+    @Environment(\.locale) private var locale
+    @Environment(\.timeZone) private var timeZone
+    @State private var today = Date.now
+
+    private var layout: DrawerLayout {
+        var local = calendar
+        local.locale = locale
+        local.timeZone = timeZone
+        return model.layout(camera: filter, starred: starredOnly, calendar: local, now: today)
     }
 
-    private var visiblePicks: [PhotoRecord] { visibleRecords.filter { picked.contains($0.id) } }
+    private var visiblePicks: [PhotoRecord] {
+        let current = layout
+        return picked.compactMap { current.positions[$0] }.sorted().map { current.visible[$0] }
+    }
     private var binQuestion: String { DeleteWords.question(binning) }
     private var binAnswer: String { DeleteWords.answer(binning) }
     init(library: PhotoLibrary, cameras: CameraModel? = nil) {
@@ -167,9 +178,11 @@ struct ScrapbookView: View {
             Button("OK") { model.storageError = nil }
         } message: { Text(model.storageError ?? "") }
         .statusBarHidden()
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in today = .now }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in today = .now }
         .onChange(of: picked) { lastSave = nil }
         // A filtered-out print must not remain selected for sharing or deletion.
-        .onChange(of: selecting ? visibleRecords.map(\.id) : []) { _, ids in
+        .onChange(of: selecting ? layout.order : []) { _, ids in
             guard selecting else { return }
             sweep = nil
             picked.formIntersection(ids)
@@ -179,8 +192,8 @@ struct ScrapbookView: View {
             if count == 0 { selecting = false }
             if let filter, !model.records.contains(where: { $0.cameraID == filter }) { self.filter = nil }
         }
-        .onChange(of: model.records.filter { $0.starred == true }.map(\.id)) { _, stars in
-            if starredOnly && stars.isEmpty { starredOnly = false }
+        .onChange(of: layout.starCount) { _, stars in
+            if starredOnly && stars == 0 { starredOnly = false }
         }
     }
 
@@ -198,9 +211,11 @@ struct ScrapbookView: View {
                 EmptyDrawer()
             } else {
                 let waitingForSolo = !selecting && (model.soloArrival.map { !presentedSolo.contains($0.id) } ?? false)
+                let grid = layout
+                let groups = grid.days
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
-                        ForEach(days, id: \.day) { group in
+                        ForEach(groups, id: \.day) { group in
                             Text(group.title).modifier(Taped(tape: .blue, size: 12, lean: -0.8))
                                 .padding(.leading, 26)
                                 .accessibilityAddTraits(.isHeader)
@@ -236,11 +251,10 @@ struct ScrapbookView: View {
                                                     }
                                                 }
                                         }
-                                        // Named before the menu is laid over it, so the menu's buttons keep their own names.
                                         .accessibilityIdentifier("photo")
                                         .accessibilityLabel("\(record.isVideo ? "Video" : "Photo") taken \(record.capturedAt.formatted(date: .abbreviated, time: .shortened))")
-                                        .overlay(alignment: .bottom) {
-                                            if held == record.id && !selecting { holdMenu(record).fixedSize().offset(y: 32).zIndex(10) }
+                                        .anchorPreference(key: HeldPrintBounds.self, value: .bounds) { bounds in
+                                            held == record.id && !selecting ? bounds : nil
                                         }
                                         .accessibilityAddTraits(selecting && picked.contains(record.id) ? .isSelected : [])
                                         .disabled(saveProgress != nil)
@@ -280,13 +294,13 @@ struct ScrapbookView: View {
                     // While picking, a finger swept sideways across the prints picks every one from the first
                     // to wherever it has got to, as in Photos. Up and down still scrolls.
                     .gesture(SweepRecognizer(enabled: selecting && saveProgress == nil, changed: { start, here in
-                        let order = days.flatMap { $0.records.map(\.id) }
+                        let order = grid.order
                         if sweep == nil {
-                            guard let first = places.print(at: start, among: order) else { return }
+                            guard let first = places.print(at: start, among: grid.positions) else { return }
                             sweep = (first, picked, !picked.contains(first))
                         }
-                        guard let sweep, let here = places.print(at: here, among: order),
-                              let a = order.firstIndex(of: sweep.from), let b = order.firstIndex(of: here) else { return }
+                        guard let sweep, let here = places.print(at: here, among: grid.positions),
+                              let a = grid.positions[sweep.from], let b = grid.positions[here] else { return }
                         let swept = Set(order[min(a, b)...max(a, b)])
                         let now = sweep.picks ? sweep.before.union(swept) : sweep.before.subtracting(swept)
                         if now != picked {
@@ -315,6 +329,11 @@ struct ScrapbookView: View {
                     })
                 .accessibilityAction(named: "Larger prints") { withAnimation { printWidth = min(Self.largest, printWidth * 1.4) } }
                 .accessibilityAction(named: "Smaller prints") { withAnimation { printWidth = max(Self.smallest, printWidth / 1.4) } }
+                .overlayPreferenceValue(HeldPrintBounds.self) { anchor in
+                    if let anchor, let held, let record = model.records.first(where: { $0.id == held }) {
+                        heldActions(record, at: anchor)
+                    }
+                }
                 // The slot a lone new print comes out of takes the title's place while it is out.
                 .safeAreaInset(edge: .top, spacing: 10) { titleBar.opacity(solo == nil ? 1 : 0).animation(.easeOut(duration: 0.3), value: solo?.id) }
                 .opacity(waitingForSolo && !soloFedOut ? 0 : 1)
@@ -332,7 +351,9 @@ struct ScrapbookView: View {
         .overlay {
             if let solo {
                 PrintThumbnail(record: solo, model: model) { thumbnail in
-                    SoloArrival(record: solo, image: model.large[solo.id]?.image ?? thumbnail, fed: { soloFedOut = true }, edit: {
+                    SoloArrival(record: solo, image: model.large[solo.id]?.image ?? thumbnail,
+                                model: model, confirmingDelete: confirmingBin || deletingSolo,
+                                fed: { soloFedOut = true }, edit: {
                         presentedSolo.insert(solo.id)
                         model.settled(solo.id)
                         soloFedOut = false
@@ -499,13 +520,13 @@ struct ScrapbookView: View {
     private func saveButton(_ kind: PhotoSaveBatch.Kind, _ chosen: [PhotoRecord]) -> some View {
         let plain = kind == .originals
         let retry = lastSave?.retryCount(for: kind)
-        let title = plain ? (chosen.count == 1 ? "SAVE ORIGINAL" : "SAVE ORIGINALS") : "SAVE TO PHOTOS"
-        let label = retry.map { $0 == 0 ? (plain ? "ORIGINALS ✓" : "SAVED ✓") : (plain ? "RETRY ORIGINALS" : "RETRY \($0)") }
+        let title = plain ? "SAVE UNFILTERED" : "SAVE TO PHOTOS"
+        let label = retry.map { $0 == 0 ? (plain ? "UNFILTERED ✓" : "SAVED ✓") : (plain ? "RETRY UNFILTERED" : "RETRY \($0)") }
         return Button(label ?? title) { saveSelection(chosen, kind: kind) }
             .buttonStyle(LabelTape(tape: plain ? .black : .green, size: 13, lean: plain ? 0.4 : -0.6))
-            .accessibilityLabel(plain ? "Save originals to Photos" : "Save the picked ones to Photos")
+            .accessibilityLabel(plain ? "Save unfiltered photos to Photos" : "Save the picked ones to Photos")
             .accessibilityValue(retry.map { $0 == 0 ? "Saved" : "Retry \($0) unsaved items" } ?? "")
-            .accessibilityHint(plain ? "Saves photos without the camera look, crop or adjustments." : "Saves photos with their current look and edits.")
+            .accessibilityHint(plain ? "Saves JPEGs without the camera look, crop or adjustments. Videos stay as recorded." : "Saves photos with their current look and edits.")
             .disabled(retry == 0)
     }
 
@@ -516,7 +537,7 @@ struct ScrapbookView: View {
         let remaining = batch.remaining
         let pending = chosen.filter { remaining.contains($0.id) }
         guard !pending.isEmpty else { return }
-        let action = kind == .originals ? "Saving originals" : "Saving"
+        let action = kind == .originals ? "Saving unfiltered copies" : "Saving"
         saveProgress = "\(action) 1 of \(pending.count)…"
         Task {
             for (index, record) in pending.enumerated() {
@@ -582,19 +603,52 @@ struct ScrapbookView: View {
     }
     #endif
 
+    /// Keep the labels upright and within reach even for a tiny, tilted print on the edge.
+    private struct HeldPrintBounds: PreferenceKey {
+        static var defaultValue: Anchor<CGRect>? { nil }
+        static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+            if let bounds = nextValue() { value = bounds }
+        }
+    }
+
+    private func heldActions(_ record: PhotoRecord, at anchor: Anchor<CGRect>) -> some View {
+        GeometryReader { desk in
+            let print = desk[anchor]
+            let insets = desk.safeAreaInsets
+            let right = desk.size.width - insets.trailing - 8
+            let bottom = desk.size.height - insets.bottom - 8
+            Color.clear.overlay(alignment: .topLeading) {
+                holdMenu(record)
+                    .fixedSize()
+                    .padding(.horizontal, 6)
+                    .background(Color(red: 0.86, green: 0.74, blue: 0.56), in: RoundedRectangle(cornerRadius: 8))
+                    .shadow(color: .black.opacity(0.28), radius: 5, y: 3)
+                    .alignmentGuide(.leading) { menu in
+                        -max(insets.leading + 8, min(print.midX - menu.width / 2, right - menu.width))
+                    }
+                    .alignmentGuide(.top) { menu in
+                        let below = print.maxY + 4
+                        let above = print.minY - menu.height - 4
+                        let y = below + menu.height <= bottom ? below : above
+                        return -max(insets.top + 8, min(y, bottom - menu.height))
+                    }
+            }
+        }
+    }
+
     @ViewBuilder private func holdMenu(_ record: PhotoRecord) -> some View {
         HStack(spacing: 4) {
             Button(record.starred == true ? "UNSTAR" : "STAR") {
                 held = nil
                 Task { await model.setStar(record.id, to: record.starred != true) }
-            }.buttonStyle(LabelTape(tape: .green, size: 11))
+            }.buttonStyle(LabelTape(tape: .green, size: 11, minimumHitHeight: 44))
             SinglePrintShareButton(record: record, model: model)
-                .buttonStyle(LabelTape(size: 11))
+                .buttonStyle(LabelTape(size: 11, minimumHitHeight: 44))
                 .task(id: PrintCache.key(record)) { await model.loadLarge(for: record) }
             Button("SELECT") { held = nil; picked = [record.id]; selecting = true }
-                .buttonStyle(LabelTape(tape: .blue, size: 11))
+                .buttonStyle(LabelTape(tape: .blue, size: 11, minimumHitHeight: 44))
             Button("DELETE") { held = nil; binOne = record.id; confirmingBin = true }
-                .buttonStyle(LabelTape(tape: .red, size: 11))
+                .buttonStyle(LabelTape(tape: .red, size: 11, minimumHitHeight: 44))
                 .disabled(model.saving[record.id] != nil)
         }
     }
@@ -686,17 +740,19 @@ struct ScrapbookView: View {
     }
 
     @ViewBuilder private var filters: some View {
-        if model.cameraFilters.count > 1 || model.records.contains(where: { $0.starred == true }) {
+        if model.cameraFilters.count > 1 || layout.starCount > 0 {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     Button("ALL \(model.records.count)") { withAnimation(.snappy) { filter = nil; starredOnly = false } }
                         .buttonStyle(LabelTape(tape: filter == nil && !starredOnly ? .green : .black, size: 12))
                         .accessibilityLabel("Show everything")
-                    if model.records.contains(where: { $0.starred == true }) {
-                        Button("STARRED \(model.records.filter { $0.starred == true }.count)") {
+                        .accessibilityAddTraits(filter == nil && !starredOnly ? .isSelected : [])
+                    if layout.starCount > 0 {
+                        Button("STARRED \(layout.starCount)") {
                             withAnimation(.snappy) { starredOnly.toggle(); filter = nil }
                         }
                         .buttonStyle(LabelTape(tape: starredOnly ? .green : .black, size: 12))
+                        .accessibilityAddTraits(starredOnly ? .isSelected : [])
                     }
                     ForEach(model.cameraFilters) { camera in
                         Button("\(camera.label) \(camera.count)") {
@@ -705,6 +761,7 @@ struct ScrapbookView: View {
                         .buttonStyle(LabelTape(tape: filter == camera.id ? .green : .black, size: 12))
                         .accessibilityLabel("Show only the \(camera.name)")
                         .accessibilityValue(String(camera.count))
+                        .accessibilityAddTraits(filter == camera.id ? .isSelected : [])
                     }
                 }
                 .padding(.vertical, 6).padding(.horizontal, 14)
@@ -734,20 +791,8 @@ struct ScrapbookView: View {
         .disabled(saveProgress != nil)
     }
 
-    /// The pictures on show, a day at a time, newest day first.
-    private var days: [(day: Date, title: String, records: [PhotoRecord])] {
-        let calendar = Calendar.current
-        let shown = visibleRecords
-        let grouped = Dictionary(grouping: shown) { calendar.startOfDay(for: $0.capturedAt) }
-        return grouped.keys.sorted(by: >).map { day in
-            let title = calendar.isDateInToday(day) ? "TODAY" : calendar.isDateInYesterday(day) ? "YESTERDAY"
-                : day.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).year()).uppercased()
-            return (day, title, grouped[day] ?? [])
-        }
-    }
-
     private var summary: String {
-        let videos = model.records.filter(\.isVideo).count, photos = model.records.count - videos
+        let videos = layout.videoCount, photos = model.records.count - videos
         var parts: [String] = []
         if photos > 0 { parts.append("\(photos) picture\(photos == 1 ? "" : "s")") }
         if videos > 0 { parts.append("\(videos) video\(videos == 1 ? "" : "s")") }
@@ -756,8 +801,9 @@ struct ScrapbookView: View {
 
     /// Fresh pictures land one after another, oldest of the new ones first, so the newest lands last, on top.
     private func freshOrder(_ id: UUID) -> Int {
-        let fresh = model.records.filter { model.fresh.contains($0.id) }.reversed().map(\.id)
-        return fresh.firstIndex(of: id) ?? 0
+        // Scrolling settled prints should never scan the entire drawer for each tile.
+        guard model.fresh.contains(id), model.fresh.count > 1 else { return 0 }
+        return model.records.reversed().prefix { $0.id != id }.count { model.fresh.contains($0.id) }
     }
 }
 
@@ -921,8 +967,10 @@ struct PrintCard: View {
             // picture's place whatever the paper round it is doing.
             .overlay { if let developing { Veil(progress: developing.progress, cool: developing.cool).allowsHitTesting(false) } }
             .overlay(alignment: .bottomTrailing) {
-                if record.isVideo, let duration = record.duration {
-                    Text(String(format: "%d:%02d", Int(duration) / 60, Int(duration) % 60))
+                if record.isVideo, let duration = record.duration, duration > 0,
+                   let rounded = Int(exactly: duration.rounded()) {
+                    let seconds = max(1, rounded)
+                    Text(String(format: "%d:%02d", seconds / 60, seconds % 60))
                         .font(.caption2.monospacedDigit().weight(.bold)).foregroundStyle(.white)
                         .padding(.horizontal, 5).padding(.vertical, 2).background(.black.opacity(0.55), in: Capsule())
                         .padding(5)
@@ -1179,21 +1227,26 @@ struct PencilStar: View {
 private final class Places {
     var frames: [UUID: CGRect] = [:]
 
-    func print(at point: CGPoint, among order: [UUID]) -> UUID? {
-        if let hit = order.first(where: { frames[$0]?.contains(point) == true }) { return hit }
-        // Between two prints: whichever is nearest, so a sweep never skips one in a gap.
-        return order.filter { frames[$0] != nil }.min { a, b in
-            func far(_ id: UUID) -> CGFloat { let f = frames[id]!; return hypot(f.midX - point.x, f.midY - point.y) }
-            return far(a) < far(b)
+    func print(at point: CGPoint, among positions: [UUID: Int]) -> UUID? {
+        // Only laid-out cells can be hit. Break overlaps in display order.
+        var best: (id: UUID, distance: CGFloat, position: Int)?
+        for (id, frame) in frames {
+            guard let position = positions[id] else { continue }
+            let distance = frame.contains(point) ? 0 : hypot(frame.midX - point.x, frame.midY - point.y)
+            if let best, (best.distance, best.position) <= (distance, position) { continue }
+            best = (id, distance, position)
         }
+        return best?.id
     }
 }
 
-/// The entrance for a single new picture: it feeds out of a slot at the top of the desk, full size, and develops.
+/// A lone photo makes its usual entrance. A lone clip plays in place from the first frame.
 /// Swipe it away in any direction to drop it in with the others.
 private struct SoloArrival: View {
     let record: PhotoRecord
     var image: CGImage?
+    let model: ScrapbookModel
+    let confirmingDelete: Bool
     /// Called once the print is out of the slot.
     var fed: () -> Void = {}
     /// Takes the print straight to the work bench.
@@ -1206,10 +1259,22 @@ private struct SoloArrival: View {
     @State private var developed = false
     @State private var drag = CGSize.zero
     @State private var leaving = false
+    @State private var moviePaused = false
 
     private var entrance: PrintEntrance { PrintEntrance(record) }
-    private var hasSlot: Bool { [.instant, .thermal, .printer].contains(entrance) }
+    private var hasSlot: Bool { !record.isVideo && [.instant, .thermal, .printer].contains(entrance) }
     private var develops: Bool { entrance.develops }
+
+    @ViewBuilder private var card: some View {
+        if record.isVideo {
+            MoviePage(record: record, thumbnail: image, model: model,
+                      isCurrent: !leaving && !confirmingDelete, paused: $moviePaused)
+        } else {
+            PrintCard(record: record, image: image, large: true)
+                .environment(\.developing, develops ? Developing(progress: developed ? 1 : 0, cool: entrance == .instant) : nil)
+                .saturation(developed || !develops ? 1 : 0.05)
+        }
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -1232,13 +1297,11 @@ private struct SoloArrival: View {
                 }
                 // The print, clipped so that it appears to come out of the slot rather than from above it.
                 let away = 1 - out
-                PrintCard(record: record, image: image, large: true)
+                card
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(record.isVideo ? "New video" : "New photo")
                     .accessibilityHint("Swipe to put it in the drawer.")
                     .accessibilityAction(named: "Put it in the drawer") { leave(toward: CGSize(width: 0, height: 1)) }
-                    .environment(\.developing, develops ? Developing(progress: developed ? 1 : 0, cool: entrance == .instant) : nil)
-                    .saturation(developed || !develops ? 1 : 0.05)
                     .frame(width: width)
                     .rotationEffect(.degrees(Double(drag.width) / 22 + (entrance == .dealt ? 26 * away : entrance == .sticker ? -14 * away : 0)))
                     .scaleEffect(entrance == .sticker ? 0.3 + 0.7 * out : entrance == .dealt ? 1 + 0.25 * away : 1)
@@ -1271,9 +1334,16 @@ private struct SoloArrival: View {
                     Button("↓ DRAWER") { leave(toward: CGSize(width: 0, height: 1)) }
                         .buttonStyle(LabelTape(size: 15, lean: -0.6, minimumHitHeight: 44))
                         .accessibilityLabel("Put it in the drawer")
-                    Button(record.isVideo ? "PLAY" : "EDIT") { edit() }
-                        .buttonStyle(LabelTape(tape: .green, size: 15, lean: 0.5, minimumHitHeight: 44))
-                        .accessibilityLabel(record.isVideo ? "Play this video" : "Edit this picture")
+                    Group {
+                        if record.isVideo {
+                            Button(moviePaused ? "PLAY" : "PAUSE") { moviePaused.toggle() }
+                                .accessibilityLabel(moviePaused ? "Play this video" : "Pause this video")
+                        } else {
+                            Button("EDIT") { edit() }
+                                .accessibilityLabel("Edit this picture")
+                        }
+                    }
+                    .buttonStyle(LabelTape(tape: .green, size: 15, lean: 0.5, minimumHitHeight: 44))
                     Button("DELETE") { delete() }
                         .buttonStyle(LabelTape(tape: .red, size: 15, lean: -0.8, minimumHitHeight: 44))
                         .accessibilityLabel(record.isVideo ? "Delete this video" : "Delete this picture")
@@ -1285,6 +1355,12 @@ private struct SoloArrival: View {
             }
         }
         .task {
+            // Even the shortest clip should be visible before its sound starts.
+            if record.isVideo {
+                out = 1
+                fed()
+                return
+            }
             // Straight away: the print coming out is the first thing that happens when the phone opens.
             // With Reduce Motion the print is simply there, whatever camera it came from.
             if reduceMotion {

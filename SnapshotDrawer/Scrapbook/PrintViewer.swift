@@ -1,4 +1,3 @@
-import AVKit
 import SwiftUI
 
 /// Keep small corrections inside the frame. On a bigger turn let the paper
@@ -55,6 +54,7 @@ struct PrintViewer: View {
     @State private var writingOn: UUID?
     private var writing: Bool { writingOn == current }
     @Environment(\.scenePhase) private var scenePhase
+    @State private var moviePaused = false
     @State private var videoCaption = false
     @State private var captionTarget: UUID?
     @State private var draftCaption = ""
@@ -195,6 +195,7 @@ struct PrintViewer: View {
         #endif
         .onChange(of: current) { _, _ in
             model.stopTrying()
+            moviePaused = false
             saveMessage = nil
             flipped = false
             finishWriting()
@@ -260,7 +261,8 @@ struct PrintViewer: View {
     @ViewBuilder private func print(of record: PhotoRecord, width: CGFloat, thumbnail: CGImage?) -> some View {
         Group {
             if record.isVideo {
-                MoviePage(record: record, thumbnail: thumbnail, model: model, isCurrent: true)
+                MoviePage(record: record, thumbnail: thumbnail, model: model,
+                          isCurrent: !leaving && !confirmingDelete && !videoCaption, paused: $moviePaused)
             } else {
                 HeldPrint(record: record, image: comparing ? (model.asShot[record.id] ?? model.large[record.id]?.image ?? thumbnail)
                                                            : (model.trying.flatMap { $0.id == record.id ? $0.image : nil } ?? model.large[record.id]?.image ?? thumbnail),
@@ -559,7 +561,7 @@ struct PrintViewer: View {
             }
             if kind == .original { savedPlain.insert(id) } else { saved[id] = PrintCache.key(record) }
             UINotificationFeedbackGenerator().notificationOccurred(.success)
-            let message = kind == .original ? "Original saved to Photos" : "Saved to Photos"
+            let message = kind == .original ? "Unfiltered JPEG saved to Photos" : "Saved to Photos"
             UIAccessibility.post(notification: .announcement, argument: message)
             // An older export can finish after a swipe or another edit.
             guard !reduceMotion, current == id, kind == .finished,
@@ -599,11 +601,11 @@ struct PrintViewer: View {
         // The picture as the phone saw it, with no look at all: so nothing is ever lost to a silly camera.
         if !record.isVideo {
             let complete = savedPlain.contains(record.id)
-            Button(saving[record.id] == .original ? "SAVING…" : complete ? "SAVED  ✓" : "SAVE ORIGINAL") {
+            Button(saving[record.id] == .original ? "SAVING…" : complete ? "SAVED  ✓" : "SAVE UNFILTERED") {
                 save(record, as: .original)
             }
             .buttonStyle(LabelTape(size: 13, lean: 0.5, minimumHitHeight: 44))
-            .accessibilityLabel("Save the original to Photos")
+            .accessibilityLabel("Save unfiltered JPEG to Photos")
             .accessibilityValue(saving[record.id] == .original ? "Saving" : complete ? "Saved" : "")
             .disabled(complete || saving[record.id] != nil)
         }
@@ -773,6 +775,14 @@ private struct Filmstrip: View {
                                     .overlay(alignment: .topLeading) {
                                         if record.starred == true { PencilStar().frame(width: 15, height: 15).allowsHitTesting(false) }
                                     }
+                                    .overlay(alignment: .bottomTrailing) {
+                                        if record.isVideo {
+                                            Image(systemName: "play.fill")
+                                                .font(.system(size: 9, weight: .bold)).foregroundStyle(.white)
+                                                .padding(4).background(.black.opacity(0.65), in: Circle()).padding(3)
+                                                .allowsHitTesting(false).accessibilityHidden(true)
+                                        }
+                                    }
                                     .opacity(chosen ? 1 : 0.55)
                                     .offset(y: chosen ? -5 : 0)
                                     .shadow(color: .black.opacity(0.5), radius: chosen ? 4 : 1, y: chosen ? 3 : 1)
@@ -887,86 +897,44 @@ private struct PrintBack: View {
 /// A video in the viewer: the frame of film itself comes to life. It plays through once when it comes to the
 /// front and stops at its end, ready to be played again. Tap it to stop and start. No player controls of the
 /// phone's own, only a thin line showing how far through it is.
-private struct MoviePage: View {
+struct MoviePage: View {
     let record: PhotoRecord
     let thumbnail: CGImage?
     let model: ScrapbookModel
     let isCurrent: Bool
-    @State private var player: AVPlayer?
-    @State private var paused = false
+    @Binding var paused: Bool
+    @State private var url: URL?
+    @State private var failed = false
 
     var body: some View {
         PrintCard(record: record, image: thumbnail, large: true)
             .overlay {
-                // Exactly over the picture on the film: inside the sprocket edges, above the writing space.
-                ZStack(alignment: .bottom) {
-                    if let player {
-                        FilmPlayer(player: player)
+                ZStack {
+                    if failed {
+                        Label("Can’t play video. Tap to retry.", systemImage: "exclamationmark.triangle")
+                            .padding(10).foregroundStyle(.white).background(.black.opacity(0.75))
+                    } else if let url {
+                        FilmPlayback(url: url, playing: isCurrent && !paused, fillsFrame: true,
+                                     ended: { paused = true }, failed: { failed = true; paused = true })
                         if paused {
                             Image(systemName: "play.fill")
                                 .font(.system(size: 34, weight: .bold)).foregroundStyle(.white)
                                 .padding(20).background(.black.opacity(0.45), in: Circle())
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
-                        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: paused)) { _ in
-                            let length = player.currentItem?.duration.seconds ?? 0
-                            let done = length.isFinite && length > 0 ? min(1, max(0, player.currentTime().seconds / length)) : 0
-                            GeometryReader { bar in
-                                Rectangle().fill(.white.opacity(0.85)).frame(width: bar.size.width * done)
-                            }
-                            .frame(height: 3).background(.black.opacity(0.35))
-                        }
-                        .accessibilityHidden(true)
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
-                .onTapGesture { toggle() }
+                .onTapGesture { paused.toggle() }
                 .padding(.horizontal, 14).padding(.top, 7).padding(.bottom, 44)
             }
-            .accessibilityAction(named: paused ? "Play" : "Pause") { toggle() }
-            .task(id: isCurrent) {
-                guard isCurrent else { player?.pause(); return }
-                if player == nil {
-                    let url = await model.url(for: record)
-                    guard !Task.isCancelled else { return }
-                    let made = AVPlayer(url: url)
-                    // Its end is its end: it stops there, wound back to the start, and waits to be played again.
-                    made.actionAtItemEnd = .pause
-                    player = made
-                }
-                guard let player else { return }
-                if !paused { player.play() }
-                for await _ in NotificationCenter.default.notifications(named: AVPlayerItem.didPlayToEndTimeNotification, object: player.currentItem).map({ _ in () }) {
-                    paused = true
-                    await player.seek(to: .zero)
-                }
+            .accessibilityAction(named: paused ? "Play" : "Pause") { paused.toggle() }
+            .onChange(of: paused) { _, stopped in
+                if !stopped { failed = false }
             }
-            .onDisappear { player?.pause() }
-    }
-
-    private func toggle() {
-        guard let player else { return }
-        paused.toggle()
-        if paused { player.pause() } else { player.play() }
-    }
-}
-
-/// The moving picture alone, filling its frame.
-private struct FilmPlayer: UIViewRepresentable {
-    let player: AVPlayer
-
-    final class Surface: UIView {
-        override class var layerClass: AnyClass { AVPlayerLayer.self }
-    }
-
-    func makeUIView(context: Context) -> Surface {
-        let view = Surface()
-        view.isUserInteractionEnabled = false
-        (view.layer as? AVPlayerLayer)?.videoGravity = .resizeAspectFill
-        return view
-    }
-
-    func updateUIView(_ view: Surface, context: Context) {
-        (view.layer as? AVPlayerLayer)?.player = player
+            .task(id: record.id) {
+                let source = await model.url(for: record)
+                if !Task.isCancelled { url = source }
+            }
     }
 }

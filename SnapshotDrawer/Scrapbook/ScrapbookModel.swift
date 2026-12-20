@@ -52,12 +52,64 @@ struct DrawerCameraFilter: Identifiable, Equatable {
     }
 }
 
+/// One immutable view of the drawer for layout, filtering and selection.
+final class DrawerLayout {
+    struct Key: Equatable {
+        let camera: String?
+        let starred: Bool
+        let calendar: Calendar
+        let today: Date
+    }
+
+    let key: Key
+    let days: [(day: Date, title: String, records: [PhotoRecord])]
+    let order: [UUID]
+    let positions: [UUID: Int]
+    let starCount: Int
+    let videoCount: Int
+    let visible: [PhotoRecord]
+
+    init(records: [PhotoRecord], key: Key) {
+        self.key = key
+        let calendar = key.calendar
+        let yesterday = calendar.date(byAdding: .day, value: -1, to: key.today)
+        starCount = records.count { $0.starred == true }
+        videoCount = records.count { $0.isVideo }
+        let shown = records.filter { (key.camera == nil || $0.cameraID == key.camera) && (!key.starred || $0.starred == true) }
+        let grouped = Dictionary(grouping: shown) { calendar.startOfDay(for: $0.capturedAt) }
+        var style = Date.FormatStyle.dateTime.weekday(.abbreviated).day().month(.abbreviated).year()
+            .locale(calendar.locale ?? .current)
+        style.timeZone = calendar.timeZone
+        style.calendar = calendar
+        days = grouped.keys.sorted(by: >).map { day in
+            let title = day == key.today ? "TODAY" : day == yesterday ? "YESTERDAY" : day.formatted(style).uppercased()
+            return (day, title, grouped[day] ?? [])
+        }
+        visible = days.flatMap(\.records)
+        order = visible.map(\.id)
+        positions = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($0.element, $0.offset) })
+    }
+}
+
 /// What the photo drawer knows: the pictures and videos, their rendered images, and which have just arrived.
 @MainActor @Observable final class ScrapbookModel {
     var storageError: String?
     enum CopyKind { case finished, original }
     private(set) var saving: [UUID: CopyKind] = [:]
-    private(set) var records: [PhotoRecord] = []
+    private(set) var records: [PhotoRecord] = [] {
+        didSet { cachedLayout = nil }
+    }
+    @ObservationIgnored private var cachedLayout: DrawerLayout?
+
+    func layout(camera: String?, starred: Bool, calendar: Calendar, now: Date) -> DrawerLayout {
+        // Read even on a cache hit so SwiftUI observes edits, including same-ID replacements.
+        let snapshot = records
+        let key = DrawerLayout.Key(camera: camera, starred: starred, calendar: calendar, today: calendar.startOfDay(for: now))
+        if let cachedLayout, cachedLayout.key == key { return cachedLayout }
+        let layout = DrawerLayout(records: snapshot, key: key)
+        cachedLayout = layout
+        return layout
+    }
     private(set) var cameraFilters: [DrawerCameraFilter] = []
     /// Bigger renders for viewing one picture at a time.
     private(set) var large: [UUID: (key: String, image: CGImage)] = [:]
@@ -319,7 +371,7 @@ struct DrawerCameraFilter: Identifiable, Equatable {
     }
 
     func reload() async {
-        guard let all = try? await library.checkedRecords() else {
+        guard let (all, asOf) = try? await library.drawerSnapshot() else {
             loadState = .unavailable
             return
         }
@@ -332,7 +384,10 @@ struct DrawerCameraFilter: Identifiable, Equatable {
             fresh.formUnion(all.map(\.id))
         }
         if let lastSeen {
-            let arrived = all.filter { $0.capturedAt > lastSeen }.map(\.id)
+            let arrived = all.filter {
+                let arrival = $0.arrivedAt ?? $0.capturedAt
+                return arrival > lastSeen && arrival <= asOf
+            }.map(\.id)
             // A lone arrival is decided here, when it arrives: exactly one new picture and none still landing.
             // Counting later would mistake the last of a batch, as the others settle, for a picture on its own.
             lone = fresh.isEmpty && arrived.count == 1 ? arrived[0] : (arrived.isEmpty ? lone : nil)
@@ -348,7 +403,7 @@ struct DrawerCameraFilter: Identifiable, Equatable {
         }
         if !all.isEmpty { defaults.set(true, forKey: "printsSeen") }
         loadState = .ready
-        defaults.set(Date.now, forKey: Self.seenKey)
+        defaults.set(asOf, forKey: Self.seenKey)
     }
 
     /// When exactly one picture is new, it gets a grander entrance: out of a slot, full size, on its own.
@@ -591,7 +646,7 @@ struct DrawerCameraFilter: Identifiable, Equatable {
         let coordinate = PrintLocation.shared.authorized ? Self.coordinate(source) : nil
         let record = try? await library.add(original: data, fileExtension: fileExtension.lowercased(), capturedAt: Self.dateTaken(source) ?? .now,
                                             cameraID: camera.id, flashFired: false, dateStampOn: false,
-                                            edits: camera.edits, coordinate: coordinate, workshopData: camera.workshopData)
+                                            edits: camera.edits, coordinate: coordinate, workshopData: camera.workshopData, imported: true)
         if let record {
             Task(priority: .utility) { [library] in
                 try? await library.numberPrint(record.id)
@@ -836,6 +891,7 @@ struct PhotoSaveBatch {
     private(set) var kind: Kind = .prints
     private var prints: Set<UUID> = []
     private var originals: Set<UUID> = []
+    private var videos: Set<UUID> = []
     private var attempted: Set<Kind> = []
     private(set) var failure: PhotoSaveResult?
 
@@ -860,6 +916,7 @@ struct PhotoSaveBatch {
         guard selection.contains(id) else { return }
         if result == .saved {
             // A movie has just one file. Saving both versions of the photos mustn't double it.
+            if isVideo { videos.insert(id) }
             if kind == .prints || isVideo { prints.insert(id) }
             if kind == .originals || isVideo { originals.insert(id) }
         } else {
@@ -868,7 +925,7 @@ struct PhotoSaveBatch {
     }
 
     var message: String {
-        let copies = kind == .originals ? (saved.count == 1 ? " original" : " originals") : ""
+        let copies = kind == .originals && videos.isEmpty ? (saved.count == 1 ? " unfiltered JPEG" : " unfiltered JPEGs") : ""
         if saved == selection { return "Saved \(saved.count)\(copies) to Photos." }
         let reason = failure?.message ?? "Try again."
         return "Saved \(saved.count) of \(selection.count). \(reason)"

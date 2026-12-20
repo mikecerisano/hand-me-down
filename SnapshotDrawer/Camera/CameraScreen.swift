@@ -90,15 +90,15 @@ struct CameraScreen: View {
                         .accessibilityHidden(!isCurrent)
                 }
                 }
-                if pointing, !hinting, landscape {
+                if pointing, !printsSeen, landscape {
                     Text(Device.say(duo: "IT'S IN THE DRAWER  ·  OPEN THE PHONE", phone: "IT'S IN THE DRAWER", pad: "IT'S IN THE DRAWER"))
                         .modifier(Taped(tape: .red, size: 12, lean: 0.7))
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                         .frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, 12)
                         .allowsHitTesting(false)
                 }
-                if hinting, landscape {
-                    WayHint().transition(.move(edge: .bottom).combined(with: .opacity))
+                if hinting, !knowsTheWay, !pointing, landscape {
+                    WayHint(showDrawer: !printsSeen).transition(.move(edge: .bottom).combined(with: .opacity))
                         .frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, 12)
                         .allowsHitTesting(false)
                 }
@@ -144,6 +144,11 @@ struct CameraScreen: View {
                 guard !Task.isCancelled else { return }
                 withAnimation(.easeOut(duration: 0.35)) { revealed = true }
                 #endif
+            }
+            .task(id: landscape && revealed && (scenePhase == .active)) {
+                hinting = false
+                guard landscape, revealed, (scenePhase == .active) else { return }
+                await hintIfNew()
             }
             .task(id: missing) {
                 guard let missing else { return }
@@ -220,7 +225,6 @@ struct CameraScreen: View {
         .task {
             if Device.hasHinge { OrientationLock.set(OrientationLock.camera) }
             await model.appear()
-            await hintIfNew()
             #if DEBUG
             // `-swapAfter 3` swaps to the next camera after that many seconds, for checking a swap in the simulator.
             // `-shoot 3` takes that many pictures by itself, to fill the drawer in the simulator.
@@ -421,19 +425,18 @@ struct CameraScreen: View {
         Feedback.swap()
     }
 
-    /// Two strips of label tape, shown until the first camera change and for a few seconds each launch before
-    /// that: how to pick up another camera, and where the pictures go.
+    /// Give a newcomer a second chance after a pause. The task belongs to the
+    /// visible camera so a rotation or a trip to the drawer cancels old timers.
     private func hintIfNew() async {
         #if DEBUG
-        // Runs driven by launch arguments are for looking at the cameras, not at the hint.
         if UserDefaults.standard.string(forKey: "camera") != nil { return }
         #endif
-        guard !knowsTheWay else { return }
-        Task {
-            try? await Task.sleep(for: .seconds(1.6))
+        for delay in [1.6, 18.0] {
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             guard !knowsTheWay else { return }
+            guard model.canSwipeCamera, !sliding, !pointing else { continue }
             withAnimation(.spring(duration: 0.45, bounce: 0.25)) { hinting = true }
-            try? await Task.sleep(for: .seconds(8))
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
             withAnimation(.easeOut(duration: 0.4)) { hinting = false }
         }
     }
@@ -469,10 +472,14 @@ struct CameraScreen: View {
 
 /// What a new owner needs to know, on label tape stuck to the camera.
 private struct WayHint: View {
+    let showDrawer: Bool
     var body: some View {
         HStack(spacing: 10) {
             Text("‹  SWIPE FOR ANOTHER CAMERA  ›").modifier(Taped(tape: .black, size: 12, lean: -0.8))
-            Text(Device.say(duo: "OPEN THE PHONE FOR YOUR PRINTS", phone: "YOUR PRINTS ARE IN THE DRAWER", pad: "YOUR PRINTS ARE IN THE DRAWER")).modifier(Taped(tape: .red, size: 12, lean: 0.7))
+            if showDrawer {
+                Text(Device.say(duo: "OPEN THE PHONE FOR YOUR PRINTS", phone: "TAP DRAWER FOR YOUR PRINTS", pad: "TAP DRAWER FOR YOUR PRINTS"))
+                    .modifier(Taped(tape: .red, size: 12, lean: 0.7))
+            }
         }
         .accessibilityElement(children: .combine)
     }

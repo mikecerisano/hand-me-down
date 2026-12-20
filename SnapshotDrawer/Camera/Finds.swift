@@ -34,16 +34,27 @@ import Observation
     // Keep private designs out of the system Lock Screen handoff. It continues
     // to remember the last stock camera, even when a handmade one is in use.
     private(set) var handmade: [CameraSpec] = []
-    private var workshopKey: String {
-        let scope = PhotoLibrary.scratchDirectory?.lastPathComponent ?? "app"
-        return "workshop.\(scope).\(lineup.selection.rawValue)"
+    private var workshopScope: String {
+        "workshop." + (PhotoLibrary.scratchDirectory?.lastPathComponent ?? "app")
     }
-    private var shelf: String { workshopKey + ".shelf" }
+    private var workshopKey: String { workshopScope + "." + lineup.selection.rawValue }
+    private var shelf: String { workshopScope + ".shelf" }
+
+    // The last camera in hand is build-specific, but a design put away in
+    // TestFlight should stay put in the store build. An empty shared shelf
+    // is authoritative too, so carrying a design again survives a relaunch.
+    private var handmadeShelf: Set<String> {
+        if let saved = defaults.stringArray(forKey: shelf) { return Set(saved) }
+        let lanes: [CaptureContext.Selection] = [.camera, .betaCamera]
+        return Set(lanes.flatMap { lane in
+            defaults.stringArray(forKey: workshopScope + "." + lane.rawValue + ".shelf") ?? []
+        }.filter { $0.hasPrefix("workshop.") })
+    }
 
     func installHandmade(_ saved: [CameraSpec]) {
         handmade = saved
         let installed = Set(saved.map(\.id))
-        let away = Set(defaults.stringArray(forKey: shelf) ?? []).intersection(installed)
+        let away = handmadeShelf.intersection(installed)
         // Drop the temporary launch fallback when the bag contains only handmade cameras.
         shelved = Set(defaults.stringArray(forKey: Self.shelfKey) ?? []).union(away)
         if let id = defaults.string(forKey: workshopKey), !installed.contains(id) {
@@ -115,7 +126,7 @@ import Observation
         let saved = Set(defaults.stringArray(forKey: Self.key) ?? [])
         found = saved.intersection(included).union(Self.starting)
         shelved = Set(defaults.stringArray(forKey: Self.shelfKey) ?? [])
-        shelved.formUnion(defaults.stringArray(forKey: shelf) ?? [])
+        shelved.formUnion(handmadeShelf)
         // The camera last in hand is found, however it got there (it may be from before cameras were hidden).
         if let inHand = defaults.string(forKey: CaptureContext.Selection.camera.rawValue), included.contains(inHand) { found.insert(inHand) }
         // A pack can be the only thing in the bag, and the capture extension

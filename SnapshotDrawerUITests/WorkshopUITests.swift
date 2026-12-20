@@ -365,6 +365,31 @@ final class WorkshopUITests: XCTestCase {
         XCTAssertEqual(shutter.value as? String, "Rink Rat 98")
     }
 
+    func testFoldDuringRecipeSharingReturnsToCameraAfterDismissal() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchArguments = ["-library", UUID().uuidString, "-hinge", "open", "-bagFirst", "YES",
+                               "-testShareFold", "YES", "-camera", "pink-compact"]
+        app.launch()
+        let shutter = app.buttons["Shutter"]
+        tap(app.buttons["open-workshop"], timeout: 25)
+        tap(control(app, "Lens"), timeout: 25)
+        let save = control(app, "Save recipe")
+        if !save.isHittable { tap(control(app, "Files")) }
+        tap(save)
+        XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 12))
+        let dismiss = app.otherElements["PopoverDismissRegion"]
+        if dismiss.exists {
+            // Tap outside the system popover without selecting a share target.
+            dismiss.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.1)).tap()
+        } else {
+            tap(app.buttons.matching(NSPredicate(format: "label IN %@", ["Close", "Cancel", "Dismiss"])).firstMatch)
+        }
+        XCTAssertTrue(shutter.waitForExistence(timeout: 18))
+        XCTAssertTrue(app.webViews.firstMatch.waitForNonExistence(timeout: 10))
+    }
+
     func testWorkshopSurvivesDuoFold() throws {
         guard #available(iOS 27.1, *), ProcessInfo.processInfo.environment["HMD_HINGE"] == "1",
               let hinge = XCUIDevice.shared.hinge else {

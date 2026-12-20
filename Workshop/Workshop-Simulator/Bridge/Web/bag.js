@@ -226,7 +226,8 @@
       community=fresh
     }catch{
       if(tab!==current||!dialog.open)return;
-      community=[];offline=true
+      // A failed refresh doesn't invalidate the last successful gallery in this session.
+      offline=true
     }
     checking=false;draw()
   }
@@ -279,7 +280,9 @@
       entries=picker.filter([...CameraGallery.sorted(community,picker.order),
         ...CameraGallery.sorted(approvedSamples,picker.order==="name"?"name":"new")]);
       if(checking)notice.textContent="Checking for community cameras…";
-      if(offline)message("Gallery offline. Tap Gallery to retry or try a starter.");
+      if(offline)message(community.length?
+        "Offline. Showing the last cameras loaded. Tap Gallery to retry.":
+        "Gallery offline. Tap Gallery to retry or try a starter.");
       if(!entries.length){
         const empty=item("div",shelf,undefined,"empty");
         item("h3",empty,"No matching cameras");
