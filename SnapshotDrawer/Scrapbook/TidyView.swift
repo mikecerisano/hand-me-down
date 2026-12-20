@@ -126,7 +126,7 @@ struct TidyView: View {
 
     private func description(_ record: PhotoRecord) -> String {
         let when = record.capturedAt.formatted(date: .abbreviated, time: .standard)
-        return record.caption.map { "\($0), \(when)" } ?? "photo taken \(when)"
+        return (record.showsCaption ? record.caption : nil).map { "\($0), \(when)" } ?? "photo taken \(when)"
     }
 
     private func printCard(_ record: PhotoRecord, kept: Bool) -> some View {

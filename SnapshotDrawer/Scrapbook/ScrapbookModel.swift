@@ -55,6 +55,8 @@ struct DrawerCameraFilter: Identifiable, Equatable {
 /// What the photo drawer knows: the pictures and videos, their rendered images, and which have just arrived.
 @MainActor @Observable final class ScrapbookModel {
     var storageError: String?
+    enum CopyKind { case finished, original }
+    private(set) var saving: [UUID: CopyKind] = [:]
     private(set) var records: [PhotoRecord] = []
     private(set) var cameraFilters: [DrawerCameraFilter] = []
     /// Bigger renders for viewing one picture at a time.
@@ -502,12 +504,20 @@ struct DrawerCameraFilter: Identifiable, Equatable {
 
     /// Writes on a print. Works for videos too, and redraws nothing.
     func write(_ caption: String, on id: UUID) async {
-        guard let index = records.firstIndex(where: { $0.id == id }) else { return }
         let trimmed = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+        await changeCaption(on: id) { $0.caption = trimmed.isEmpty ? nil : String(trimmed.prefix(60)) }
+    }
+
+    func toggleCaption(on id: UUID) async {
+        await changeCaption(on: id) { $0.captionHidden = $0.showsCaption }
+    }
+
+    private func changeCaption(on id: UUID, _ change: (inout PhotoRecord) -> Void) async {
+        guard let index = records.firstIndex(where: { $0.id == id }) else { return }
         let before = records[index]
         var record = before
-        record.caption = trimmed.isEmpty ? nil : String(trimmed.prefix(60))
-        guard before.caption != record.caption else { return }
+        change(&record)
+        guard before != record else { return }
         records[index] = record
         do {
             try await library.update(record, from: before)
@@ -694,6 +704,8 @@ struct DrawerCameraFilter: Identifiable, Equatable {
             let removed = try await library.resolveTidy(removing: ids, keeping: keepers)
             await didRemove(removed)
             return true
+        } catch LibraryError.exportInProgress {
+            storageError = "Wait for Photos to finish saving before tidying. Nothing was removed."
         } catch LibraryError.keeperUnavailable {
             storageError = "Couldn’t open the print you chose to keep. Nothing was removed."
         } catch {
@@ -723,6 +735,9 @@ struct DrawerCameraFilter: Identifiable, Equatable {
             let removed = try await library.delete(ids)
             await didRemove(removed)
             return true
+        } catch LibraryError.exportInProgress {
+            storageError = "Wait for Photos to finish saving before deleting. Nothing was removed."
+            return false
         } catch {
             storageError = "Couldn’t remove the selected prints. They’re still in the drawer."
             return false
@@ -751,13 +766,26 @@ struct DrawerCameraFilter: Identifiable, Equatable {
     /// Keep permission failures separate from missing originals and failed Photos writes.
     /// `plain` saves the picture as the phone saw it, with no camera's look and no fixes: the safe copy.
     func saveToPhotos(_ record: PhotoRecord, plain: Bool = false) async -> PhotoSaveResult {
+        guard saving[record.id] == nil else { return .busy }
+        saving[record.id] = plain ? .original : .finished
+        defer { saving[record.id] = nil }
+        do {
+            return try await library.withExport(of: record.id) { [renderer] url in
+                await Self.copyToPhotos(record, plain: plain, url: url, renderer: renderer)
+            }
+        } catch LibraryError.exportInProgress {
+            return .busy
+        } catch {
+            return .unreadable
+        }
+    }
+
+    private nonisolated static func copyToPhotos(_ record: PhotoRecord, plain: Bool, url: URL, renderer: LookRenderer) async -> PhotoSaveResult {
         let access = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard access == .authorized || access == .limited else { return .noAccess }
-        let url = await library.originalURL(for: record)
         if record.isVideo {
             return await Self.addToPhotos(taken: record.capturedAt) { $0.addResource(with: .video, fileURL: url, options: nil) }
         }
-        let renderer = renderer
         let data = await Task.detached(priority: .userInitiated) { () -> Data? in
             if plain {
                 guard let original = try? renderer.develop(originalAt: url) else { return nil }
@@ -788,11 +816,12 @@ struct DrawerCameraFilter: Identifiable, Equatable {
 }
 
 enum PhotoSaveResult: Sendable {
-    case saved, noAccess, unreadable, failed
+    case saved, noAccess, unreadable, failed, busy
 
     var message: String {
         switch self {
         case .saved: "Saved to Photos."
+        case .busy: "This item is already being saved to Photos."
         case .noAccess: "Allow HandMeDown to add to Photos in Settings."
         case .unreadable: "Couldn’t open the original."
         case .failed: "Photos couldn’t save the copy. Try again."

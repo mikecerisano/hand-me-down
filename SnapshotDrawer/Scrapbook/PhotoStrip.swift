@@ -23,6 +23,15 @@ struct PhotoStripSelection: Identifiable, Sendable {
         return groups
     }
 
+    /// Never reconstruct a hidden camera/date caption in the strip footer.
+    var footerDate: String {
+        guard prints.allSatisfy(\.showsCaption), let first = prints.first, let last = prints.last else { return "" }
+        let formatter = DateIntervalFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .none
+        return formatter.string(from: first.capturedAt, to: last.capturedAt)
+    }
+
     private init(prints: [PhotoRecord]) { self.prints = prints }
 }
 
@@ -61,11 +70,7 @@ actor PhotoStripPrinter {
             frames.append(frame)
         }
         try Task.checkCancellation()
-        let formatter = DateIntervalFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .none
-        let stamp = formatter.string(from: selection.prints[0].capturedAt, to: selection.prints[selection.prints.count - 1].capturedAt)
-        return try Self.compose(frames, stamp: stamp)
+        return try Self.compose(frames, stamp: selection.footerDate)
     }
 
     private static func compose(_ frames: [CGImage], stamp: String) throws -> PhotoStrip {

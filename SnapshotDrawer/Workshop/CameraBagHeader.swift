@@ -2,13 +2,12 @@ import SwiftUI
 
 struct CameraBagHeader: View {
     @Environment(HingeRouting.self) private var trial
-    @Environment(\.backToCamera) private var backToCamera
     let cameras: CameraModel?
     var close:()->Void
     @State private var saved: [HandmadeCamera]=[]
     @State private var drafts: [HandmadeDraft] = []
     private var workshopRouter: WorkshopRouter { trial.workshop }
-    @State private var error=false
+    @State private var error: String?
     private var title: some View {
         Text("CAMERA BAG").modifier(Taped(tape: .blue, size: 18, lean: -1)).accessibilityAddTraits(.isHeader)
     }
@@ -42,8 +41,14 @@ struct CameraBagHeader: View {
             if !saved.isEmpty {
                 Text("Handmade").font(.custom("AvenirNext-Bold",size:20))
             }
-            if error {Text("Couldn’t read your cameras. Reopen the bag to try again.")}
-            else if !saved.isEmpty {
+            if let error {
+                HStack {
+                    Text(error).font(.subheadline)
+                    Button("RELOAD") { Task { await load(first: false) } }
+                        .buttonStyle(LabelTape(tape: .blue, size: 12, minimumHitHeight: 44))
+                }
+            }
+            if !saved.isEmpty {
                 ScrollView(.horizontal,showsIndicators:false) {
                     LazyHStack(spacing:20){
                         ForEach(saved){ camera in
@@ -55,12 +60,17 @@ struct CameraBagHeader: View {
                                         if let data=camera.illustration,let ui=UIImage(data:data) {
                                             Image(uiImage:ui).resizable().scaledToFit().frame(width:145,height:96).shadow(color:.black.opacity(0.45),radius:4,y:4)
                                         }else{Image(systemName:"camera.fill").font(.largeTitle).frame(width:145,height:96)}
-                                        Text(camera.name).font(.custom("AvenirNext-Bold",size:14)).lineLimit(1).frame(width:145)
+                                        HStack(spacing: 6) {
+                                            Text(camera.name).font(.custom("AvenirNext-Bold", size: 14)).lineLimit(1)
+                                            Text("TRY").modifier(Taped(tape: .black, size: 10, lean: -1))
+                                        }.frame(width: 145)
                                     }
                                 }.buttonStyle(.plain).accessibilityIdentifier("shoot-"+camera.id)
+                                    .accessibilityLabel("Try " + camera.name + " in Workshop")
+                                    .accessibilityHint("Preview or edit this design. Choose Use to shoot with it outside Workshop.")
                                 HStack(spacing: 8) {
                                     if let cameras {
-                                        bagControls(camera, model: cameras)
+                                        BagCameraActions(id: "workshop." + camera.id, name: camera.name, model: cameras, close: close)
                                     }
                                     RemoveDesignButton(name: camera.name, draft: false) {
                                         Task {
@@ -68,7 +78,7 @@ struct CameraBagHeader: View {
                                                 try await WorkshopShelf.shared.removeCamera(camera)
                                                 workshopRouter.bagChanged()
                                                 await load(first: false)
-                                            } catch { self.error = true }
+                                            } catch { self.error = "Couldn’t remove this camera." }
                                         }
                                     }
                                 }
@@ -94,7 +104,7 @@ struct CameraBagHeader: View {
                                         do {
                                             try await WorkshopShelf.shared.discardDraft(draft)
                                             drafts.removeAll { $0.id == draft.id }
-                                        } catch { self.error = true }
+                                        } catch { self.error = "Couldn’t discard this draft." }
                                     }
                                 }
                             }
@@ -112,8 +122,35 @@ struct CameraBagHeader: View {
             else { Task { await load(first:false) } }
         }
     }
-    @ViewBuilder private func bagControls(_ camera: HandmadeCamera, model: CameraModel) -> some View {
-        let id = "workshop." + camera.id
+    private func load(first:Bool) async {
+        do {
+            saved = try await WorkshopShelf.shared.cameras()
+            error = nil
+        } catch {
+            self.error = "Couldn’t refresh your cameras."
+        }
+        do {
+            drafts = try await WorkshopShelf.shared.savedDrafts(excluding: Set(saved.map(\.id)))
+        } catch {
+            self.error = self.error == nil ? "Couldn’t refresh your drafts." : "Couldn’t refresh your cameras or drafts."
+        }
+        #if targetEnvironment(simulator) && DEBUG
+        if first,let mode=UserDefaults.standard.string(forKey:"workshopTest"),!mode.isEmpty,mode != "shelf" {
+            workshopRouter.open(camera:mode == "saved" ? saved.first : nil)
+        }
+        #endif
+    }
+}
+
+/// Keep picking up and shelving a camera the same for every body in the bag.
+struct BagCameraActions: View {
+    @Environment(\.backToCamera) private var backToCamera
+    let id: String
+    let name: String
+    let model: CameraModel
+    let close: () -> Void
+
+    var body: some View {
         let inHand = model.camera.id == id
         let carried = model.finds.isCarried(id)
         Group {
@@ -125,7 +162,8 @@ struct CameraBagHeader: View {
                 }
             }
             .buttonStyle(LabelTape(tape: inHand ? .green : .blue, size: 11, lean: -0.7, minimumHitHeight: 44))
-            .accessibilityLabel((inHand ? "In hand, " : "Use ") + camera.name)
+            .accessibilityLabel((inHand ? "In hand, " : "Use ") + name)
+            .accessibilityIdentifier("use-\(id)")
             .disabled(model.finds.resolve(id) == nil)
             Button(carried ? "SHELVE" : "CARRY") {
                 if carried {
@@ -133,23 +171,11 @@ struct CameraBagHeader: View {
                 } else { model.finds.carry(id) }
             }
             .buttonStyle(LabelTape(tape: carried ? .black : .green, size: 11, lean: 0.6, minimumHitHeight: 44))
-            .accessibilityLabel((carried ? "Shelve " : "Carry ") + camera.name)
+            .accessibilityLabel((carried ? "Shelve " : "Carry ") + name)
+            .accessibilityIdentifier("move-\(id)")
             .disabled(carried && model.finds.carried.count == 1)
         }
         .frame(minWidth: 44, minHeight: 44)
-    }
-
-    private func load(first:Bool) async {
-        do {
-            saved = try await WorkshopShelf.shared.cameras()
-            drafts = try await WorkshopShelf.shared.savedDrafts(excluding: Set(saved.map(\.id)))
-            error=false
-        } catch {self.error=true}
-        #if targetEnvironment(simulator) && DEBUG
-        if first,let mode=UserDefaults.standard.string(forKey:"workshopTest"),!mode.isEmpty,mode != "shelf" {
-            workshopRouter.open(camera:mode == "saved" ? saved.first : nil)
-        }
-        #endif
     }
 }
 

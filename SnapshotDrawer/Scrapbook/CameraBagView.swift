@@ -41,7 +41,7 @@ struct CameraBagView: View {
                                     .font(.custom("AvenirNext-DemiBold", size: 14))
                                     .accessibilityIdentifier("bag-pack-note")
                             }
-                            Text("Tap to set up a camera. Hold and drag it to the shelf to skip it when you swipe.")
+                            Text("Tap a camera to adjust it. Shelve it to skip it when you swipe.")
                                 .font(.custom("AvenirNext-Medium", size: 14))
                         }
                         .foregroundStyle(Self.ink)
@@ -126,32 +126,40 @@ struct CameraBagView: View {
         } else {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: bodyWidth, maximum: bodyWidth + 30), spacing: 18)], alignment: .leading, spacing: 20) {
                 ForEach(row) { camera in
-                    BagCamera(camera: camera, cameras: cameras, width: bodyWidth, carried: carried,
-                              inHand: camera.id == cameras?.camera.id, tuned: CameraDefaults.shared.edits(for: camera.id) != nil,
-                              lifted: lifted == camera.id, carriedBy: lifted == camera.id ? carriedBy : .zero,
-                              tap: {
-                                  // Putting a camera down is not a tap on it.
-                                  guard lifted == nil, Date.now.timeIntervalSince(putDown) > 0.4 else { return }
-                                  withAnimation(.spring(duration: 0.35, bounce: 0.2)) { tuning = camera }
-                              },
-                              carry: { by, at in
-                                  if lifted != camera.id {
-                                      UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                      withAnimation(.spring(duration: 0.25, bounce: 0.3)) { lifted = camera.id }
-                                  }
-                                  carriedBy = by
-                                  finger = at
-                              },
-                              letGo: { at, screen in
-                                  let moves = at.map { goes(carried: carried, at: $0, screen: screen) } ?? false
-                                  putDown = .now
-                                  withAnimation(.spring(duration: 0.4, bounce: 0.25)) {
-                                      lifted = nil
-                                      carriedBy = .zero
-                                  }
-                                  if moves { move(camera, carried: carried) }
-                              },
-                              move: { move(camera, carried: carried) })
+                    VStack(spacing: 0) {
+                        BagCamera(camera: camera, cameras: cameras, width: bodyWidth, carried: carried,
+                                  inHand: camera.id == cameras?.camera.id, tuned: CameraDefaults.shared.edits(for: camera.id) != nil,
+                                  lifted: lifted == camera.id, carriedBy: lifted == camera.id ? carriedBy : .zero,
+                                  tap: {
+                                      // Putting a camera down is not a tap on it.
+                                      guard lifted == nil, Date.now.timeIntervalSince(putDown) > 0.4 else { return }
+                                      withAnimation(.spring(duration: 0.35, bounce: 0.2)) { tuning = camera }
+                                  },
+                                  carry: { by, at in
+                                      if lifted != camera.id {
+                                          UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                          withAnimation(.spring(duration: 0.25, bounce: 0.3)) { lifted = camera.id }
+                                      }
+                                      carriedBy = by
+                                      finger = at
+                                  },
+                                  letGo: { at, screen in
+                                      let moves = at.map { goes(carried: carried, at: $0, screen: screen) } ?? false
+                                      putDown = .now
+                                      withAnimation(.spring(duration: 0.4, bounce: 0.25)) {
+                                          lifted = nil
+                                          carriedBy = .zero
+                                      }
+                                      if moves { move(camera, carried: carried) }
+                                  },
+                                  move: { move(camera, carried: carried) })
+                        if let cameras {
+                            HStack(spacing: 6) {
+                                BagCameraActions(id: camera.id, name: camera.name, model: cameras, close: close)
+                            }
+                        }
+                    }
+                    .zIndex(lifted == camera.id ? 1 : 0)
                 }
             }
             // The camera in the air passes over everything, the other place included.
@@ -279,9 +287,6 @@ private struct BagCamera: View {
             // A camera left at home is a little out of the light.
             .opacity(carried || lifted ? 1 : 0.8)
             .saturation(carried || lifted ? 1 : 0.6)
-            .overlay(alignment: .topTrailing) {
-                if inHand { Text("IN HAND").modifier(Taped(tape: .green, size: 9, lean: 2)).padding(4) }
-            }
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 4) {
                     Text(camera.name).font(.custom("AvenirNextCondensed-Bold", size: 15)).foregroundStyle(Self.ink)

@@ -25,7 +25,8 @@ struct LookChoices: Equatable {
         initialLook = startingLook(on: record) ?? record.lookID
         printID = record.id
         positions.removeAll()
-        record.edits = nil
+        record.edits = record.initialFraming.isUntouched ? nil : record.initialFraming
+        record.dateStampOn = record.captureDateStamp ?? record.dateStampOn
         record.lookID = record.cameraID
         record.finish = nil
         record.finishSeed = nil
@@ -69,7 +70,7 @@ struct EditBench: View {
                     heading("Print it as")
                     Spacer()
                     Button("Reset") {
-                        draft = Edits()
+                        draft = record.initialFraming
                         tweak = Tweak()
                         model.stopTrying()
                         Task { await model.change(record.id) { choices.reset(&$0) } }
@@ -77,7 +78,7 @@ struct EditBench: View {
                     .font(.custom("AvenirNext-Medium", size: 12)).foregroundStyle(.white.opacity(0.75)).underline()
                     .buttonStyle(.plain).accessibilityLabel("Undo all edits")
                     // Nothing to undo until something has been changed.
-                    .opacity(record.edits != nil || record.lookID != record.cameraID || record.finish != nil ? 1 : 0)
+                    .opacity(record.canResetPrint ? 1 : 0)
                 }
                 // The same photo as each camera would have taken it, all on the mat at once. Pick one by eye.
                 // Ten across on an upright iPad, where five would each be as big as a postcard.
@@ -156,7 +157,22 @@ struct EditBench: View {
                 LightRulers(edits: $draft, lookID: record.lookID,
                             changed: { model.tryOut(record.id, edits: draft) }, commit: commit)
 
-                heading("Paper")
+                HStack {
+                    heading("Paper")
+                    Spacer()
+                    if record.appliedSpec.hasDateStamp {
+                        Button {
+                            Task { await model.change(record.id) { $0.dateStampOn.toggle() } }
+                        } label: {
+                            Label(record.dateStampOn ? "Date stamp on" : "Date stamp off", systemImage: "calendar")
+                                .font(.custom("AvenirNext-DemiBold", size: 13))
+                                .foregroundStyle(record.dateStampOn ? Color(red: 1, green: 0.75, blue: 0.39) : .white)
+                                .frame(minHeight: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(record.dateStampOn ? "Hide date stamp" : "Show date stamp")
+                    }
+                }
                 // The same camera's print, cut, kept or stuck another way.
                 HStack(spacing: 8) {
                     ForEach(Paper.Finish.allCases) { finish in
@@ -211,7 +227,7 @@ struct EditBench: View {
                         .accessibilityAddTraits(selected ? .isSelected : [])
                         .accessibilityHint("Show the whole original with this camera’s colours.")
                     } else {
-                        Text("or pinch and drag the picture").font(.custom("AvenirNext-Medium", size: 11)).foregroundStyle(.white.opacity(0.65))
+                        Text("Pinch, drag or twist the picture").font(.custom("AvenirNext-Medium", size: 11)).foregroundStyle(.white.opacity(0.65))
                     }
                 }
                 HStack(spacing: 8) {
@@ -223,16 +239,21 @@ struct EditBench: View {
                             .frame(width: 34, height: 34).background(.white.opacity(0.12), in: Circle())
                     }
                     .buttonStyle(.plain).accessibilityLabel("Turn")
+                    .accessibilityHint("Turn clockwise 90 degrees, or twist the picture with two fingers.")
                     ForEach(Self.shapes, id: \.0) { name, shape in
-                        let chosen = draft.aspect == shape
                         let gate = record.appliedSpec.fixedAspect
+                        let restored = restoredFrame
+                        let chosen = shape == nil ? draft == restored : draft.aspect == shape && draft != restored
                         let title = shape == nil && gate != nil ? "Camera" : name
-                        Button { draft.aspect = shape; commit() } label: {
+                        Button {
+                            if let shape { draft.aspect = shape } else { draft = restored }
+                            commit()
+                        } label: {
                             VStack(spacing: 3) {
                                 // A little outline of the paper in that shape.
                                 RoundedRectangle(cornerRadius: 1.5)
                                     .stroke(.white.opacity(chosen ? 1 : 0.55), lineWidth: chosen ? 2 : 1.2)
-                                    .aspectRatio(shape ?? gate ?? 1.25, contentMode: .fit)
+                                    .aspectRatio(shape ?? restored.aspect ?? gate ?? 1.25, contentMode: .fit)
                                     .frame(width: 30, height: 20)
                                 Text(title).font(.custom("AvenirNextCondensed-DemiBold", size: 11)).foregroundStyle(.white.opacity(chosen ? 1 : 0.7))
                             }
@@ -274,6 +295,12 @@ struct EditBench: View {
         }
         // The crop can also be changed with the fingers on the print itself.
         .onChange(of: record.edits) { _, edits in draft = edits ?? Edits() }
+    }
+
+    private var restoredFrame: Edits {
+        var frame = draft
+        frame.restoreFrame(aspect: record.lookID == record.cameraID ? record.captureAspect : nil)
+        return frame
     }
 
     private func fullFrame(for size: CGSize) -> Edits {
@@ -378,7 +405,8 @@ struct RulerDial: View {
                     context.fill(Path(roundedRect: CGRect(x: size.width / 2 - 1.5, y: 4, width: 3, height: size.height - 4), cornerRadius: 1.5), with: .color(needle))
                     context.fill(Path(ellipseIn: CGRect(x: size.width / 2 - 5, y: 0, width: 10, height: 10)), with: .color(needle))
                 }
-                .contentShape(Rectangle())
+                // A 44-point touch area without pushing the next ruler off the screen.
+                .contentShape(Rectangle().inset(by: -8))
                 .gesture(DragGesture(minimumDistance: 8)
                     .onChanged { drag in
                         // Only a sideways push moves the ruler. One that sets off up or down is somebody

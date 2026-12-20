@@ -10,6 +10,8 @@ struct FakeCaptureError: Error {}
 actor FakeCamera: CameraCapturing {
     var accessValue: CameraAccess = .allowed
     var raw = true
+    private var finder = FinderPose()
+    func set(finder: FinderPose) { self.finder = finder }
     var captureDelay: Duration = .zero
     var captureError: (any Error)?
     var startError: (any Error)?
@@ -105,7 +107,7 @@ actor FakeCamera: CameraCapturing {
         if let captureError { throw captureError }
         let name = raw ? "portrait.dng" : "scene.heic"
         return CapturedOriginal(data: try Data(contentsOf: fixture(name)),
-                                fileExtension: raw ? "dng" : "heic", flashFired: flash)
+                                fileExtension: raw ? "dng" : "heic", flashFired: flash, finder: finder)
     }
 }
 

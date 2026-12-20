@@ -407,6 +407,21 @@ final class WorkshopUITests: XCTestCase {
         tryCameraAcrossFold(app) { _ in self.tap(app.buttons["simulate-hinge"]) }
     }
 
+    func testRetrySavesTheSameWorkshopShot() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-library", UUID().uuidString, "-hinge", "open", "-bagFirst", "YES",
+                               "-workshopFailSave", "YES", "-workshopTest", "live"]
+        app.launch()
+        defer { app.terminate() }
+        expectLive(app)
+        tap(app.buttons["workshop-shutter"])
+        // Every new exposure fails. Only a retry using the retained bytes can succeed.
+        tap(app.buttons["Retry save"], timeout: 14)
+        XCTAssertTrue(app.buttons["Again"].waitForExistence(timeout: 14))
+        XCTAssertFalse(app.buttons["Retry save"].exists)
+    }
+
     func testFailedSaveFollowsTheFoldBackToTheEditor() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -419,7 +434,8 @@ final class WorkshopUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["workshop-cover"].waitForExistence(timeout: 12))
         tap(app.buttons["workshop-shutter"])
         tap(app.buttons["simulate-hinge"])
-        XCTAssertTrue(control(app, "Your last photo didn’t save. Tap Try to take it again.").waitForExistence(timeout: 16))
+        tap(app.buttons["Retry save"], timeout: 16)
+        XCTAssertTrue(control(app, "Try").waitForExistence(timeout: 16))
         XCTAssertTrue(control(app, "Try").isHittable)
     }
 

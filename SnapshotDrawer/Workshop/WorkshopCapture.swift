@@ -80,22 +80,6 @@ struct WorkshopShell {
     }
 }
 
-@MainActor
-final class WorkshopSaveTime {
-    private var token = UIBackgroundTaskIdentifier.invalid
-    init() {
-        token = UIApplication.shared.beginBackgroundTask(withName:"Workshop print") { [weak self] in
-            self?.end()
-        }
-    }
-    func end() {
-        guard token != .invalid else {return}
-        let current = token
-        token = .invalid
-        UIApplication.shared.endBackgroundTask(current)
-    }
-}
-
 // Only the LCD observes individual frames. The shell, controls and toolbar
 // need an update when the shutter becomes usable, not for every pixel change.
 @MainActor @Observable private final class FinderDisplay {
@@ -146,6 +130,10 @@ struct WorkshopCapture: View {
     @State private var status = "Starting camera…"
     @State private var saved = false
     @State private var saveFailed = false
+    // Keep just one shot until its original has reached the library or the
+    // photographer explicitly discards it, even if the Duo opens mid-save.
+    @State private var pending: (original: CapturedOriginal, date: Date)?
+    @State private var discardPending = false
     @State private var switching = false
     @State private var flipping = false
     @State private var zoomTarget: CGFloat?
@@ -161,7 +149,7 @@ struct WorkshopCapture: View {
 
     private var onCover: Bool { trial.phase == .cover }
     private var canShoot: Bool {
-        display.ready && !switching && !busy && !saved && active && error == nil &&
+        pending == nil && display.ready && !switching && !busy && !saved && active && error == nil &&
             !leaving && trial.phase != .returning
     }
 
@@ -195,7 +183,7 @@ struct WorkshopCapture: View {
                     Button { close(.drawer) } label: {
                         Text("Drawer").frame(minWidth:64,minHeight:44)
                     }
-                }.disabled(busy || switching)
+                }.disabled(busy || switching || pending != nil)
             }
             GeometryReader { box in
                 let scale = min(box.size.width/1200,box.size.height/790)
@@ -204,7 +192,7 @@ struct WorkshopCapture: View {
                              playLabel: onCover ? "How to open the drawer" : "Open drawer",
                              shutterValue: shutterValue, pressShutter: pressShutter, activate: activate,
                              controlsDisabled: { rocker in
-                                 !active || busy || saved || seconds > 0 || (switching && !(rocker && zoomTarget != nil)) || !display.ready
+                                 !active || busy || pending != nil || saved || seconds > 0 || (switching && !(rocker && zoomTarget != nil)) || !display.ready
                              }) {
                     WorkshopLCD(display: display)
                 }
@@ -222,8 +210,21 @@ struct WorkshopCapture: View {
             }
             HStack {
                 if busy {ProgressView().tint(.white)}
-                Text(error ?? status).lineLimit(3).minimumScaleFactor(0.75)
-                if error != nil {Button("Retry"){retry += 1}.frame(minHeight:44)}
+                if pending != nil && !busy {
+                    Text("Photo didn’t save.").lineLimit(2)
+                    Button("Retry save") { take() }.frame(minHeight: 44)
+                    Button("Discard") { discardPending = true }.frame(minHeight: 44)
+                        .confirmationDialog("Discard this unsaved photo?", isPresented: $discardPending, titleVisibility: .visible) {
+                            Button("Discard photo", role: .destructive) {
+                                pending = nil
+                                saveFailed = false
+                                status = "Photo discarded"
+                            }
+                        }
+                } else {
+                    Text(error ?? status).lineLimit(3).minimumScaleFactor(0.75)
+                    if error != nil && !busy {Button("Retry"){retry += 1}.frame(minHeight:44)}
+                }
                 if saved {
                     Button("Again") {
                         printImage = nil
@@ -235,9 +236,9 @@ struct WorkshopCapture: View {
             }.frame(minHeight: onCover && !saved && error == nil ? 22 : 44)
         }
         .padding(.horizontal,12).foregroundStyle(.white).tint(.yellow)
-        .disabled(leaving || trial.phase == .returning)
-        .background(CaptureButtonBridge { down in
-            if down && canShoot { pressShutter() }
+        .disabled(leaving || (trial.phase == .returning && pending == nil))
+        .background(CaptureButtonBridge { phase in
+            if phase == .down && canShoot { pressShutter() }
         })
         .background(Color(red:0.06,green:0.16,blue:0.13).ignoresSafeArea())
         .background {
@@ -268,7 +269,7 @@ struct WorkshopCapture: View {
         }
         // Never tear down a capture or a lens change in flight. Reevaluate
         // when it completes, including a quick second fold during a save.
-        .onChange(of: trial.phase == .returning && !busy && !switching, initial: true) { _, ready in
+        .onChange(of: trial.phase == .returning && pending == nil && !busy && !switching, initial: true) { _, ready in
             if ready { close(.edit) }
         }
         .onDisappear {
@@ -396,18 +397,27 @@ struct WorkshopCapture: View {
     }
 
     private func take() {
-        guard let source, canShoot else {return}
-        busy=true
-        Feedback.workshopShutter(shell.recipe)
-        status="Developing…"
-        let when=Date(), revision=shell.revision
-        let protection=WorkshopSaveTime()
+        guard active, !leaving, !busy, !switching, pending != nil || canShoot else { return }
+        let retrying = pending
+        let source = self.source
+        guard retrying != nil || source != nil else { return }
+        busy = true
+        if retrying == nil { Feedback.workshopShutter(shell.recipe) }
+        status = retrying == nil ? "Developing…" : "Saving…"
+        let when = retrying?.date ?? Date(), revision = shell.revision
+        let protection = CaptureSaveTime("Workshop print")
         sequence.capture {
             defer {busy=false;protection.end()}
             do {
-                let original=try await source.capture(flash:flash)
+                let original: CapturedOriginal
+                if let retrying {
+                    original = retrying.original
+                } else if let source {
+                    original = try await source.capture(flash: flash)
+                    pending = (original, when)
+                } else { return }
                 #if DEBUG && targetEnvironment(simulator)
-                if UserDefaults.standard.bool(forKey: "workshopFailSave") {
+                if retrying == nil && UserDefaults.standard.bool(forKey: "workshopFailSave") {
                     try await Task.sleep(for: .seconds(3))
                     throw LibraryError.writeFailed
                 }
@@ -415,6 +425,7 @@ struct WorkshopCapture: View {
                 let record=try await library.add(original:original.data,fileExtension:original.fileExtension,
                     capturedAt:when,cameraID:"workshop."+revision.id,flashFired:original.flashFired,
                     dateStampOn:false,workshopData:revision.data)
+                pending = nil
                 saveFailed = false
                 try? await library.numberPrint(record.id)
                 let url=await library.originalURL(for:record)
@@ -430,7 +441,7 @@ struct WorkshopCapture: View {
             } catch {
                 saveFailed = true
                 if active { Feedback.error() }
-                status="Couldn’t save. Tap the shutter to retry."
+                status = pending == nil ? "Couldn’t take the photo. Tap the shutter to try again." : "Photo didn’t save. Retry save or discard."
                 if active && trial.phase != .returning {
                     UIAccessibility.post(notification: .announcement, argument: status)
                 }
@@ -441,7 +452,7 @@ struct WorkshopCapture: View {
 
 private extension WorkshopCapture {
     func close(_ destination: Destination) {
-        guard !busy, !switching, !leaving else { return }
+        guard pending == nil, !busy, !switching, !leaving else { return }
         leaving = true
         cancelTimer()
         leave(destination, saveFailed)
@@ -455,7 +466,7 @@ private extension WorkshopCapture {
     }
 
     func activate(_ name: String) {
-        guard let source, !busy, active, seconds == 0, !leaving, !saved, display.ready else { return }
+        guard let source, pending == nil, !busy, active, seconds == 0, !leaving, !saved, display.ready else { return }
         if name == "Wide" || name == "Tele" {
             zoomStep(name == "Wide" ? -0.5 : 0.5, on: source)
             return

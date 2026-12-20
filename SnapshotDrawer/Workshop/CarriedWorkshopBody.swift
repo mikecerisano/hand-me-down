@@ -63,7 +63,7 @@ struct CarriedWorkshopBody: View {
                 WorkshopFace(shell: shell, scale: scale, flash: current && model.flashOn,
                              grid: current && model.showsGrid, timer: model.timerRemaining != nil,
                              front: model.isFront, focusLocked: model.focusLocked,
-                             canShoot: current && !model.captureInProgress,
+                             canShoot: current && (!model.captureInProgress || model.timerRemaining != nil),
                              playLabel: "Review last picture", shutterValue: shell.recipe.name,
                              pressShutter: { Task { await model.shutter() } }, activate: activate,
                              controlsDisabled: { _ in !current || !model.canSwipeCamera }) {

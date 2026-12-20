@@ -388,6 +388,17 @@ function blocked(){
 for(const title of ["Body","Parts","Film","Lens","Recipe"]){
   button($("tabs"),title,()=>{
     if(blocked())return;
+    if(panel==="Body"){
+      const printable=new RegExp(Recipe.fields.name.pattern,"u");
+      for(const [id,limit,label] of [["name",22,"camera name"],["by",32,"creator credit"]]){
+        const field=$(id);
+        if(!field||(id==="by"&&field.value===""))continue;
+        if(!printable.test(field.value)||Array.from(field.value).length>limit){
+          say("Use up to "+limit+" printable characters for the "+label+".");
+          field.focus();return
+        }
+      }
+    }
     if(title==="Parts"&&model.format.endsWith("-2")){$("proofs").click();return}
     panel=title;if(title==="Lens"||title==="Film")proof=true;if(title==="Body"||title==="Parts")proof=false;
     controls();refresh();Phone.top();say("")

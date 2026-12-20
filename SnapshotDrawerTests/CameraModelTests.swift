@@ -1,5 +1,7 @@
 import CoreImage
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 import Testing
 @testable import SnapshotDrawer
 
@@ -31,6 +33,71 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
         #expect(all.first?.flashFired == true)
         #expect(all.first?.dateStampOn == false)
         #expect(model.frameCount == 1)
+    }
+
+    @Test func portraitStillRemainsUprightInDrawerAndReplaysInLandscape() async throws {
+        await camera.set(finder: FinderPose(clockwiseTurns: 1))
+        await model.appear()
+        await model.shutter()
+        let record = try #require(await library.all().first)
+        let original = await library.originalURL(for: record)
+        #expect(try Data(contentsOf: original) == Data(contentsOf: fixture("portrait.dng")))
+        let replay = try #require(model.lcdImage)
+        #expect(replay.extent.width > replay.extent.height)
+        let print = try #require(await Thumbnailer().render(record: record, originalAt: original, longEdge: 240))
+        #expect(print.height > print.width)
+        await model.reviewLast()
+        let repeated = try #require(model.lcdImage)
+        #expect(repeated.extent == replay.extent)
+    }
+
+    @Test(arguments: [0, 1, 2, 3])
+    func replayUndoesOnlyTheShutterTurnAndMatchesSelfieMirror(turns: Int) throws {
+        let source = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: 40, height: 60))
+            .composited(over: CIImage(color: .blue).cropped(to: CGRect(x: 0, y: 0, width: 80, height: 60)))
+        let orientations: [CGImagePropertyOrientation] = [.up, .right, .down, .left]
+        let upright = source.oriented(orientations[turns])
+        for front in [false, true] {
+            let pose = FinderPose(clockwiseTurns: turns, mirrored: front)
+            let image = pose.replay(upright)
+            #expect(pose.printSize(for: source.extent.size) == upright.extent.size)
+            #expect(image.extent == source.extent)
+            let pixels = Pixels(image)
+            #expect(pixels.rgb(10, 25).r == (front ? 0 : 255))
+            #expect(pixels.rgb(70, 25).b == (front ? 0 : 255))
+            var initial = Edits()
+            initial.shadows = 0.3
+            let crop = try #require(pose.crop(initial, gate: 2.39))
+            #expect(crop.shadows == 0.3)
+            #expect(crop.aspect == (turns.isMultiple(of: 2) ? nil : 1 / 2.39))
+            #expect(pose.crop(nil, gate: 1) == nil)
+        }
+    }
+
+    @Test(arguments: [1, 3])
+    func sidewaysHEICMetadataSurvivesDevelopmentAndPortraitCinemaCrop(turns: Int) async throws {
+        let file = directory.appendingPathComponent("turned.heic")
+        let source = try #require(CGImageSourceCreateWithURL(fixture("scene.heic") as CFURL, nil))
+        let output = try #require(CGImageDestinationCreateWithURL(file as CFURL, UTType.heic.identifier as CFString, 1, nil))
+        let orientation: CGImagePropertyOrientation = turns == 1 ? .right : .left
+        CGImageDestinationAddImageFromSource(output, source, 0, [kCGImagePropertyOrientation: orientation.rawValue] as CFDictionary)
+        try #require(CGImageDestinationFinalize(output))
+        let pose = FinderPose(clockwiseTurns: turns)
+        let portrait = try LookRenderer().develop(originalAt: file)
+        #expect(portrait.extent.size == CGSize(width: 600, height: 800))
+        let replay = Pixels(pose.replay(portrait))
+        let reference = Pixels(try LookRenderer().develop(originalAt: fixture("scene.heic")))
+        for y in [100, 490] {
+            let actual = replay.mean(xRange: 100..<200, yRange: y..<(y + 40))
+            let expected = reference.mean(xRange: 100..<200, yRange: y..<(y + 40))
+            #expect(abs(actual.r - expected.r) + abs(actual.g - expected.g) + abs(actual.b - expected.b) < 15)
+        }
+        let spec = PackCamera.blockbuster.spec
+        let print = PhotoRecord(id: UUID(), capturedAt: .now, cameraID: spec.id, lookID: spec.id,
+                                flashFired: false, dateStampOn: false, originalFilename: file.lastPathComponent,
+                                edits: pose.crop(nil, gate: spec.fixedAspect))
+        let thumbnail = try #require(await Thumbnailer().render(record: print, originalAt: file, longEdge: 480))
+        #expect(abs(Double(thumbnail.height) / Double(thumbnail.width) - 2.39) < 0.04)
     }
 
     @Test func statusSequence() async throws {
@@ -79,6 +146,18 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
 
         #expect(await savedWhenStopped.value == 1)
         #expect(await library.all().count == 1)
+    }
+
+    @Test func flashFollowsTheLensEvenBeforeTheModelCatchesUp() async throws {
+        await model.appear()
+        try await camera.setFront(true)
+        #expect(!model.isFront)
+        model.flashOn = true
+        let press = Task { await model.shutter() }
+        for _ in 0..<200 where !model.screenFlash { try await Task.sleep(for: .milliseconds(2)) }
+        #expect(model.screenFlash)
+        await press.value
+        #expect(!model.screenFlash)
     }
 
     @Test func leavingDuringScreenFlashKeepsThePictureBeforeStoppingHardware() async throws {
@@ -225,6 +304,67 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
         #expect(model.status == .ready)
     }
 
+    @Test func switchingBodiesReleasesThePreviousZoom() async throws {
+        await model.appear()
+        model.zoom = 4
+        model.select("disposable")
+        #expect(model.camera.id == "disposable")
+        #expect(model.zoom == 1)
+        await model.shutter()
+        let events = await camera.events
+        let capture = try #require(events.firstIndex(of: "capture"))
+        #expect(events[..<capture].last(where: { $0.hasPrefix("zoom ") }) == "zoom 1.0")
+    }
+
+    @Test(arguments: [CameraModel.ShutterSource.hardware, .touch])
+    func overlappingControlsOnlyReleaseTheirOwnPress(first: CameraModel.ShutterSource) async throws {
+        await model.appear()
+        let other: CameraModel.ShutterSource = first == .hardware ? .touch : .hardware
+        model.shutterDown(from: first)
+        model.shutterDown(from: other)
+        await model.shutterUp(from: other)
+        await model.cancelPress(from: other)
+        #expect(model.captureInProgress)
+        #expect(await library.all().isEmpty)
+        for _ in 0..<200 where model.status != .recording { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(model.status == .recording)
+        await model.shutterUp(from: other)
+        await model.cancelPress(from: other)
+        #expect(model.status == .recording)
+        try await sendRecordedFrame()
+        await model.shutterUp(from: first)
+        #expect(await library.all().map(\.isVideo) == [true])
+    }
+
+    @Test func cancelledHardwarePressDoesNotTakeAPicture() async throws {
+        await model.appear()
+        model.shutterDown(from: .hardware)
+        await model.cancelPress(from: .hardware)
+        await model.shutterUp(from: .hardware)
+        #expect(await library.all().isEmpty)
+        model.shutterDown()
+        await model.shutterUp()
+        #expect(await library.all().count == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func manualShotConsumesCountdown(hardware: Bool) async throws {
+        await model.appear()
+        let countdown = Task { await model.selfTimer(seconds: 40) }
+        while model.timerRemaining == nil { await Task.yield() }
+        if hardware {
+            model.shutterDown()
+            #expect(model.timerRemaining == nil)
+            await model.selfTimer(seconds: 1)
+            await model.shutterUp()
+        } else {
+            await model.shutter()
+        }
+        await countdown.value
+        #expect(model.timerRemaining == nil)
+        #expect(await library.all().count == 1)
+    }
+
     @Test func selfTimerCountsDownThenShoots() async throws {
         await model.appear()
         let countdown = Task { await model.selfTimer(seconds: 3) }
@@ -337,9 +477,25 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
         #expect(model.status == .failed("Camera error"), "a camera that never started does not pretend to be ready")
 
         await camera.set(startError: nil)
-        await model.shutter()
+        model.shutterDown(from: .hardware)
+        await model.shutterUp(from: .hardware)
         #expect(model.status == .ready)
+        #expect(await library.all().isEmpty)
         await model.shutter()
+        #expect(await library.all().count == 1)
+    }
+
+    @Test func startupRetryCannotTakeAShotIfTheCameraRecoversBeforeRelease() async throws {
+        await camera.set(startError: FakeCaptureError())
+        await model.appear()
+        model.shutterDown()
+        await camera.set(startError: nil)
+        await model.appear()
+        await model.shutterUp()
+        #expect(model.status == .ready)
+        #expect(await library.all().isEmpty)
+        model.shutterDown()
+        await model.shutterUp()
         #expect(await library.all().count == 1)
     }
 

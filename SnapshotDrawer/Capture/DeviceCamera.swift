@@ -24,6 +24,7 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
     private let soundQueue = DispatchQueue(label: "app.snapshotdrawer.sound")
     private var front = false
     private var configured = false
+    private var sessionRequested = false
     private var inFlight: [Int64: PhotoDelegate] = [:]
 
     /// Rotation that makes the picture upright in the landscape the phone is held in.
@@ -163,13 +164,23 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
     func start() async throws {
         try await onQueue {
             try self.configureIfNeeded()
-            if !self.session.isRunning { self.session.startRunning() }
-            if self.followsHorizon { self.orientConnections() }
+            try self.ensureRunning()
+            self.sessionRequested = true
         }
+    }
+
+    // Called only on the capture queue. Media services may have stopped
+    // an otherwise configured session while the app stayed foregrounded.
+    private func ensureRunning() throws {
+        guard configured, !session.isInterrupted else { throw DeviceCameraError.cannotConfigure }
+        if !session.isRunning { session.startRunning() }
+        guard session.isRunning else { throw DeviceCameraError.cannotConfigure }
+        orientConnections()
     }
 
     func stop() async {
         try? await onQueue {
+            self.sessionRequested = false
             self.horizonObservation = nil
             self.coordinator = nil
             self.horizonTurn = nil
@@ -235,8 +246,11 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
         try await withCheckedThrowingContinuation { continuation in
             queue.async { [self] in
                 // Asking an unconfigured output for a photo raises an exception, so refuse instead.
-                guard self.configured, self.session.isRunning else {
-                    continuation.resume(throwing: DeviceCameraError.cannotConfigure)
+                do {
+                    guard self.sessionRequested, !self.session.isInterrupted else { throw DeviceCameraError.cannotConfigure }
+                    if !self.session.isRunning { try self.ensureRunning() }
+                } catch {
+                    continuation.resume(throwing: error)
                     return
                 }
                 // Facing you, the screen is the flash and is already lit: the phone must not add one of its own.
@@ -259,21 +273,24 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
                 settings.flashMode = useFlash ? .on : .off
                 // The camera's own recorded shutter is the sound; the phone's would play over it.
                 if self.photoOutput.isShutterSoundSuppressionSupported { settings.isShutterSoundSuppressionEnabled = true }
+                let finder = self.prepareStill()
                 let id = settings.uniqueID
                 let delegate = PhotoDelegate(fileExtension: raw == nil ? "heic" : "dng", flashFired: flash && (useFlash || self.front)) { result in
                     self.queue.async {
                         guard self.inFlight.removeValue(forKey:id) != nil else { return }
-                        continuation.resume(with:result)
+                        continuation.resume(with: result.map { capture in
+                            var original = capture
+                            original.finder = finder
+                            return original
+                        })
                     }
                 }
                 self.inFlight[id] = delegate
-                if workshop {
-                    // A session interruption can strand a shutter. Arbitrate both paths
-                    // on the camera queue so a late delegate cannot finish it twice.
-                    self.queue.asyncAfter(deadline:.now() + 15) { [weak self] in
-                        guard self?.inFlight.removeValue(forKey:id) != nil else { return }
-                        continuation.resume(throwing:DeviceCameraError.noData)
-                    }
+                // An interruption can strand any shutter. The camera queue arbitrates
+                // timeout and completion so a late delegate can't resume twice.
+                self.queue.asyncAfter(deadline: .now() + 15) { [weak self] in
+                    guard self?.inFlight.removeValue(forKey: id) != nil else { return }
+                    continuation.resume(throwing: DeviceCameraError.noData)
                 }
                 self.photoOutput.capturePhoto(with: settings, delegate: delegate)
             }
@@ -351,11 +368,32 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
         }
     }
 
+    /// The phone UI stays landscape even when the photographer turns it.
+    /// Sample the active lens once per shutter, before delivery can be delayed.
+    /// Leave the live stream, movies, Workshop Try and rotating iPad UI alone.
+    private func prepareStill() -> FinderPose {
+        let live = videoOutput.connection(with: .video)
+        var pose = FinderPose(mirrored: live?.isVideoMirrored == true)
+        guard !workshopCapture, turn == nil, let coordinator, let live,
+              let photo = photoOutput.connection(with: .video) else { return pose }
+        let angle = Self.quarterTurn(coordinator.videoRotationAngleForHorizonLevelCapture, previous: horizonTurn)
+        if photo.isVideoRotationAngleSupported(angle) {
+            photo.videoRotationAngle = angle
+            horizonTurn = angle
+        }
+        pose.clockwiseTurns = Int(((photo.videoRotationAngle - live.videoRotationAngle) / 90).rounded())
+        return pose
+    }
+
     /// Turns pictures upright for the way the phone is held, and mirrors the live view of the front camera
     /// so it behaves like a mirror. On the Duo both cameras need the same turn: adding a half turn for the
     /// front one, as other iPhones need, gave upside-down selfies.
     private func orientConnections() {
         var angle = rotationAngle
+        if !workshopCapture, turn == nil, let device, coordinator?.device !== device {
+            coordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
+            horizonTurn = nil
+        }
         if followsHorizon, let device {
             followLens(device)
             angle = Self.quarterTurn(coordinator?.videoRotationAngleForHorizonLevelCapture ?? rotationAngle,

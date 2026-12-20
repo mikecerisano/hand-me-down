@@ -128,6 +128,61 @@ import Testing
         #expect(size == CGSize(width: 320, height: 240))
     }
 
+    @Test(arguments: [false, true])
+    func liveMicrophoneDoesNotStarveVideoAfterTheStartChime(dropout: Bool) async throws {
+        let folder = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let writer = MovieWriter(), url = folder.appending(path: "live.mov")
+        try await writer.start(url: url)
+        let frames = [frame(0.2, width: 960, height: 720), frame(0.8, width: 960, height: 720)]
+        let clock = ContinuousClock(), start = clock.now
+        // Like the device, feed sound independently even when the video reader is busy.
+        // The first 0.55 seconds of sound are suppressed for the shutter chime.
+        async let microphone: Void = {
+            for index in 17..<180 {
+                try await clock.sleep(until: start + .seconds(Double(index) / 30))
+                // A one-second interruption must leave later sound at its original time.
+                if dropout && (60..<90).contains(index) { continue }
+                let time = CMTime(value: Int64(900 + index), timescale: 30)
+                await writer.appendAudio(try tone(at: time), to: url)
+            }
+        }()
+        for index in 0..<180 {
+            try await clock.sleep(until: start + .seconds(Double(index) / 30))
+            let time = CMTime(value: Int64(900 + index), timescale: 30)
+            await writer.append(frames[index % 2], at: time, to: url)
+        }
+        try await microphone
+        let result = try #require(try await writer.finish())
+        #expect(result.hasAudio)
+        let asset = AVURLAsset(url: url)
+        let video = try #require(try await asset.loadTracks(withMediaType: .video).first)
+        let audio = try #require(try await asset.loadTracks(withMediaType: .audio).first)
+        let sound = try await audio.load(.timeRange)
+        #expect(abs(sound.end.seconds - 6) < 0.15)
+        #expect(sound.duration.seconds > 5)
+
+        // A file can be six seconds long while showing one picture for a second.
+        // Read actual presentation times, allowing for H.264 frame reordering.
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: video, outputSettings: nil)
+        let provider = reader.outputProvider(for: output)
+        try reader.start()
+        var times = Set<Double>()
+        while let sample = try await provider.next() {
+            // The reader can also deliver untimed marker buffers.
+            let time = sample.presentationTimeStamp
+            if time.isNumeric { times.insert(time.seconds) }
+        }
+        let sorted = times.sorted()
+        #expect(sorted.count >= 170)
+        let last = try #require(sorted.last)
+        #expect(last > 5.85)
+        let gaps = zip(sorted.dropFirst(), sorted).map(-)
+        let longestGap = try #require(gaps.max())
+        #expect(longestGap < 0.2)
+    }
+
     @Test(arguments: [true, false])
     func twelveSecondsWithoutAnyMicrophoneSamplesReachTheEndOfTheMovie(micDenied: Bool) async throws {
         let folder = tempDirectory()

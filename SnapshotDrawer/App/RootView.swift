@@ -97,7 +97,7 @@ struct RootView<Camera: View, Scrapbook: View>: View {
                                 Feedback.drawer()
                                 withAnimation(.easeInOut(duration: 0.3)) { padDrawer = true }
                             }
-                            .buttonStyle(LabelTape(tape: .red, size: 16, lean: -0.8))
+                            .buttonStyle(LabelTape(tape: .red, size: 16, lean: -0.8, minimumHitHeight: 44))
                             .accessibilityLabel("Open the drawer")
                             .padding(.vertical, 18)
                             Spacer(minLength: 0)
@@ -110,15 +110,18 @@ struct RootView<Camera: View, Scrapbook: View>: View {
                             .aspectRatio(678.0 / 466.0, contentMode: .fit)
                             .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
                             .padding(.vertical, 6)
+                            // Reserve the drawer label's space within the safe area.
+                            // Matching margins keep the camera centered on small phones.
+                            .padding(.horizontal, 96)
                             .overlay(alignment: .trailing) {
                                 // In the empty space beside the camera, where a Duo has none: the way to the drawer.
                                 Button("DRAWER ›") {
                                     Feedback.drawer()
                                     withAnimation(.easeInOut(duration: 0.3)) { padDrawer = true }
                                 }
-                                .buttonStyle(LabelTape(tape: .red, size: 12, lean: -0.8))
+                                .buttonStyle(LabelTape(tape: .red, size: 12, lean: -0.8, minimumHitHeight: 44))
                                 .accessibilityLabel("Open the drawer")
-                                .fixedSize().offset(x: 96)
+                                .fixedSize().padding(.trailing, 6)
                             }
                             .transition(.opacity)
                     } else {

@@ -3,6 +3,27 @@ import CoreMedia
 import Foundation
 import Observation
 import os
+#if !LOCKSCREEN
+import UIKit
+
+/// Give a save already in progress time to finish if the photographer locks
+/// the phone. The capture extension has its own, system-managed lifetime.
+@MainActor
+final class CaptureSaveTime {
+    private var token = UIBackgroundTaskIdentifier.invalid
+    init(_ name: String) {
+        token = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            self?.end()
+        }
+    }
+    func end() {
+        guard token != .invalid else { return }
+        let current = token
+        token = .invalid
+        UIApplication.shared.endBackgroundTask(current)
+    }
+}
+#endif
 
 /// Renders the live picture off the main thread, once per frame, so every screen that shows it only has to draw a finished image.
 private actor LiveRenderer {
@@ -66,6 +87,7 @@ private actor LiveRenderer {
     var screenFlashLead: Duration = .milliseconds(350)
     /// Counts pictures put on the screen, so one being shown knows when a newer one has taken its place.
     private var reviews = 0
+    private var lastFinder: (id: UUID, pose: FinderPose)?
     /// Shots taken this session.
     private(set) var frameCount = 0
     private var exposures: [String: Int] = [:]
@@ -91,11 +113,18 @@ private actor LiveRenderer {
         return true
     }
     var flashOn = false {
-        didSet { if flashOn != oldValue { chargeFlash() } }
+        didSet {
+            if flashOn != oldValue {
+                interaction &+= 1
+                chargeFlash()
+            }
+        }
     }
     /// True while an old camera's flash is still charging. The lamp shows its progress.
     private(set) var flashIsCharging = false
-    var dateStampOn = true
+    var dateStampOn = true {
+        didSet { if dateStampOn != oldValue { interaction &+= 1 } }
+    }
     /// Framing lines over the screen, as a compact's menu offers.
     var showsGrid = false
     /// The battery, counter and other readouts over the screen. The middle button clears them away.
@@ -109,10 +138,14 @@ private actor LiveRenderer {
         showsReadouts = true
         if isFront { await flipCamera() }
     }
-    var zoom: CGFloat = 1 {
-        didSet {
-            let clamped = min(4, max(1, zoom))
-            if clamped != zoom { zoom = clamped; return }
+    private var zoomFactor: CGFloat = 1
+    var zoom: CGFloat {
+        get { zoomFactor }
+        set {
+            let clamped = min(4, max(1, newValue))
+            guard zoomFactor != clamped else { return }
+            interaction &+= 1
+            zoomFactor = clamped
             finderSample = nil
             let hardware = hardware
             Task { await hardware.setZoom(clamped) }
@@ -145,7 +178,10 @@ private actor LiveRenderer {
     private var session = 0
     private var save: Task<Void, Never>?
     private var hold: Task<Void, Never>?
-    private var buttonIsDown = false
+    enum ShutterSource { case touch, hardware }
+    private var pressedBy: ShutterSource?
+    private var retryOnly = false
+    private var buttonIsDown: Bool { pressedBy != nil }
     /// The stretch of time whose sound goes into the video being made.
     private let soundWindow = OSAllocatedUnfairLock<(url: URL, from: CMTime, until: CMTime)?>(initialState: nil)
     /// Setup may succeed even when the microphone sends no samples.
@@ -304,6 +340,8 @@ private actor LiveRenderer {
         guard let selected = finds.resolve(id), finds.permits(selected) else { return }
         releaseWorkshopFocus()
         choseCamera = true
+        // Fixed-lens bodies have no controls to undo another camera's zoom.
+        if camera.id != selected.id, zoom != 1 { zoom = 1 }
         camera = selected
         finderSample = nil
         // A camera picked up is ready to shoot: its film is found already wound on. Winding is for between pictures.
@@ -338,9 +376,11 @@ private actor LiveRenderer {
         guard status == .ready, canSwipeCamera else { return }
         choseCamera = true
         let startedIn = session
+        interaction &+= 1
         let wantFront = !isFront
         do {
             releaseWorkshopFocus()
+            finderSample = nil
             try await hardware.setFront(wantFront)
             finderSample = nil
             isFront = await hardware.isFront
@@ -377,13 +417,21 @@ private actor LiveRenderer {
         PrintLocation.shared.stop()
         #endif
         timerRemaining = nil
+        await cancelPress()
+        await reconcile()
+    }
+
+    /// A cancelled hardware press must never turn into a photo on release.
+    func cancelPress(from source: ShutterSource? = nil) async {
+        // Disappearance cancels either source. A rejected second press must
+        // never end a clip started by the other control.
+        if let source, source != pressedBy { return }
         hold?.cancel()
-        buttonIsDown = false
+        pressedBy = nil
         // The session queue can finish adding the microphone after cancellation.
         // Let the same task take it off again before stopping the camera.
         if startingRecording { await hold?.value }
         else if status == .recording { await endRecording(allowStill: false) }
-        await reconcile()
     }
 
     /// Start and stop requests run one at a time, in order, each acting on what is wanted by the time it runs.
@@ -515,15 +563,23 @@ private actor LiveRenderer {
     // MARK: The shutter
 
     /// The shutter went down. A quick press takes a picture when it comes back up; holding it starts a video.
-    func shutterDown() {
+    func shutterDown(from source: ShutterSource = .touch) {
         // A picture still being shown on the screen never holds up the next one.
-        guard wanted, running, !buttonIsDown, !startingRecording else { return }
+        guard wanted, !buttonIsDown, !startingRecording else { return }
+        retryOnly = !running
+        if !running {
+            // As with tapping the body, the first press retries a failed start.
+            // Keep the release paired so it can't turn into an unintended shot.
+            if case .failed = status { pressedBy = source }
+            return
+        }
         // Nor does a message: it gives way to the press. (It used to swallow a press of the button on the
         // side of the phone, while a tap on the screen got through.)
         if case .failed = status { status = .ready }
         guard status == .ready || status == .reviewing else { return }
         incoming = nil
-        buttonIsDown = true
+        timerRemaining = nil
+        pressedBy = source
         // Handmade cameras support stills. A long press takes a photo on release.
         guard camera.workshopRevision == nil else { return }
         hold = Task { [weak self, holdDelay] in
@@ -540,10 +596,16 @@ private actor LiveRenderer {
     }
 
     /// The shutter came back up: take the picture, or finish the video.
-    func shutterUp() async {
-        guard buttonIsDown else { return }
-        buttonIsDown = false
+    func shutterUp(from source: ShutterSource = .touch) async {
+        guard pressedBy == source else { return }
+        pressedBy = nil
         lastRelease = .now
+        if retryOnly {
+            // Even if a foreground transition started the camera under
+            // this press, a retry must never take a surprise picture.
+            if wanted && !running { await reconcile() }
+            return
+        }
         // A normal release lets an in-flight start finish. Only leaving the camera cancels it.
         if startingRecording { return }
         hold?.cancel()
@@ -556,7 +618,7 @@ private actor LiveRenderer {
 
     /// Takes a picture, stores it, shows it briefly, then returns to the live view.
     func shutter() async {
-        guard wanted, !startingRecording else { return }
+        guard wanted, !buttonIsDown, !startingRecording else { return }
         guard running else {
             // The camera never started (or was refused). A press tries again instead of capturing.
             await reconcile()
@@ -567,6 +629,7 @@ private actor LiveRenderer {
         case .ready, .failed, .reviewing: break
         default: return
         }
+        timerRemaining = nil
         if let woundFraction {
             automaticWinding += 1 - woundFraction
             self.woundFraction = nil
@@ -579,20 +642,27 @@ private actor LiveRenderer {
         let reading = takeMeterReading(flash: flash)
         var saved: PhotoRecord?
         var failure: String?
+        let gate = camera.fixedAspect
+        var finder = FinderPose()
         // An iPad held upright sees a tall picture, but the camera's finder showed the landscape middle of
         // it. The print is that middle; the rest is kept, and "As shot" at the bench brings it back.
         var finderCrop: Edits?
         if Device.padUpright {
             var crop = Edits()
-            crop.aspect = camera.fixedAspect ?? (4.0 / 3)
+            crop.aspect = gate ?? (4.0 / 3)
             finderCrop = crop
         }
         // The camera's own settings go on the print as edits, so they can still be changed at the bench.
         finderCrop = settings.starting(cameraID, with: finderCrop)
+        #if !LOCKSCREEN
+        let protection = CaptureSaveTime("Save print")
+        #endif
         let work = Task { [hardware, library, finderCrop] in
             // Facing you there is no flash lamp, so the whole screen is the flash: it goes white, the camera is
             // given a moment to see by it, and then the picture is taken.
-            if flash, isFront {
+            // Query the same serial queue as setFront. A flip may already
+            // have changed lenses before its UI update reaches the model.
+            if flash, await hardware.isFront {
                 screenFlash = true
                 try? await Task.sleep(for: screenFlashLead)
             }
@@ -605,6 +675,10 @@ private actor LiveRenderer {
                 } else {
                     original = try await hardware.capture(flash:flash)
                 }
+                // The sensor is done. Don't keep the selfie flash lit through disk I/O.
+                screenFlash = false
+                holdStill = false
+                finder = original.finder
                 #if !LOCKSCREEN
                 let coordinate = PrintLocation.shared.coordinate
                 #else
@@ -613,7 +687,8 @@ private actor LiveRenderer {
                 do {
                     saved = try await library.add(original: original.data, fileExtension: original.fileExtension,
                                                   capturedAt: .now, cameraID: cameraID,
-                                                  flashFired: original.flashFired, dateStampOn: stamp, edits: finderCrop,
+                                                  flashFired: original.flashFired, dateStampOn: stamp,
+                                                  edits: finder.crop(finderCrop, gate: gate),
                                                   coordinate: coordinate,
                                                   finderLight: original.flashFired ? nil : await reading?.value,
                                                   workshopData: workshopData)
@@ -627,8 +702,10 @@ private actor LiveRenderer {
         save = work
         await work.value
         save = nil
-        // Put out the moment the picture is taken, not after it has been shown: the screen flash must never
-        // hide the picture, and a second picture taken meanwhile keeps its own.
+        #if !LOCKSCREEN
+        protection.end()
+        #endif
+        // Also clear the indicators if capture itself failed.
         holdStill = false
         screenFlash = false
 
@@ -645,7 +722,8 @@ private actor LiveRenderer {
         if camera.windsOn { woundFraction = 0 }
         // A flash that fired has to charge again.
         if flash { chargeFlash() }
-        if wanted, running { await review(record) }
+        lastFinder = (record.id, finder)
+        if wanted, running { await review(record, finder: finder) }
         else if status == .saving { status = .ready }
     }
 
@@ -712,8 +790,14 @@ private actor LiveRenderer {
         recordingSince = nil
         // A simultaneous close must wait for the state transition too. Waiting
         // just for the file move could let .ready overwrite .starting.
+        #if !LOCKSCREEN
+        let protection = CaptureSaveTime("Finish recording")
+        #endif
         let work = Task {
             let stored = await storeRecording(capturedAt: capturedAt)
+            #if !LOCKSCREEN
+            protection.end()
+            #endif
             await didFinishRecording(stored, ran: ran, allowStill: allowStill, startedIn: startedIn)
         }
         save = work
@@ -773,13 +857,14 @@ private actor LiveRenderer {
     func reviewLast() async {
         guard status == .ready, let newest = await library.all().first(where: { !$0.isVideo }),
               wanted, status == .ready, !startingRecording else { return }
-        await review(newest)
+        let pose = lastFinder.flatMap { $0.id == newest.id ? $0.pose : nil }
+        await review(newest, finder: pose ?? FinderPose())
     }
 
     /// Counts down, then takes a picture. Pressing it again while counting cancels.
     func selfTimer(seconds: Int) async {
         if timerRemaining != nil { timerRemaining = nil; return }
-        guard wanted, status == .ready, !startingRecording else { return }
+        guard wanted, status == .ready, !buttonIsDown, !startingRecording else { return }
         timerGeneration += 1
         let generation = timerGeneration
         timerRemaining = seconds
@@ -794,7 +879,7 @@ private actor LiveRenderer {
         await shutter()
     }
 
-    private func review(_ record: PhotoRecord) async {
+    private func review(_ record: PhotoRecord, finder: FinderPose = FinderPose()) async {
         reviews += 1
         let mine = reviews
         finderSample = nil
@@ -810,10 +895,10 @@ private actor LiveRenderer {
             let edits = (look as? WorkshopLook)?.applyingGate(record.edits) ?? record.edits
             let prepared = LookRenderer.apply(edits, to: original, balanceBacklight: request.balanceBacklight)
             let picture = renderer.preview(frame: prepared, look: look,
-                                           lcdSize: size, request: request, live: false)
+                                           lcdSize: finder.printSize(for: size), request: request, live: false)
             // Drawn here, so nothing is left to decode on the main thread when it reaches the screen.
             guard let drawn = LookRenderer.context.createCGImage(picture, from: picture.extent.integral) else { return nil }
-            return Developed(image: CIImage(cgImage: drawn))
+            return Developed(image: finder.replay(CIImage(cgImage: drawn)))
         }.value
         // Another picture has been taken since: this one is no longer the one to show.
         guard reviews == mine, status == .reviewing else { return }

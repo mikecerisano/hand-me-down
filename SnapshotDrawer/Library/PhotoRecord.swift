@@ -17,8 +17,28 @@ struct PhotoRecord: Codable, Identifiable, Equatable, Sendable {
     var duration: Double? = nil
     /// Fixes made in the drawer. Nil means untouched. The original file is never changed.
     var edits: Edits? = nil
+    /// Automatic framing (such as a vertical cinema gate) belongs to the shot.
+    /// Older prints have no saved baseline and keep the previous reset behaviour.
+    var captureAspect: Double? = nil
+    var captureDateStamp: Bool? = nil
+
+    var initialFraming: Edits {
+        var framing = Edits()
+        framing.aspect = captureAspect
+        return framing
+    }
+
+    var canResetPrint: Bool {
+        (edits ?? Edits()) != initialFraming || lookID != cameraID || finish != nil ||
+            (captureDateStamp ?? dateStampOn) != dateStampOn
+    }
+
     /// Something written on the print by hand.
     var caption: String? = nil
+    /// Hide both the handwritten caption and the automatic camera/date line.
+    /// Absence keeps the appearance of prints made before this option.
+    var captionHidden: Bool? = nil
+    var showsCaption: Bool { captionHidden != true }
     /// Which of its camera's papers the print is on, by name. Nil is the camera's own, fresh from the packet.
     var finish: String? = nil
     /// Which fall of marks (fold, ring, tape) the paper has. Changed each time a paper is chosen, so that
@@ -81,6 +101,7 @@ extension PhotoRecord {
         }
         if before.aspect != after.aspect { current.aspect = after.aspect }
         if before.quarterTurns != after.quarterTurns { current.quarterTurns = after.quarterTurns }
+        if before.straighten != after.straighten { current.straighten = after.straighten }
         // Zoom and the centre describe a single crop window.
         if before.zoom != after.zoom || before.centreX != after.centreX || before.centreY != after.centreY {
             current.zoom = after.zoom
@@ -115,6 +136,8 @@ struct Edits: Codable, Equatable, Sendable {
     var warmth = 0.0
     /// Clockwise quarter turns, 0 to 3.
     var quarterTurns = 0
+    /// Clockwise degrees remaining after the nearest quarter turn.
+    var straighten = 0.0
     /// Width over height of the crop, or nil to keep the picture's own shape.
     var aspect: Double?
     /// 1 keeps as much as the shape allows; 2 keeps half the width and height.
@@ -142,6 +165,7 @@ struct Edits: Codable, Equatable, Sendable {
         warmth = value(.warmth)
         let turns = (try? c.decode(Int.self, forKey: .quarterTurns)) ?? 0
         quarterTurns = (turns % 4 + 4) % 4
+        straighten = value(.straighten, in: -45...45)
         aspect = (try? c.decode(Double.self, forKey: .aspect)).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         zoom = value(.zoom, in: 1...4, fallback: 1)
         centreX = value(.centreX, in: 0...1, fallback: 0.5)
@@ -161,8 +185,8 @@ struct Edits: Codable, Equatable, Sendable {
         after.zoom = min(4, max(1, zoom * pinch))
         // The size the crop will be, so its centre can be kept where it may legally go.
         let size = after.cropRect(in: picture).size
-        let midX = Double(before.midX) - Double(drag.width / shown.width) * Double(before.width)
-        let midY = Double(before.midY) - Double(drag.height / shown.height) * Double(before.height)
+        let midX = Double(before.midX) - Double(drag.width / shown.width) * Double(size.width)
+        let midY = Double(before.midY) - Double(drag.height / shown.height) * Double(size.height)
         let halfW = Double(size.width) / 2, halfH = Double(size.height) / 2
         after.centreX = min(max(midX, halfW), Double(picture.width) - halfW) / Double(picture.width)
         after.centreY = min(max(midY, halfH), Double(picture.height) - halfH) / Double(picture.height)
@@ -182,17 +206,45 @@ struct Edits: Codable, Equatable, Sendable {
         if let originalSize { whole.showFullFrame(of: originalSize) }
         let wasWhole = whole == self
         quarterTurns = (quarterTurns + 1) % 4
+        (centreX, centreY) = (1 - centreY, centreX)
         if wasWhole, let originalSize { showFullFrame(of: originalSize) }
+    }
+
+    /// Restore the camera frame without losing light adjustments or deliberate turns.
+    mutating func restoreFrame(aspect original: Double?) {
+        aspect = original.map { quarterTurns.isMultiple(of: 2) ? $0 : 1 / $0 }
+        zoom = 1
+        straighten = 0
+        centreX = 0.5
+        centreY = 0.5
     }
 
     /// An explicit aspect bypasses the camera's own crop when reprinting.
     /// Preserve the chosen look, rotation and light settings.
     mutating func showFullFrame(of size: CGSize) {
         guard size.width.isFinite, size.height.isFinite, size.width >= 1, size.height >= 1 else { return }
-        aspect = quarterTurns % 2 == 0 ? Double(size.width / size.height) : Double(size.height / size.width)
-        zoom = 1
-        centreX = 0.5
-        centreY = 0.5
+        restoreFrame(aspect: Double(size.width / size.height))
+    }
+
+    /// A twist turns the selected piece of the picture, including its centre.
+    /// Keep exact quarter turns lossless and leave only fine levelling to the renderer.
+    mutating func twist(by degrees: Double) {
+        guard degrees.isFinite, degrees != 0 else { return }
+        let angle = straighten + degrees.truncatingRemainder(dividingBy: 360)
+        let turns = Int((angle / 90).rounded())
+        straighten = angle - Double(turns) * 90
+        for _ in 0..<((turns % 4 + 4) % 4) {
+            quarterTurns = (quarterTurns + 1) % 4
+            (centreX, centreY) = (1 - centreY, centreX)
+        }
+        if !turns.isMultiple(of: 2), let aspect { self.aspect = 1 / aspect }
+    }
+
+    /// How far to enlarge a rotated rectangle to keep its corners filled.
+    static func fillScale(degrees: Double, aspect: Double) -> Double {
+        guard degrees != 0, aspect > 0 else { return 1 }
+        let radians = degrees * .pi / 180
+        return abs(cos(radians)) + abs(sin(radians)) * max(aspect, 1 / aspect)
     }
 
     /// The part of a (turned) picture of this size that the crop keeps.

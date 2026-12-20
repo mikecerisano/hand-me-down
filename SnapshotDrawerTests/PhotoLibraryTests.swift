@@ -195,11 +195,39 @@ private func addOne(_ library: PhotoLibrary, bytes: [UInt8] = [1, 2, 3], at date
         #expect(await library.all().isEmpty)
     }
 
+    @Test func savingToPhotosProtectsTheOriginalAcrossDrawerActions() async throws {
+        let library = PhotoLibrary(directory: tempDirectory())
+        let first = try await addOne(library)
+        let second = try await addOne(library)
+        let firstURL = await library.originalURL(for: first)
+        let copied = try await library.withExport(of: first.id) { url in
+            await #expect(throws: LibraryError.exportInProgress) {
+                try await library.delete([first.id, second.id])
+            }
+            await #expect(throws: LibraryError.exportInProgress) {
+                try await library.resolveTidy(removing: [first.id], keeping: [])
+            }
+            await #expect(throws: LibraryError.exportInProgress) {
+                try await library.withExport(of: first.id) { _ in false }
+            }
+            #expect(await library.all().count == 2)
+            return url == firstURL && FileManager.default.fileExists(atPath: url.path)
+        }
+        #expect(copied)
+        try await library.delete(first.id)
+        #expect(await library.all().count == 1)
+    }
+
     @Test func tidyChecksTheKeptOriginalBeforeRemovingAnyAlternatives() async throws {
         let folder = tempDirectory()
         let library = PhotoLibrary(directory: folder)
         let keeper = try await addOne(library)
         let other = try await addOne(library)
+        // The file exists and is nonempty, but these are not image bytes.
+        await #expect(throws: LibraryError.keeperUnavailable) {
+            try await library.resolveTidy(removing: [other.id], keeping: [keeper.id])
+        }
+        #expect(await library.all().count == 2)
         try FileManager.default.removeItem(at: await library.originalURL(for: keeper))
         await #expect(throws: LibraryError.keeperUnavailable) {
             try await library.resolveTidy(removing: [other.id], keeping: [keeper.id])
@@ -208,10 +236,20 @@ private func addOne(_ library: PhotoLibrary, bytes: [UInt8] = [1, 2, 3], at date
         #expect(try Data(contentsOf: await library.originalURL(for: other)) == Data([1, 2, 3]))
     }
 
+    @Test(arguments: ["scene.heic", "portrait.dng"])
+    func tidyAcceptsReadableOriginals(name: String) async throws {
+        let library = PhotoLibrary(directory: tempDirectory())
+        let keeper = try await library.add(original: Data(contentsOf: fixture(name)), fileExtension: fixture(name).pathExtension,
+                                           capturedAt: .now, cameraID: "pink-compact", flashFired: false, dateStampOn: true)
+        let other = try await addOne(library)
+        let removed = try await library.resolveTidy(removing: [other.id], keeping: [keeper.id])
+        #expect(removed == [other.id])
+    }
+
     @Test func failedTidyLeavesBothTheKeeperDecisionAndAlternativesUnchanged() async throws {
         let folder = tempDirectory()
         let library = PhotoLibrary(directory: folder)
-        let keeper = try await addOne(library)
+        let keeper = try await addOne(library, bytes: Array(Data(contentsOf: fixture("scene.heic"))))
         let other = try await addOne(library)
         // A directory in the way forces the atomic write to fail, even with elevated permissions.
         let index = folder.appending(path: "index.json")
@@ -237,7 +275,7 @@ private func addOne(_ library: PhotoLibrary, bytes: [UInt8] = [1, 2, 3], at date
         let folder = tempDirectory()
         let library = PhotoLibrary(directory: folder)
         let earlier = try await addOne(library)
-        let chosen = try await addOne(library)
+        let chosen = try await addOne(library, bytes: Array(Data(contentsOf: fixture("scene.heic"))))
         let starred = try await addOne(library)
         let other = try await addOne(library)
         let movie = folder.appending(path: "clip.mov")

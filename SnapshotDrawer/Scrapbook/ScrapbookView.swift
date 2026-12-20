@@ -83,7 +83,16 @@ struct ScrapbookView: View {
     private let cameras: CameraModel?
 
     /// What is about to be deleted: the one print held, or everything picked.
-    private var binning: [PhotoRecord] { model.records.filter { binOne == $0.id || (binOne == nil && picked.contains($0.id)) } }
+    private var binning: [PhotoRecord] {
+        if let binOne { return model.records.filter { $0.id == binOne } }
+        return visiblePicks
+    }
+
+    private var visibleRecords: [PhotoRecord] {
+        model.records.filter { (filter == nil || $0.cameraID == filter) && (!starredOnly || $0.starred == true) }
+    }
+
+    private var visiblePicks: [PhotoRecord] { visibleRecords.filter { picked.contains($0.id) } }
     private var binQuestion: String { DeleteWords.question(binning) }
     private var binAnswer: String { DeleteWords.answer(binning) }
     init(library: PhotoLibrary, cameras: CameraModel? = nil) {
@@ -159,12 +168,15 @@ struct ScrapbookView: View {
         } message: { Text(model.storageError ?? "") }
         .statusBarHidden()
         .onChange(of: picked) { lastSave = nil }
-        // Clear selections and filters that no longer have a print in the drawer.
+        // A filtered-out print must not remain selected for sharing or deletion.
+        .onChange(of: selecting ? visibleRecords.map(\.id) : []) { _, ids in
+            guard selecting else { return }
+            sweep = nil
+            picked.formIntersection(ids)
+        }
+        // Clear filters that no longer have a print in the drawer.
         .onChange(of: model.records.count) { _, count in
-            if selecting {
-                picked.formIntersection(model.records.map(\.id))
-                if count == 0 { selecting = false }
-            }
+            if count == 0 { selecting = false }
             if let filter, !model.records.contains(where: { $0.cameraID == filter }) { self.filter = nil }
         }
         .onChange(of: model.records.filter { $0.starred == true }.map(\.id)) { _, stars in
@@ -442,7 +454,7 @@ struct ScrapbookView: View {
     }
 
     private var selectionBar: some View {
-        let chosen = model.records.filter { picked.contains($0.id) }
+        let chosen = visiblePicks
         let summary = HStack(spacing: 12) {
             Text(picked.isEmpty ? "Tap or sweep to pick" : "\(picked.count) picked")
                 .font(.custom("AvenirNext-DemiBold", size: 15)).foregroundStyle(Self.ink)
@@ -454,12 +466,13 @@ struct ScrapbookView: View {
         }
         let otherActions = HStack(spacing: 12) {
             Button(ScrapbookModel.starChoice(chosen) || picked.isEmpty ? "STAR" : "UNSTAR") {
-                let ids = picked
+                let ids = Set(chosen.map(\.id))
                 Task { await model.setStars(ids) }
             }
             .buttonStyle(LabelTape(tape: .green, size: 14))
             Button("DELETE") { confirmingBin = true }
                 .buttonStyle(LabelTape(tape: .red, size: 14, lean: 0.8))
+                .disabled(chosen.contains { model.saving[$0.id] != nil })
                 .accessibilityLabel("Delete the picked ones")
         }
 
@@ -582,6 +595,7 @@ struct ScrapbookView: View {
                 .buttonStyle(LabelTape(tape: .blue, size: 11))
             Button("DELETE") { held = nil; binOne = record.id; confirmingBin = true }
                 .buttonStyle(LabelTape(tape: .red, size: 11))
+                .disabled(model.saving[record.id] != nil)
         }
     }
 
@@ -723,7 +737,7 @@ struct ScrapbookView: View {
     /// The pictures on show, a day at a time, newest day first.
     private var days: [(day: Date, title: String, records: [PhotoRecord])] {
         let calendar = Calendar.current
-        let shown = model.records.filter { (filter == nil || $0.cameraID == filter) && (!starredOnly || $0.starred == true) }
+        let shown = visibleRecords
         let grouped = Dictionary(grouping: shown) { calendar.startOfDay(for: $0.capturedAt) }
         return grouped.keys.sorted(by: >).map { day in
             let title = calendar.isDateInToday(day) ? "TODAY" : calendar.isDateInYesterday(day) ? "YESTERDAY"
@@ -827,6 +841,7 @@ struct PrintCard: View {
     /// The picture being pushed about and pinched inside its frame, before the crop is redrawn.
     var pan = CGSize.zero
     var pinch: CGFloat = 1
+    var twist = PrintTwist()
     /// The picture with nothing cropped off, and the part of it (in fractions) that the print shows. While
     /// the picture is being pushed about, this is what moves under the frame, so nothing blank comes into view.
     var whole: CGImage?
@@ -851,11 +866,15 @@ struct PrintCard: View {
                         let size = CGSize(width: frame.size.width / window.width * pinch, height: frame.size.height / window.height * pinch)
                         // Where the whole picture's centre lies from the frame's, and never so far that an edge comes inside.
                         let roomX = max(0, (size.width - frame.size.width) / 2), roomY = max(0, (size.height - frame.size.height) / 2)
-                        let x = min(roomX, max(-roomX, (0.5 - window.midX) * size.width + pan.width))
-                        let y = min(roomY, max(-roomY, (0.5 - window.midY) * size.height + pan.height))
+                        let translation = twist.translated(pan, aspect: shape)
+                        let x = min(roomX, max(-roomX, (0.5 - window.midX) * size.width + translation.width))
+                        let y = min(roomY, max(-roomY, (0.5 - window.midY) * size.height + translation.height))
                         Image(decorative: whole, scale: 1).resizable()
                             .frame(width: size.width, height: size.height)
-                            .position(x: frame.size.width / 2 + x, y: frame.size.height / 2 + y)
+                            .offset(x: x, y: y)
+                            .frame(width: frame.size.width, height: frame.size.height)
+                            .scaleEffect(Edits.fillScale(degrees: twist.inside, aspect: shape))
+                            .rotationEffect(.degrees(twist.inside))
                         // The date stays in its corner while the picture moves under it, as it will be printed.
                         if record.dateStampOn, record.appliedSpec.hasDateStamp,
                            let stamp = DateStamp.alone(for: record.capturedAt, digitHeight: 40) {
@@ -868,7 +887,8 @@ struct PrintCard: View {
                     }
                 } else if let image {
                     Image(decorative: image, scale: 1).resizable().scaledToFill()
-                        .scaleEffect(pinch)
+                        .scaleEffect(pinch * Edits.fillScale(degrees: twist.inside - twist.initial, aspect: shape))
+                        .rotationEffect(.degrees(twist.inside - twist.initial))
                         .offset(pan)
                 }
                 if record.isVideo, !large {
@@ -913,7 +933,7 @@ struct PrintCard: View {
             .overlay(alignment: .bottom) {
                 if let strip {
                     strip.frame(height: 44)
-                } else if hasCaption {
+                } else if hasCaption, record.showsCaption {
                     Text(caption)
                         .font(.custom(record.isVideo ? "Noteworthy-Bold" : paper.font, size: (large ? 17 : 12) * (paper.font.hasPrefix("Courier") ? 0.82 : 1)))
                         .foregroundStyle(record.isVideo ? Color(white: 0.85) : paper.ink)
@@ -968,7 +988,10 @@ struct PrintCard: View {
         .shadow(color: .black.opacity(0.35), radius: large ? 14 : 5, y: large ? 8 : 3)
     }
 
-    private var hasCaption: Bool { isInstant || large || record.caption != nil }
+    private var hasCaption: Bool {
+        // Keep the instant paper and the viewer controls even with a blank margin.
+        strip != nil || isInstant || (record.showsCaption && (large || record.caption != nil))
+    }
 
     /// The picture's own shape once it has been drawn (it may have been cropped or turned); a sensible guess before.
     private var shape: CGFloat {
@@ -984,8 +1007,11 @@ struct PrintCard: View {
         return Self.caption(for: record)
     }
 
-    static func caption(for record: PhotoRecord) -> String {
-        record.caption ?? "\((record.handmade?.name ?? CameraCatalog.camera(id: record.cameraID).name)) · \(record.capturedAt.formatted(date: .abbreviated, time: .shortened))"
+    static func caption(for record: PhotoRecord, compact: Bool = false) -> String {
+        if let words = record.caption { return words }
+        let name = record.handmade?.name ?? CameraCatalog.camera(id: record.cameraID).name
+        if compact { return "\(name)\n\(record.capturedAt.formatted(date: .abbreviated, time: .omitted))" }
+        return "\(name) · \(record.capturedAt.formatted(date: .abbreviated, time: .shortened))"
     }
 
     /// Sprocket holes down one edge, as many as fit. Drawn, not stacked: a stack of views has a height of its

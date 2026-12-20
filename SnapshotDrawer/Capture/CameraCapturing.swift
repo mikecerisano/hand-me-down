@@ -9,6 +9,33 @@ struct CapturedOriginal: Sendable {
     let data: Data
     let fileExtension: String
     let flashFired: Bool
+    var finder = FinderPose()
+}
+
+/// The print is upright in the file. Only the brief replay needs to go back
+/// into the fixed camera body, including its mirror when taking a selfie.
+struct FinderPose: Sendable {
+    var clockwiseTurns = 0
+    var mirrored = false
+
+    var sideways: Bool { !clockwiseTurns.isMultiple(of: 2) }
+
+    func printSize(for lcd: CGSize) -> CGSize {
+        sideways ? CGSize(width: lcd.height, height: lcd.width) : lcd
+    }
+
+    func replay(_ print: CIImage) -> CIImage {
+        let turns: [CGImagePropertyOrientation] = [.up, .left, .down, .right]
+        let level = print.oriented(turns[(clockwiseTurns % 4 + 4) % 4])
+        return mirrored ? level.oriented(.upMirrored) : level
+    }
+
+    func crop(_ edits: Edits?, gate: Double?) -> Edits? {
+        guard sideways, let gate, gate > 0, gate != 1 else { return edits }
+        var portrait = edits ?? Edits()
+        portrait.aspect = 1 / gate
+        return portrait
+    }
 }
 
 /// One live picture from the camera and the moment it was taken.

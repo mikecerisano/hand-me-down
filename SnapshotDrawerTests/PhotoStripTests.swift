@@ -10,6 +10,10 @@ import UniformTypeIdentifiers
             PhotoRecord(id: UUID(), capturedAt: Date(timeIntervalSince1970: Double(index)), cameraID: "toy",
                         lookID: "toy", flashFired: false, dateStampOn: false, originalFilename: "\(index).heic")
         }
+        var pair = Array(photos.prefix(2))
+        #expect(PhotoStripSelection.group(pair).first?.footerDate.isEmpty == false)
+        pair[0].captionHidden = true
+        #expect(PhotoStripSelection.group(pair).first?.footerDate == "")
         var video = photos[0]
         video.duration = 1
         #expect(PhotoStripSelection.group([]).isEmpty)

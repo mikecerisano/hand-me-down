@@ -1,6 +1,41 @@
 import AVKit
 import SwiftUI
 
+/// Keep small corrections inside the frame. On a bigger turn let the paper
+/// follow the fingers too, so a wide print doesn't zoom in as it turns upright.
+struct PrintTwist {
+    var initial = 0.0
+    var delta = 0.0
+    var angle: Double { initial + delta }
+    var paper: Double {
+        let weight = min(1, max(0, (abs(delta) - 12) / 33))
+        return angle * weight
+    }
+    var inside: Double { angle - paper }
+
+    func paperScale(in size: CGSize) -> Double {
+        guard paper != 0, size.width > 0, size.height > 0 else { return 1 }
+        return 1 / Edits.fillScale(degrees: paper, aspect: size.width / size.height)
+    }
+
+    mutating func update(degrees: Double) {
+        guard degrees.isFinite else { return }
+        let total = initial + degrees
+        let nearest = (total / 90).rounded() * 90
+        // Fine levelling needs a small dead zone. A deliberate quarter turn
+        // is harder to land exactly, especially on a small phone.
+        let tolerance = nearest == 0 ? 1.5 : (angle == nearest ? 14.0 : 10.0)
+        delta = abs(total - nearest) < tolerance ? nearest - initial : degrees
+    }
+
+    func translated(_ drag: CGSize, aspect: Double) -> CGSize {
+        let radians = angle * .pi / 180
+        let scale = Edits.fillScale(degrees: inside, aspect: aspect)
+        return CGSize(width: (drag.width * cos(radians) + drag.height * sin(radians)) / scale,
+                      height: (drag.height * cos(radians) - drag.width * sin(radians)) / scale)
+    }
+}
+
 /// One print picked up off the desk. Swipe it sideways for the next one, flick it down to put it back,
 /// write on its white space, and turn it over by the corner mark.
 struct PrintViewer: View {
@@ -13,18 +48,21 @@ struct PrintViewer: View {
     @State private var lifted = false
     @State private var saveMessage: String?
     @State private var confirmingDelete = false
+    @State private var deleteTarget: PhotoRecord?
     @State private var flipped = false
     /// Focus can leave after a swipe or a tap on the filmstrip has changed the current print.
+    @State private var pendingCaptions: [UUID: UUID] = [:]
     @State private var writingOn: UUID?
     private var writing: Bool { writingOn == current }
+    @Environment(\.scenePhase) private var scenePhase
     @State private var videoCaption = false
+    @State private var captionTarget: UUID?
     @State private var draftCaption = ""
     @FocusState private var penDown: Bool
     /// Prints saved to Photos while the viewer has been open, and the little hop one makes as it is saved.
     @State private var saved: [UUID: String] = [:]
-    @State private var saving: [UUID: CopyKind] = [:]
+    private var saving: [UUID: ScrapbookModel.CopyKind] { model.saving }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private enum CopyKind { case finished, original }
     @State private var hop = false
     @State private var savedPlain: Set<UUID> = []
     @State private var tweak = Tweak()
@@ -38,6 +76,7 @@ struct PrintViewer: View {
     /// The part of the whole picture the print showed when the fingers took hold of it. Held until the
     /// redrawn print arrives, because the record itself moves on to the new crop at once.
     @State private var panWindow: CGRect?
+    @State private var twist = PrintTwist()
     @State private var pinching = false
     @State private var dragging = false
 
@@ -163,27 +202,33 @@ struct PrintViewer: View {
             pan = .zero
             pinch = 1
             panWindow = nil
+            twist = PrintTwist()
             comparing = false
             // A crop begun on one print must never land on the next.
             cropping = false
             pinching = false
             dragging = false
         }
-        // Once the redrawn print arrives it already has the changes in it.
         .onChange(of: model.large[current].map { ObjectIdentifier($0.image) }) { _, _ in
-            tweak = Tweak()
-            // Not out from under fingers that are already making the next crop.
-            if !cropping {
-                pan = .zero
-                pinch = 1
-                panWindow = nil
-            }
+            settleCrop()
+        }
+        // Undo can restore the cached print before its replacement renders.
+        // In that case there is no new image identity to clear the gesture.
+        .onChange(of: record?.edits) { _, _ in
+            if let record, model.large[current]?.key == PrintCache.key(record) { settleCrop() }
         }
         // Lifting the pen, by any means, keeps what was written.
+        .onChange(of: draftCaption) { _, words in
+            if words.count > 60 { draftCaption = String(words.prefix(60)) }
+        }
         .onChange(of: penDown) { _, down in
             if !down { finishWriting() }
         }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { finishWriting() }
+        }
         .onDisappear {
+            lifted = false
             finishWriting()
             model.stopTrying()
         }
@@ -193,16 +238,15 @@ struct PrintViewer: View {
         .alert("Caption", isPresented: $videoCaption) {
             TextField("A few words", text: $draftCaption)
             Button("Save") {
-                let words = draftCaption
-                if let record { Task { await model.write(words, on: record.id) } }
+                if let id = captionTarget { saveCaption(on: id) }
             }
             Button("Cancel", role: .cancel) { }
         } message: {
             Text("Leave it empty to clear it.")
         }
-        .alert(DeleteWords.question(record.map { [$0] } ?? []), isPresented: $confirmingDelete) {
-            Button(DeleteWords.answer(record.map { [$0] } ?? []), role: .destructive) {
-                guard let record else { return }
+        .alert(DeleteWords.question(deleteTarget.map { [$0] } ?? []), isPresented: $confirmingDelete, presenting: deleteTarget) { target in
+            Button(DeleteWords.answer([target]), role: .destructive) {
+                guard let record, record.id == target.id else { return }
                 let next = ScrapbookModel.nextAfterDeleting(record.id, in: records)
                 Task {
                     guard await model.delete(record) else { return }
@@ -221,8 +265,9 @@ struct PrintViewer: View {
                 HeldPrint(record: record, image: comparing ? (model.asShot[record.id] ?? model.large[record.id]?.image ?? thumbnail)
                                                            : (model.trying.flatMap { $0.id == record.id ? $0.image : nil } ?? model.large[record.id]?.image ?? thumbnail),
                           flipped: flipped, comparing: comparing, tweak: comparing ? Tweak() : tweak, pan: comparing ? .zero : pan, pinch: comparing ? 1 : pinch,
-                          whole: model.wholeImage(for: record), window: panWindow,
-                          strip: AnyView(strip(for: record)))
+                          twist: comparing ? PrintTwist() : twist,
+                          whole: model.wholeImage(for: record), window: comparing ? nil : panWindow,
+                          strip: AnyView(strip(for: record)), printSize: $printSize)
                     // Drawn ahead for any print that has been cropped, so it is there the moment a finger moves it.
                     .task(id: canMove(record) ? PrintCache.key(record) : nil) {
                         if canMove(record) { await model.loadWhole(for: record) }
@@ -232,7 +277,6 @@ struct PrintViewer: View {
                     .task(id: flipped ? PrintMemory.Input(record) : nil) {
                         if flipped { await model.remember(record.id) }
                     }
-                    .onGeometryChange(for: CGSize.self) { $0.size } action: { printSize = $0 }
                     // The back has nothing on it to press, so a tap anywhere turns it face up again.
                     .onTapGesture { if flipped { flip() } }
                     .accessibilityAction(named: "Turn over") { flip() }
@@ -247,10 +291,14 @@ struct PrintViewer: View {
         .id(record.id)
         .offset(y: hop ? -22 : 0)
         .scaleEffect(hop ? 1.04 : 1)
-        .rotationEffect(.degrees(Double(drag.width) / 26))
+        .scaleEffect(twist.paperScale(in: printSize))
+        .rotationEffect(.degrees(Double(drag.width) / 26 + twist.paper))
         .offset(x: drag.width, y: drag.height)
         .scaleEffect(lifted || (fromSlot && !leaving) ? 1 : 0.55)
         .opacity(lifted || (fromSlot && !leaving) ? 1 : 0)
+        // The repeating paper watermark is much larger than the card. Keep
+        // touch and accessibility bounds on the print, clear of the rulers.
+        .contentShape([.interaction, .accessibility], Rectangle())
         .gesture(DragGesture(minimumDistance: 12)
             .onChanged { value in
                 dragging = true
@@ -281,16 +329,31 @@ struct PrintViewer: View {
                     withAnimation(.spring(duration: 0.3, bounce: 0.4)) { drag = .zero }
                 }
             })
-        .simultaneousGesture(MagnifyGesture()
+        .simultaneousGesture(MagnifyGesture().simultaneously(with: RotateGesture(minimumAngleDelta: .degrees(1)))
             .onChanged { value in
-                // A second finger merely brushing the screen is not a pinch.
-                guard editing, !record.isVideo, !flipped, pinching || abs(value.magnification - 1) > 0.03 else { return }
-                pinching = true
+                guard editing, !record.isVideo, !flipped, !comparing, !writing else { return }
+                let scale = value.first?.magnification ?? 1
+                let degrees = value.second?.rotation.degrees ?? 0
+                guard pinching || abs(scale - 1) > 0.03 || abs(degrees) > 1.5 else { return }
                 takeHold(record)
+                pinching = true
                 cropping = true
                 drag = .zero
                 let zoom = record.edits?.zoom ?? 1
-                pinch = min(4 / zoom, max(1 / zoom, value.magnification))
+                if value.first != nil {
+                    pinch = abs(scale - 1) < 0.015 ? 1 : min(4 / zoom, max(1 / zoom, scale))
+                }
+                if value.second != nil {
+                    // Don't tilt a straight print for a small wobble during a zoom.
+                    let wobble = abs(scale - 1) > 0.03 && abs(degrees) < 4 && twist.delta == 0
+                    if !wobble {
+                        let previous = twist.angle
+                        twist.update(degrees: degrees)
+                        if twist.angle != previous, twist.angle.truncatingRemainder(dividingBy: 90) == 0 {
+                            Feedback.released()
+                        }
+                    }
+                }
             }
             .onEnded { _ in
                 guard pinching else { return }
@@ -299,12 +362,20 @@ struct PrintViewer: View {
             })
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(record.isVideo ? "Video" : "Photo") taken \(record.capturedAt.formatted(date: .abbreviated, time: .shortened))")
+        .accessibilityValue(editing ? rotationDescription(record) : "")
+    }
+
+    private func rotationDescription(_ record: PhotoRecord) -> String {
+        let edits = record.edits ?? Edits()
+        let degrees = Double(edits.quarterTurns * 90) + edits.straighten
+        return "Rotation \(degrees.formatted(.number.precision(.fractionLength(0...1))))°"
     }
 
     /// The white space under the picture, in hand: a corner to turn the print over by, the words, and a pen.
     /// Tap the words to write there, as you would on the real thing.
     private func strip(for record: PhotoRecord) -> some View {
         let paper = Paper.stock(for: record)
+        let narrow = printSize.width < 240
         return HStack(spacing: 0) {
             Button { flip() } label: {
                 Image(systemName: "arrow.uturn.right").font(.system(size: 13, weight: .bold))
@@ -317,23 +388,38 @@ struct PrintViewer: View {
                     .multilineTextAlignment(.center)
                     .tint(Color(red: 0.12, green: 0.16, blue: 0.45))
                     .onSubmit { finishWriting() }
-                    .onChange(of: draftCaption) { _, words in
-                        if words.count > 60 { draftCaption = String(words.prefix(60)) }
-                    }
                     .frame(maxWidth: .infinity)
                     .accessibilityLabel("Write on the print")
-            } else {
+            } else if record.showsCaption {
                 Button { startWriting(record) } label: {
-                    Text(PrintCard.caption(for: record)).lineLimit(1).minimumScaleFactor(0.5)
+                    Text(PrintCard.caption(for: record, compact: narrow))
+                        .lineLimit(narrow ? 2 : 1).multilineTextAlignment(.center).minimumScaleFactor(0.5)
                         .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
                 }
-                .accessibilityLabel("Caption").accessibilityValue(record.caption ?? "Nothing written yet")
+                .accessibilityLabel("Caption").accessibilityValue(PrintCard.caption(for: record))
+                .accessibilityHint("Tap to write on the print.")
+            } else {
+                Spacer(minLength: 0)
             }
-            Button { writing ? finishWriting() : startWriting(record) } label: {
-                Image(systemName: writing ? "checkmark" : "pencil").font(.system(size: 14, weight: .bold))
-                    .frame(width: 40, height: 44).contentShape(Rectangle())
+            // On a narrow portrait the words themselves remain the writing button.
+            if writing || (record.showsCaption && !narrow) {
+                Button { writing ? finishWriting() : startWriting(record) } label: {
+                    Image(systemName: writing ? "checkmark" : "pencil").font(.system(size: 14, weight: .bold))
+                        .frame(width: 40, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel(writing ? "Finish writing" : "Write").accessibilityHidden(!writing)
             }
-            .accessibilityLabel(writing ? "Finish writing" : "Write").accessibilityHidden(!writing)
+            if !writing {
+                Button {
+                    Task { await model.toggleCaption(on: record.id) }
+                } label: {
+                    Image(systemName: record.showsCaption ? "eye" : "eye.slash")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel(record.showsCaption ? "Hide caption" : "Show caption")
+                .accessibilityHint("Also applies when sharing this print.")
+            }
         }
         .buttonStyle(.plain)
         // Written in the same hand, on the same paper, as the print shows in the drawer.
@@ -347,14 +433,34 @@ struct PrintViewer: View {
         penDown = true
     }
 
+    private func settleCrop() {
+        tweak = Tweak()
+        // Not out from under fingers that are already making the next crop.
+        if !cropping {
+            pan = .zero
+            pinch = 1
+            panWindow = nil
+            twist = PrintTwist()
+        }
+    }
+
     private func finishWriting() {
         guard let id = writingOn else { return }
         writingOn = nil
         penDown = false
-        let words = draftCaption.trimmingCharacters(in: .whitespacesAndNewlines)
+        saveCaption(on: id)
+    }
+
+    private func saveCaption(on id: UUID) {
+        let words = String(draftCaption.prefix(60)).trimmingCharacters(in: .whitespacesAndNewlines)
         guard let original = model.records.first(where: { $0.id == id }), words != (original.caption ?? "") else { return }
         if !words.isEmpty { Feedback.write() }
-        Task { await model.write(words, on: id) }
+        let revision = UUID()
+        pendingCaptions[id] = revision
+        Task {
+            await model.write(words, on: id)
+            if pendingCaptions[id] == revision { pendingCaptions[id] = nil }
+        }
     }
 
     @ViewBuilder private func tools(for record: PhotoRecord, tight: Bool = false) -> some View {
@@ -372,22 +478,22 @@ struct PrintViewer: View {
             // One row of labels where there is room, two where there is not.
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 14) { firstLabels(record); secondLabels(record) }
-                VStack(spacing: 12) {
+                VStack(spacing: 2) {
                     HStack(spacing: 14) { firstLabels(record) }
                     HStack(spacing: 14) { secondLabels(record) }
                 }
                 // An upright phone: the way back and the two things most wanted, then the rest.
-                VStack(spacing: 12) {
+                VStack(spacing: 2) {
                     HStack(spacing: 12) { firstLabels(record, part: .main) }
                     HStack(spacing: 12) { firstLabels(record, part: .rest); secondLabels(record) }
                 }
-                VStack(spacing: 10) {
+                VStack(spacing: 2) {
                     HStack(spacing: 12) { firstLabels(record, part: .main) }
                     HStack(spacing: 12) { restLabels(record) }
                     HStack(spacing: 12) { secondLabels(record) }
                 }
                 // The narrowest phones.
-                VStack(spacing: 10) {
+                VStack(spacing: 2) {
                     HStack(spacing: 12) { firstLabels(record, part: .main) }
                     HStack(spacing: 12) { starLabel(record); shareLabel(record) }
                     HStack(spacing: 12) { originalLabel(record) }
@@ -414,7 +520,7 @@ struct PrintViewer: View {
     }
 
     private var drawerLabel: some View {
-        Button("‹ DRAWER") { putBack() }.buttonStyle(LabelTape(size: 13, lean: -0.8)).accessibilityLabel("Done")
+        Button("‹ DRAWER") { putBack() }.buttonStyle(LabelTape(size: 13, lean: -0.8, minimumHitHeight: 44)).accessibilityLabel("Done")
     }
 
     private var editLabel: some View {
@@ -422,7 +528,7 @@ struct PrintViewer: View {
             Feedback.button()
             withAnimation(.spring(duration: 0.4, bounce: 0.2)) { editing.toggle() }
         }
-        .buttonStyle(LabelTape(tape: editing ? .green : .blue, size: 13, lean: 0.7))
+        .buttonStyle(LabelTape(tape: editing ? .green : .blue, size: 13, lean: 0.7, minimumHitHeight: 44))
         .accessibilityLabel(editing ? "Put the editing bench away" : "Edit this picture")
     }
 
@@ -433,22 +539,21 @@ struct PrintViewer: View {
         Button(saving[record.id] == .finished ? "SAVING…" : complete ? "SAVED  ✓" : "SAVE TO PHOTOS") {
             save(record, as: .finished)
         }
-        .buttonStyle(LabelTape(tape: .green, size: 15, lean: 0.6))
+        .buttonStyle(LabelTape(tape: .green, size: 15, lean: 0.6, minimumHitHeight: 44))
         .accessibilityLabel("Save to Photos")
         .accessibilityValue(saving[record.id] == .finished ? "Saving" : complete ? "Saved" : "")
         .disabled(complete || saving[record.id] != nil)
     }
 
-    private func save(_ record: PhotoRecord, as kind: CopyKind) {
+    private func save(_ record: PhotoRecord, as kind: ScrapbookModel.CopyKind) {
         let id = record.id
         guard saving[id] == nil else { return }
-        saving[id] = kind
         saveMessage = nil
         Task {
-            defer { saving[id] = nil }
             let result = await model.saveToPhotos(record, plain: kind == .original)
             guard result == .saved else {
-                if current == id { saveMessage = result.message }
+                if current == id && lifted { saveMessage = result.message }
+                else { model.storageError = result.message }
                 UIAccessibility.post(notification: .announcement, argument: result.message)
                 return
             }
@@ -473,7 +578,8 @@ struct PrintViewer: View {
 
     private func shareLabel(_ record: PhotoRecord) -> some View {
         SinglePrintShareButton(record: record, model: model)
-            .buttonStyle(LabelTape(size: 13, lean: -0.5))
+            .disabled(writing || pendingCaptions[record.id] != nil)
+            .buttonStyle(LabelTape(size: 13, lean: -0.5, minimumHitHeight: 44))
             .accessibilityLabel(record.isVideo ? "Share video" : "Share")
     }
 
@@ -481,12 +587,12 @@ struct PrintViewer: View {
         Button(record.starred == true ? "UNSTAR" : "STAR") {
             let next = starredOnly && record.starred == true ? ScrapbookModel.nextAfterUnstarring(record.id, in: records) : nil
             Task {
-                guard await model.setStar(record.id, to: record.starred != true) else { return }
+                guard await model.setStar(record.id, to: record.starred != true), current == record.id else { return }
                 if starredOnly && record.starred == true {
                     if let next { current = next } else { close() }
                 }
             }
-        }.buttonStyle(LabelTape(tape: .green, size: 13))
+        }.buttonStyle(LabelTape(tape: .green, size: 13, minimumHitHeight: 44))
     }
 
     @ViewBuilder private func originalLabel(_ record: PhotoRecord) -> some View {
@@ -496,7 +602,7 @@ struct PrintViewer: View {
             Button(saving[record.id] == .original ? "SAVING…" : complete ? "SAVED  ✓" : "SAVE ORIGINAL") {
                 save(record, as: .original)
             }
-            .buttonStyle(LabelTape(size: 13, lean: 0.5))
+            .buttonStyle(LabelTape(size: 13, lean: 0.5, minimumHitHeight: 44))
             .accessibilityLabel("Save the original to Photos")
             .accessibilityValue(saving[record.id] == .original ? "Saving" : complete ? "Saved" : "")
             .disabled(complete || saving[record.id] != nil)
@@ -508,21 +614,23 @@ struct PrintViewer: View {
         if record.isVideo {
             Button("CAPTION") {
                 draftCaption = record.caption ?? ""
+                captionTarget = record.id
                 videoCaption = true
             }
-            .buttonStyle(LabelTape(tape: .blue, size: 13, lean: -0.6)).accessibilityLabel("Caption")
+            .buttonStyle(LabelTape(tape: .blue, size: 13, lean: -0.6, minimumHitHeight: 44)).accessibilityLabel("Caption")
         }
         if flipped, let file = CameraRecipeFile(record) {
             ShareLink(item: file, preview: SharePreview("Original camera recipe and creator credit")) {
                 Text("SHARE CAMERA")
             }
-            .buttonStyle(LabelTape(tape: .blue, size: 13, lean: -0.5))
+            .buttonStyle(LabelTape(tape: .blue, size: 13, lean: -0.5, minimumHitHeight: 44))
             .accessibilityLabel("Share original camera recipe")
             .accessibilityHint("Includes the camera settings and creator credit. Leaves out the photo.")
         } else if !record.isVideo {
             holdLabel(record)
         }
-        Button("DELETE") { confirmingDelete = true }.buttonStyle(LabelTape(tape: .red, size: 13, lean: 1)).accessibilityLabel("Delete")
+        Button("DELETE") { deleteTarget = record; confirmingDelete = true }.buttonStyle(LabelTape(tape: .red, size: 13, lean: 1, minimumHitHeight: 44)).accessibilityLabel("Delete")
+            .disabled(saving[record.id] != nil)
             .padding(.leading, 30)
     }
 
@@ -563,6 +671,7 @@ struct PrintViewer: View {
         // picture, which the record already knows. Starting from the old print made it jump back.
         pan = .zero
         pinch = 1
+        twist = PrintTwist(initial: record.edits?.straighten ?? 0)
         let rect = record.framingEdits.cropRect(in: picture)
         panWindow = CGRect(x: rect.minX / picture.width, y: rect.minY / picture.height, width: rect.width / picture.width, height: rect.height / picture.height)
         if model.wholeImage(for: record) == nil { Task { await model.loadWhole(for: record) } }
@@ -580,19 +689,22 @@ struct PrintViewer: View {
         let paper = Paper.stock(for: record)
         let shown = CGSize(width: max(1, printSize.width - paper.side * 2), height: max(1, printSize.height - paper.top - 44))
         guard let picture = pictureSize(record) else {
-            withAnimation(.spring(duration: 0.3)) { pan = .zero; pinch = 1 } completion: { if !cropping { panWindow = nil } }
+            withAnimation(.spring(duration: 0.3)) { pan = .zero; pinch = 1; twist = PrintTwist() } completion: { if !cropping { panWindow = nil } }
             return
         }
-        let after = before.gestured(pinch: amount, drag: drag, shown: shown, picture: picture)
+        let translation = twist.translated(drag, aspect: shown.width / shown.height)
+        var after = before.gestured(pinch: amount, drag: translation, shown: shown, picture: picture)
+        after.twist(by: twist.delta)
         if after == before {
             // Nothing changed, so no redrawn print is coming to let go of the moving picture: let go here.
-            withAnimation(.spring(duration: 0.3, bounce: 0.3)) { pan = .zero; pinch = 1 } completion: { if !cropping { panWindow = nil } }
+            withAnimation(.spring(duration: 0.3, bounce: 0.3)) { pan = .zero; pinch = 1; twist.delta = 0 } completion: { if !cropping { panWindow = nil } }
         } else {
             Task { await model.change(record.id) { $0.applyEdits(after, from: record) } }
         }
     }
 
     private func flip() {
+        finishWriting()
         withAnimation(.spring(duration: 0.55, bounce: 0.25)) { flipped.toggle() }
         Feedback.print()
     }
@@ -604,6 +716,7 @@ struct PrintViewer: View {
             withAnimation(.spring(duration: 0.35, bounce: 0.5)) { drag = .zero }
             return
         }
+        let start = current
         Feedback.print()
         withAnimation(.easeIn(duration: 0.16)) {
             drag = CGSize(width: CGFloat(-offset) * width, height: 0)
@@ -612,7 +725,7 @@ struct PrintViewer: View {
             instant.disablesAnimations = true
             withTransaction(instant) {
                 // Found afresh: the pile may have changed while the print was sliding.
-                guard let now = records.firstIndex(where: { $0.id == current }),
+                guard current == start, !confirmingDelete, let now = records.firstIndex(where: { $0.id == current }),
                       records.indices.contains(now + offset) else { drag = .zero; return }
                 current = records[now + offset].id
                 flipped = false
@@ -693,20 +806,28 @@ private struct HeldPrint: View {
     var tweak = Tweak()
     var pan = CGSize.zero
     var pinch: CGFloat = 1
+    var twist = PrintTwist()
     var whole: CGImage?
     var window: CGRect?
     var strip: AnyView?
+    @Binding var printSize: CGSize
     @State private var held: CGImage?
 
     var body: some View {
         let shown = image ?? held
         ZStack {
-            PrintCard(record: record, image: shown, large: true, tweak: tweak, pan: pan, pinch: pinch, whole: whole, window: window, strip: strip, showsStar: true,
+            PrintCard(record: record, image: shown, large: true, tweak: tweak, pan: pan, pinch: pinch, twist: twist, whole: whole, window: window, strip: strip, showsStar: true,
                       showsLookBadge: !comparing && !flipped && shown != nil)
+                // The hidden back can be wider than the front in a narrow editor.
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { printSize = $0 }
                 .opacity(flipped ? 0 : 1)
+                .accessibilityHidden(flipped)
+                .allowsHitTesting(!flipped)
             PrintBack(record: record, shape: shown.map { CGFloat($0.width) / CGFloat($0.height) } ?? 4 / 3)
                 .rotation3DEffect(.degrees(180), axis: (x: 0, y: 1, z: 0))
                 .opacity(flipped ? 1 : 0)
+                .accessibilityHidden(!flipped)
+                .allowsHitTesting(flipped)
         }
         .rotation3DEffect(.degrees(flipped ? 180 : 0), axis: (x: 0, y: 1, z: 0), perspective: 0.5)
         .onChange(of: image.map { ObjectIdentifier($0) }, initial: true) { _, _ in
@@ -724,23 +845,21 @@ private struct PrintBack: View {
         ZStack {
             Color(red: 0.97, green: 0.96, blue: 0.92)
             // The paper maker's mark, printed faintly on the diagonal across the whole back.
-            GeometryReader { geometry in
-                VStack(alignment: .leading, spacing: 22) {
-                    ForEach(0..<14, id: \.self) { row in
-                        Text(String(repeating: "HANDMEDOWN PAPER      ", count: 6))
-                            .font(.system(size: 11, weight: .semibold)).tracking(2)
-                            .foregroundStyle(Color(red: 0.55, green: 0.62, blue: 0.75).opacity(0.28))
-                            .fixedSize()
-                            .offset(x: row.isMultiple(of: 2) ? -40 : -110)
-                    }
+            Canvas { context, size in
+                let line = context.resolve(Text(String(repeating: "HANDMEDOWN PAPER      ", count: 6))
+                    .font(.system(size: 11, weight: .semibold)).tracking(2)
+                    .foregroundStyle(Color(red: 0.55, green: 0.62, blue: 0.75).opacity(0.28)))
+                context.translateBy(x: size.width / 2, y: size.height / 2)
+                context.rotate(by: .degrees(-24))
+                let rows = Int(hypot(size.width, size.height) / 70) + 1
+                for row in -rows...rows {
+                    context.draw(line, at: CGPoint(x: row.isMultiple(of: 2) ? -40 : -110, y: row * 35))
                 }
-                .rotationEffect(.degrees(-24))
-                .frame(width: geometry.size.width, height: geometry.size.height)
             }
-            .clipped()
+            .allowsHitTesting(false)
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 14) {
-                if let title = record.caption ?? record.memoryTitle {
+                if record.showsCaption, let title = record.caption ?? record.memoryTitle {
                     Text(title)
                         .font(.custom("Noteworthy-Bold", size: 24))
                         .foregroundStyle(Color(red: 0.12, green: 0.16, blue: 0.45).opacity(0.9))

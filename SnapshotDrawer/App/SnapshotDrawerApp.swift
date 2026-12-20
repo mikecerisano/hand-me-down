@@ -41,11 +41,7 @@ struct SnapshotDrawerApp: App {
                 guard phase == .active, PhotoLibrary.scratchDirectory == nil else { return }
                 // Read before writing. A cold launch must not overwrite the last
                 // selection made with Camera Control while the app was suspended.
-                let start = services.model.interaction
-                let context = try? await OpenCameraIntent.appContext
-                guard !Task.isCancelled else { return }
-                if let context { services.model.restoreLockedPick(context, ifUnchangedSince: start) }
-                handOverCamera()
+                await services.handoff.activate(services.model) { try await OpenCameraIntent.appContext }
             }
             #if targetEnvironment(simulator) && DEBUG
             .task {
@@ -78,7 +74,7 @@ struct SnapshotDrawerApp: App {
 
     private func handOverCamera() {
         guard PhotoLibrary.scratchDirectory == nil else { return }
-        CaptureHandoff.shared.submit(services.model.finds.handoff())
+        services.handoff.resign(services.model)
     }
 }
 
@@ -128,10 +124,44 @@ struct TurnReader: UIViewControllerRepresentable {
     }
 }
 
+/// A failed or interrupted read is different from a successful read of an
+/// empty context. Never replace an unread Lock Screen pick on resign.
+@MainActor final class CameraReturn {
+    private let handoff: CaptureHandoff
+    private var readCompleted = false
+    private var generation = 0
+
+    init(handoff: CaptureHandoff = .shared) { self.handoff = handoff }
+
+    func activate(_ model: CameraModel, read: () async throws -> CaptureContext?) async {
+        generation &+= 1
+        let attempt = generation
+        readCompleted = false
+        let start = model.interaction
+        do {
+            let context = try await read()
+            guard !Task.isCancelled, attempt == generation else { return }
+            if let context { model.restoreLockedPick(context, ifUnchangedSince: start) }
+            readCompleted = true
+            handoff.submit(model.finds.handoff())
+        } catch {
+            // Retry on the next activation. Explicit camera picks still publish immediately.
+        }
+    }
+
+    func resign(_ model: CameraModel) {
+        generation &+= 1
+        guard readCompleted else { return }
+        readCompleted = false
+        handoff.submit(model.finds.handoff())
+    }
+}
+
 /// The long-lived pieces of the app.
 @MainActor final class Services {
     let library: PhotoLibrary
     let model: CameraModel
+    let handoff = CameraReturn()
     let camera: any CameraCapturing
 
     init() {

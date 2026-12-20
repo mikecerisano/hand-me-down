@@ -139,6 +139,33 @@ import XCTest
         XCTAssertEqual(photos.count, 2, "the deletion survives a relaunch")
     }
 
+    func testRemovingAStarInStarredClearsTheHiddenSelection() {
+        let library = UUID().uuidString
+        let camera = launch(hinge: "closed", library: library)
+        XCTAssertTrue(camera.staticTexts["101-0001"].waitForExistence(timeout: 15))
+        for next in ["101-0002", "101-0003"] {
+            camera.buttons["Shutter"].tap()
+            XCTAssertTrue(camera.staticTexts[next].waitForExistence(timeout: 15))
+        }
+        camera.terminate()
+        let app = launch(hinge: "open", library: library)
+        defer { app.terminate() }
+        let photos = app.buttons.matching(identifier: "photo")
+        XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: 15))
+        app.buttons["Select pictures"].tap()
+        photos.firstMatch.tap()
+        photos.element(boundBy: 1).tap()
+        app.buttons["STAR"].tap()
+        let filter = app.buttons["STARRED 2"]
+        XCTAssertTrue(filter.waitForExistence(timeout: 5))
+        filter.tap()
+        photos.firstMatch.tap()
+        app.buttons["UNSTAR"].tap()
+        XCTAssertTrue(app.staticTexts["Tap or sweep to pick"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Delete the picked ones"].isEnabled)
+        XCTAssertEqual(photos.count, 1)
+    }
+
     private func oneNewPrint(in library: String) -> XCUIApplication {
         let camera = launch(hinge: "closed", library: library)
         XCTAssertTrue(camera.staticTexts["101-0001"].waitForExistence(timeout: 15))
@@ -159,6 +186,78 @@ import XCTest
         app.buttons["Edit this picture"].tap()
         XCTAssertTrue(app.buttons["Put the editing bench away"].waitForExistence(timeout: 8))
         XCTAssertFalse(remove.exists)
+    }
+
+    func testCaptionCannotBeSharedBeforeItIsSaved() {
+        continueAfterFailure = false
+        let app = oneNewPrint(in: UUID().uuidString)
+        let edit = app.buttons["Edit this picture"]
+        XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        edit.tap()
+        let closeBench = app.buttons["Put the editing bench away"]
+        XCTAssertTrue(closeBench.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        closeBench.tap()
+        let share = app.buttons.matching(NSPredicate(format: "label IN %@", ["Share", "Share print"])).firstMatch
+        let caption = app.buttons["Caption"]
+        XCTAssertTrue(share.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        caption.tap()
+        let field = app.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 6))
+        field.typeText("Snow day")
+        XCTAssertFalse(share.isEnabled)
+        app.buttons["Finish writing"].tap()
+        XCTAssertTrue(share.wait(for: \.isEnabled, toEqual: true, timeout: 8))
+        XCTAssertEqual(caption.value as? String, "Snow day")
+        app.terminate()
+        app.launch()
+        let photo = app.buttons.matching(identifier: "photo").firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 15))
+        photo.tap()
+        XCTAssertTrue(caption.waitForExistence(timeout: 8))
+        XCTAssertEqual(caption.value as? String, "Snow day")
+    }
+
+    func testTwistAndCaptionVisibilitySurviveReopening() {
+        let app = oneNewPrint(in: UUID().uuidString)
+        let edit = app.buttons["Edit this picture"]
+        XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        edit.tap()
+        let hide = app.buttons["Hide caption"], show = app.buttons["Show caption"]
+        XCTAssertTrue(hide.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        hide.tap()
+        XCTAssertTrue(show.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["Caption"].exists)
+        let photo = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Photo taken' AND value BEGINSWITH 'Rotation'")).firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 8))
+        XCTAssertEqual(photo.value as? String, "Rotation 0°")
+        XCTAssertLessThan(photo.frame.width, app.frame.width)
+        XCTAssertLessThan(photo.frame.height, app.frame.height)
+        photo.rotate(.pi / 2, withVelocity: 2)
+        let rotated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'Rotation 90°'"), object: photo)
+        wait(for: [rotated], timeout: 8)
+        let date = app.buttons["Hide date stamp"]
+        if !date.isHittable { app.buttons["Look: Pixie P80"].swipeUp() }
+        XCTAssertTrue(date.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        date.tap()
+        XCTAssertTrue(app.buttons["Show date stamp"].waitForExistence(timeout: 4))
+        saveScreenshot(named: "turned-print")
+        app.terminate()
+        app.launch()
+        let first = app.buttons.matching(identifier: "photo").firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 15))
+        first.tap()
+        XCTAssertTrue(show.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        show.tap()
+        XCTAssertTrue(app.buttons["Caption"].waitForExistence(timeout: 4))
+        edit.tap()
+        XCTAssertTrue(photo.waitForExistence(timeout: 8))
+        XCTAssertEqual(photo.value as? String, "Rotation 90°")
+        let restoreDate = app.buttons["Show date stamp"]
+        if !restoreDate.isHittable { app.buttons["Look: Pixie P80"].swipeUp() }
+        XCTAssertTrue(restoreDate.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        restoreDate.tap()
+        XCTAssertTrue(date.waitForExistence(timeout: 4))
+        saveScreenshot(named: "caption-restored")
     }
 
     func testShadowAndHighlightRulersAdjustIndependently() {
@@ -244,7 +343,11 @@ import XCTest
         XCTAssertTrue(app.staticTexts["101-0001"].waitForExistence(timeout: 15))
         app.buttons["Shutter"].tap()
         XCTAssertTrue(app.staticTexts["101-0002"].waitForExistence(timeout: 15))
-        app.buttons["Open the drawer"].tap()
+        let drawer = app.buttons["Open the drawer"]
+        XCTAssertTrue(app.frame.contains(drawer.frame))
+        XCTAssertTrue(drawer.isHittable)
+        saveScreenshot(named: "regular-phone-camera")
+        drawer.tap()
         let edit = app.buttons["Edit this picture"]
         XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 15))
         XCTAssertTrue(app.buttons["Delete this picture"].isHittable)
@@ -590,6 +693,31 @@ import XCTest
         XCTAssertTrue(app.buttons["Photo strip, 2 pictures"].waitForExistence(timeout: 30))
         app.buttons["Share photo strip"].tap()
         XCTAssertTrue(app.otherElements["ActivityListView"].firstMatch.waitForExistence(timeout: 20))
+    }
+
+    func testUseAndShelveBuiltInCameraWithoutDragging() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-library", UUID().uuidString, "-camera", "pink-compact",
+                               "-hinge", "absent", "-padDrawer", "YES", "-bagFirst", "YES",
+                               "-camerasFound", "()", "-camerasShelved", "()"]
+        app.launch()
+        defer { app.terminate() }
+        let move = app.buttons["move-disposable"]
+        XCTAssertTrue(move.waitForExistence(timeout: 15))
+        saveScreenshot(named: "direct-bag-actions")
+        move.tap()
+        // This fixture has all ten cameras. Its lazy grid does not create
+        // the shelved row until we scroll down to it.
+        let use = app.buttons["use-disposable"]
+        for _ in 0..<6 {
+            if move.exists && move.label.hasPrefix("Carry ") && use.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(move.label.hasPrefix("Carry "))
+        XCTAssertEqual(app.descendants(matching: .any)["bag-disposable"].value as? String, "On the shelf")
+        XCTAssertTrue(use.isHittable)
+        use.tap()
+        XCTAssertTrue(app.buttons["Film wheel"].waitForExistence(timeout: 10))
     }
 
     func testBagLabelsDefaultAndExtraCamerasEvenWhenThePackIsShelved() {

@@ -28,6 +28,7 @@ actor MovieWriter: MovieRecording {
     private var first: CMTime?
     private var last: CMTime?
     private var lastAudio: CMTime?
+    private var audioEnd: CMTime?
     private var includeAudio = true
     private var failed = false
 
@@ -39,6 +40,7 @@ actor MovieWriter: MovieRecording {
         first = nil
         last = nil
         lastAudio = nil
+        audioEnd = nil
         includeAudio = true
         failed = false
     }
@@ -54,6 +56,10 @@ actor MovieWriter: MovieRecording {
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: size.width, AVVideoHeightKey: size.height,
         ])
+        // Keep both tracks in real-time mode. Despite the SDK 27 deprecation,
+        // appendImmediately alone still stalls on track interleaving after
+        // about a second of live audio, starving the shared finder as well.
+        input.expectsMediaDataInRealTime = true
         guard writer.canAdd(input) else { throw MovieError.cannotWrite }
         let attributes = CVPixelBufferCreationAttributes(pixelFormatType: .init(rawValue: kCVPixelFormatType_32BGRA),
                                                          size: size)
@@ -62,6 +68,7 @@ actor MovieWriter: MovieRecording {
             let audio = AVAssetWriterInput(mediaType: .audio, outputSettings: [
                 AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44_100, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 96_000,
             ])
+            audio.expectsMediaDataInRealTime = true
             if writer.canAdd(audio) { sound = writer.inputReceiver(for: audio) }
         }
         try writer.start()
@@ -94,9 +101,11 @@ actor MovieWriter: MovieRecording {
             // Ignore a late frame with different dimensions instead of drawing a partial image.
             guard video.sourcePixelBufferAttributes?.size == size else { return }
             let frame = try Self.draw(image, in: pool)
-            // A slow encoder gets up to 50 ms. Recheck ownership after each suspension
-            // so finishing this clip or starting another cannot pick up a stale frame.
-            for attempt in 0...25 {
+            // This reader also drives the finder. Give transient encoder pressure
+            // part of a frame, without accumulating scheduler delays across sleeps.
+            let clock = ContinuousClock()
+            let deadline = clock.now + .milliseconds(12)
+            while true {
                 guard self.writer === writer, writer.status == .writing, !failed, !Task.isCancelled else { return }
                 if let last, time <= last { return }
                 if try video.appendImmediately(frame, with: time) {
@@ -110,11 +119,36 @@ actor MovieWriter: MovieRecording {
                     sound.finish()
                     self.sound = nil
                 }
-                if attempt < 25 { try? await Task.sleep(for: .milliseconds(2)) }
+                let now = clock.now
+                guard now < deadline else { return }
+                try await clock.sleep(until: min(deadline, now + .milliseconds(2)), tolerance: .zero)
             }
+        } catch is CancellationError {
+            return
         } catch {
             failed = true
         }
+    }
+
+    // The AAC encoder concatenates PCM buffers even if their timestamps jump.
+    // Restore missing mic time so a dropout doesn't shift later sound earlier.
+    // Never fill the intentional gap before the first microphone sample.
+    private func silence(before chunk: AudioChunk) -> AudioChunk? {
+        guard let end = audioEnd, end.isNumeric else { return nil }
+        let gap = (chunk.presentationTimeStamp - end).seconds
+        guard gap > 0.005, gap.isFinite, let format = chunk.formatDescription,
+              let pcm = format.audioStreamBasicDescription,
+              pcm.mFormatID == kAudioFormatLinearPCM,
+              pcm.mFormatFlags & (kAudioFormatFlagIsFloat | kAudioFormatFlagIsSignedInteger) != 0,
+              pcm.mChannelsPerFrame == 1 || pcm.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0,
+              pcm.mBytesPerFrame > 0, pcm.mBytesPerFrame <= 32,
+              pcm.mSampleRate >= 8_000, pcm.mSampleRate <= 192_000 else { return nil }
+        // Bound allocation and work even if the capture clock jumps.
+        let count = Int((min(gap, 1) * pcm.mSampleRate).rounded())
+        let bytes = CMReadOnlyDataBlockBuffer(Data(count: count * Int(pcm.mBytesPerFrame)))
+        let silent = CMReadySampleBuffer(audioDataBuffer: bytes, formatDescription: format,
+                                         sampleCount: count, presentationTimeStamp: end)
+        return AudioChunk(silent)
     }
 
     func appendAudio(_ chunk: AudioChunk, to url: URL) {
@@ -123,7 +157,17 @@ actor MovieWriter: MovieRecording {
               let sound, let first, time.isNumeric, time >= first else { return }
         if let lastAudio, time <= lastAudio { return }
         do {
-            if try sound.appendImmediately(chunk) { lastAudio = time }
+            if let pad = silence(before: chunk) {
+                guard try sound.appendImmediately(pad) else { return }
+                let end = pad.presentationTimeStamp + pad.duration
+                audioEnd = end
+                // For a longer outage, catch up one block per callback.
+                if (time - end).seconds > 0.005 { return }
+            }
+            if try sound.appendImmediately(chunk) {
+                lastAudio = time
+                audioEnd = time + chunk.duration
+            }
         } catch {
             failed = true
         }

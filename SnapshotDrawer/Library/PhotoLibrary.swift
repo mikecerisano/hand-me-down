@@ -1,7 +1,8 @@
 import CryptoKit
 import Foundation
+import ImageIO
 
-enum LibraryError: Error, Equatable { case writeFailed, keeperUnavailable }
+enum LibraryError: Error, Equatable { case writeFailed, keeperUnavailable, exportInProgress }
 
 /// Originals on disk plus a JSON index of their settings.
 actor PhotoLibrary {
@@ -11,6 +12,7 @@ actor PhotoLibrary {
     private var indexAvailable: Bool
     /// Captures with their own durable record awaiting the next successful index write.
     private var pending: Set<UUID>
+    private var exporting: Set<UUID> = []
     private let files = FileManager.default
     private var listeners: [UUID: AsyncStream<Void>.Continuation] = [:]
 
@@ -79,6 +81,8 @@ actor PhotoLibrary {
                                  flashFired: flashFired, dateStampOn: dateStampOn,
                                  originalFilename: "\(id.uuidString).\(fileExtension)")
         record.edits = edits
+        record.captureAspect = edits?.aspect
+        record.captureDateStamp = dateStampOn
         if let workshopData {
             let revision = try RecipeRevision(workshopData)
             guard cameraID == "workshop." + revision.id else { throw LibraryError.writeFailed }
@@ -183,6 +187,7 @@ actor PhotoLibrary {
             restored.applyEdits(current.edits, from: bare, choosing: current.lookID)
             if !current.dateStampOn { restored.dateStampOn = false }
             restored.caption = current.caption ?? incoming.caption
+            restored.captionHidden = current.captionHidden ?? incoming.captionHidden
             restored.finish = current.finish
             restored.finishSeed = current.finishSeed
             restored.starred = current.starred
@@ -287,11 +292,16 @@ actor PhotoLibrary {
             if edited.lookID != before.lookID || edited.edits != before.edits {
                 current.applyEdits(edited.edits, from: before, choosing: edited.lookID)
             }
-            if edited.dateStampOn != before.dateStampOn { current.dateStampOn = edited.dateStampOn }
+            if edited.dateStampOn != before.dateStampOn {
+                // For older prints remember the state before the first change.
+                if current.captureDateStamp == nil { current.captureDateStamp = current.dateStampOn }
+                current.dateStampOn = edited.dateStampOn
+            }
             if edited.finish != before.finish || edited.finishSeed != before.finishSeed {
                 current.finish = edited.finish
                 current.finishSeed = edited.finishSeed
             }
+            if edited.captionHidden != before.captionHidden { current.captionHidden = edited.captionHidden }
             if edited.caption != before.caption {
                 current.caption = edited.caption
                 if current.caption == nil && current.memoryTitle == nil { current.memoryComplete = nil }
@@ -394,6 +404,15 @@ actor PhotoLibrary {
         originals.appending(path: record.originalFilename)
     }
 
+    /// Photos can keep reading a video after the viewer has closed. Reserve its
+    /// original until the caller actually finishes, even across drawer instances.
+    func withExport<T: Sendable>(of id: UUID, _ perform: @Sendable (URL) async -> T) async throws -> T {
+        guard let record = records.first(where: { $0.id == id }) else { throw LibraryError.writeFailed }
+        guard exporting.insert(id).inserted else { throw LibraryError.exportInProgress }
+        defer { exporting.remove(id) }
+        return await perform(originalURL(for: record))
+    }
+
     func delete(_ id: UUID) throws {
         _ = try delete([id])
     }
@@ -413,13 +432,18 @@ actor PhotoLibrary {
     private func commitRemoval(_ removed: [PhotoRecord], keeping keepers: Set<UUID>) throws -> Set<UUID> {
         guard !removed.isEmpty || !keepers.isEmpty else { return [] }
         let removedIDs = Set(removed.map(\.id))
+        guard exporting.isDisjoint(with: removedIDs) else { throw LibraryError.exportInProgress }
         var remaining = records.filter { !removedIDs.contains($0.id) }
         // Dismissal only records preferences. A missing file mustn't erase the
         // other choices. When deleting alternatives every keeper is required.
         var found = 0
         for index in remaining.indices where keepers.contains(remaining[index].id) {
             let record = remaining[index]
-            guard !record.isVideo, Self.hasOriginal(at: originalURL(for: record)) else { continue }
+            let url = originalURL(for: record)
+            guard !record.isVideo, Self.hasOriginal(at: url) else { continue }
+            // A cached score or thumbnail can outlive a damaged original.
+            // Decode from the actual file before deleting its alternatives.
+            if !removed.isEmpty, !Self.canReadKeeper(at: url) { throw LibraryError.keeperUnavailable }
             remaining[index].tidyKept = true
             found += 1
         }
@@ -490,6 +514,20 @@ actor PhotoLibrary {
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
               attributes[.type] as? FileAttributeType == .typeRegular else { return nil }
         return attributes[.size] as? Int
+    }
+
+    private static func canReadKeeper(at url: URL) -> Bool {
+        autoreleasepool {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: 256,
+                kCGImageSourceShouldCacheImmediately: true
+            ]
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  CGImageSourceGetStatus(source) == .statusComplete,
+                  CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) != nil else { return false }
+            return CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete
+        }
     }
 
     private static func hasOriginal(at url: URL) -> Bool {

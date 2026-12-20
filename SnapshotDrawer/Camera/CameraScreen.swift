@@ -207,8 +207,12 @@ struct CameraScreen: View {
         .ignoresSafeArea()
         .accessibilityAction(named: "Next camera") { swap(by: 1) }
         .accessibilityAction(named: "Previous camera") { swap(by: -1) }
-        .background(CaptureButtonBridge { down in
-            if down { model.shutterDown() } else { Task { await model.shutterUp() } }
+        .background(CaptureButtonBridge { phase in
+            switch phase {
+            case .down: model.shutterDown(from: .hardware)
+            case .up: Task { await model.shutterUp(from: .hardware) }
+            case .cancelled: Task { await model.cancelPress(from: .hardware) }
+            }
         })
         .coordinateSpace(.named("cameraScreen"))
         .statusBarHidden()

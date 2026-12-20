@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreImage
 import Foundation
 import Testing
 @testable import SnapshotDrawer
@@ -157,6 +158,49 @@ import Testing
     // Cropping with the fingers, on the print itself.
     private let shown = CGSize(width: 400, height: 300)
 
+    @Test func simultaneousPinchAndPanUseTheDisplayedScale() {
+        let moved = Edits().gestured(pinch: 2, drag: CGSize(width: 40, height: -30), shown: shown, picture: landscape)
+        #expect(moved.centreX == 0.45)
+        #expect(moved.centreY == 0.55)
+    }
+
+    @Test func turnFollowsTheSubjectInsideACrop() {
+        var edits = Edits()
+        edits.zoom = 2
+        edits.centreX = 0.25
+        edits.centreY = 0.25
+        let initial = edits
+        edits.turn(originalSize: landscape)
+        #expect(edits.centreX == 0.75 && edits.centreY == 0.25)
+        for _ in 0..<3 { edits.turn(originalSize: landscape) }
+        #expect(edits == initial)
+    }
+
+    @Test(arguments: [2.39, 4.0 / 3])
+    func resetRestoresThePortraitCameraFrame(gate: Double) async throws {
+        let directory = tempDirectory()
+        let initial = FinderPose(clockwiseTurns: 1).crop(nil, gate: gate)
+        let library = PhotoLibrary(directory: directory)
+        let shot = try await library.add(original: Data([1]), fileExtension: "heic", capturedAt: .now,
+                                         cameraID: PackCamera.blockbuster.rawValue, flashFired: false, dateStampOn: true, edits: initial)
+        var record = try #require(await PhotoLibrary(directory: directory).all().first)
+        #expect(!record.canResetPrint)
+        record.dateStampOn = false
+        #expect(record.canResetPrint)
+        var edits = Edits()
+        edits.zoom = 2
+        edits.brightness = 0.3
+        edits.straighten = 8
+        edits.restoreFrame(aspect: record.captureAspect)
+        #expect(edits.brightness == 0.3 && edits.zoom == 1 && edits.straighten == 0)
+        #expect(edits.aspect == 1 / gate)
+        record.edits = edits
+        var choices = LookChoices()
+        choices.reset(&record)
+        #expect(record.edits == shot.edits)
+        #expect(record.dateStampOn && !record.canResetPrint)
+    }
+
     @Test func pinchingOutZoomsIn() {
         let edits = Edits().gestured(pinch: 2, drag: .zero, shown: shown, picture: landscape)
         #expect(edits.cropRect(in: landscape) == CGRect(x: 200, y: 150, width: 400, height: 300))
@@ -208,6 +252,51 @@ import Testing
         let image = try renderer.finished(originalAt: fixture("scene.heic"), look: SuperzoomLook(), request: request, edits: edits)
         #expect(image.height > image.width)
         #expect(max(image.width, image.height) == 3000)
+    }
+
+    @Test func twistSnapsBothWaysAndKeepsTheSelectedSubject() throws {
+        var edits = Edits()
+        edits.zoom = 2
+        edits.centreX = 0.25
+        edits.centreY = 0.375
+        edits.aspect = 2
+        let original = edits
+        var gesture = PrintTwist()
+        gesture.update(degrees: 97.3)
+        gesture.update(degrees: 101)
+        edits.twist(by: gesture.delta)
+        #expect(edits.straighten == 0 && edits.quarterTurns == 1 && edits.aspect == 0.5)
+        #expect(edits.centreX == 0.625 && edits.centreY == 0.25 && edits.zoom == 2)
+        gesture.update(degrees: -93)
+        edits.twist(by: gesture.delta)
+        #expect(edits == original)
+        gesture.update(degrees: 1)
+        #expect(gesture.delta == 0)
+        gesture.update(degrees: -7.5)
+        edits.twist(by: gesture.delta)
+        #expect(edits.straighten == -7.5 && edits.light == Edits())
+        let data = try JSONEncoder().encode(edits)
+        #expect(try JSONDecoder().decode(Edits.self, from: data) == edits)
+        #expect(try JSONDecoder().decode(Edits.self, from: Data("{}".utf8)).straighten == 0)
+        edits.showFullFrame(of: landscape)
+        #expect(edits.straighten == 0 && edits.zoom == 1)
+    }
+
+    @Test(arguments: [-112.0, -45, -5, 0, 10, 45, 87, 181])
+    func tiltedCropFillsEveryCorner(degrees: Double) {
+        let source = CIImage(color: .white).cropped(to: CGRect(origin: .zero, size: landscape))
+        var edits = Edits()
+        edits.aspect = 2.39
+        edits.zoom = 1.5
+        edits.centreX = 0
+        edits.centreY = 1
+        edits.twist(by: degrees)
+        let output = LookRenderer.apply(edits, to: source)
+        #expect(output.extent.origin == .zero)
+        let p = Pixels(output)
+        for x in [0, p.width - 1] {
+            for y in [0, p.height - 1] { #expect(p.rgb(x, y).r == 255) }
+        }
     }
 
     @Test func aSquareCropGivesASquarePicture() throws {
@@ -311,7 +400,7 @@ import Testing
                                            cameraID: "pink-compact", flashFired: false, dateStampOn: true)
         let before = record
         record.lookID = "bw-rangefinder"
-        var edits = Edits(); edits.brightness = 0.4; edits.quarterTurns = 3; edits.aspect = 1
+        var edits = Edits(); edits.brightness = 0.4; edits.quarterTurns = 3; edits.aspect = 1; edits.straighten = -3.5
         record.edits = edits
         try await library.update(record, from: before)
 
@@ -391,7 +480,14 @@ import Testing
         await model.write("  Mum's kitchen, Sunday  ", on: record.id)
         #expect(model.records.first?.caption == "Mum's kitchen, Sunday")
         #expect(await PhotoLibrary(directory: await library.originalURL(for: record).deletingLastPathComponent().deletingLastPathComponent()).all().first?.caption == "Mum's kitchen, Sunday")
+        await model.toggleCaption(on: record.id)
+        let hidden = try #require(await PhotoLibrary(directory: await library.originalURL(for: record).deletingLastPathComponent().deletingLastPathComponent()).all().first)
+        #expect(!hidden.showsCaption && hidden.caption == "Mum's kitchen, Sunday")
+        await model.toggleCaption(on: record.id)
+        #expect(model.records.first?.showsCaption == true && model.records.first?.caption == hidden.caption)
         await model.write("   ", on: record.id)
+        await model.toggleCaption(on: record.id)
+        #expect(model.records.first?.showsCaption == false)
         #expect(model.records.first?.caption == nil, "writing nothing rubs it out")
     }
 }

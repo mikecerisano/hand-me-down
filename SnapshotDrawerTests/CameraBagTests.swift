@@ -37,6 +37,43 @@ import Testing
         }
     }
 
+    @Test func failedOrInterruptedReturnDoesNotOverwriteALockedPick() async throws {
+        var sent: [CaptureContext] = []
+        let handoff = CameraReturn(handoff: CaptureHandoff { sent.append($0) })
+        let app = CameraModel(camera: FakeCamera(), library: PhotoLibrary(directory: tempDirectory()), defaults: defaults())
+        let reply = CaptureContext(camera: "instant", pickedWhileLocked: .now)
+        await handoff.activate(app) { throw FakeCaptureError() }
+        handoff.resign(app)
+        await handoff.activate(app) {
+            handoff.resign(app)
+            return reply
+        }
+        await Task.yield()
+        #expect(sent.isEmpty)
+        #expect(app.camera.id == "pink-compact")
+        await handoff.activate(app) { reply }
+        #expect(app.camera.id == "instant")
+    }
+
+    @Test func lateHandoffRespectsFramingAndFlash() async {
+        let app = CameraModel(camera: FakeCamera(), library: PhotoLibrary(directory: tempDirectory()), defaults: defaults())
+        let reply = CaptureContext(camera: "instant", pickedWhileLocked: .now)
+        await app.appear()
+        var start = app.interaction
+        app.zoom = 2
+        app.restoreLockedPick(reply, ifUnchangedSince: start)
+        #expect(app.camera.id == "pink-compact" && app.zoom == 2)
+        start = app.interaction
+        app.flashOn = true
+        app.restoreLockedPick(reply, ifUnchangedSince: start)
+        #expect(app.camera.id == "pink-compact")
+        start = app.interaction
+        await app.flipCamera()
+        app.restoreLockedPick(reply, ifUnchangedSince: start)
+        #expect(app.camera.id == "pink-compact")
+        await app.disappear()
+    }
+
     @Test func lateLockedChoiceCannotInterruptASwipeOrUnshelveACamera() {
         let folder = tempDirectory()
         defer { try? FileManager.default.removeItem(at: folder) }

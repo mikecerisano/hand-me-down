@@ -17,7 +17,7 @@ extension PhotoRecord {
     var framingEdits: Edits {
         var framing = edits ?? Edits()
         if framing.aspect == nil {
-            framing.aspect = CameraCatalog.camera(id: lookID).fixedAspect
+            framing.aspect = appliedSpec.fixedAspect
         }
         return framing
     }

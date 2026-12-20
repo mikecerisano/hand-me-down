@@ -3,10 +3,10 @@ import SwiftUI
 
 /// Routes Camera Control to the shutter while this view is on screen: press for a picture, hold for a video.
 struct CaptureButtonBridge: UIViewRepresentable {
-    /// Called with true when the button goes down and false when it comes up or the press is cancelled.
-    var onPress: (Bool) -> Void
+    enum Phase { case down, up, cancelled }
+    var onPress: (Phase) -> Void
 
-    init(onPress: @escaping (Bool) -> Void) { self.onPress = onPress }
+    init(onPress: @escaping (Phase) -> Void) { self.onPress = onPress }
 
     func makeCoordinator() -> Coordinator { Coordinator(onPress: onPress) }
 
@@ -20,8 +20,9 @@ struct CaptureButtonBridge: UIViewRepresentable {
         // them apart; volume-up arrives separately, so that one is deliberately left doing nothing.
         view.addInteraction(AVCaptureEventInteraction(primary: { event in
             switch event.phase {
-            case .began: coordinator.onPress(true)
-            case .ended, .cancelled: coordinator.onPress(false)
+            case .began: coordinator.onPress(.down)
+            case .ended: coordinator.onPress(.up)
+            case .cancelled: coordinator.onPress(.cancelled)
             @unknown default: break
             }
         }, secondary: { _ in }))
@@ -33,7 +34,7 @@ struct CaptureButtonBridge: UIViewRepresentable {
     }
 
     final class Coordinator {
-        var onPress: (Bool) -> Void
-        init(onPress: @escaping (Bool) -> Void) { self.onPress = onPress }
+        var onPress: (Phase) -> Void
+        init(onPress: @escaping (Phase) -> Void) { self.onPress = onPress }
     }
 }

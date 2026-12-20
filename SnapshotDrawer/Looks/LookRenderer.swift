@@ -161,7 +161,17 @@ struct LookRenderer: Sendable {
         // Crop rectangles are measured from the top-left; Core Image measures from the bottom-left.
         let extent = out.extent, rect = edits.cropRect(in: extent.size)
         let flipped = CGRect(x: extent.minX + rect.minX, y: extent.maxY - rect.maxY, width: rect.width, height: rect.height)
-        if flipped != extent {
+        if edits.straighten != 0 {
+            // Turn around the crop, not the sensor centre. Compose before sampling
+            // so an off-centre crop never reveals empty triangles at the corners.
+            let scale = Edits.fillScale(degrees: edits.straighten, aspect: flipped.width / flipped.height)
+            let transform = CGAffineTransform(translationX: flipped.midX, y: flipped.midY)
+                .rotated(by: -edits.straighten * .pi / 180)
+                .scaledBy(x: scale, y: scale)
+                .translatedBy(x: -flipped.midX, y: -flipped.midY)
+            out = out.clampedToExtent().transformed(by: transform)
+        }
+        if flipped != extent || edits.straighten != 0 {
             out = out.cropped(to: flipped).transformed(by: CGAffineTransform(translationX: -flipped.minX, y: -flipped.minY))
         }
         if edits.brightness != 0 || edits.contrast != 0 || edits.warmth != 0 || edits.shadows != 0 || edits.highlights != 0 {
