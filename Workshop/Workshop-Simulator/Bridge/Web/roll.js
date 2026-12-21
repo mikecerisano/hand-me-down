@@ -48,7 +48,9 @@ const Roll=(()=>{
     ctx.putImageData(new ImageData(pixels,base.w,base.h),0,0)
   }
   function select(run,index){
-    run.index=(index+run.entries.length)%run.entries.length;
+    const next=(index+run.entries.length)%run.entries.length;
+    if(next!==run.index)proofZoom.reset();
+    run.index=next;
     $("saveNote").textContent="";
     present(run)
   }
@@ -169,6 +171,7 @@ const Roll=(()=>{
   });
   dialog.onclose=()=>{
     if(dialog.open)return;
+    proofZoom.reset();
     active=null;
     releaseCanvases($("strip"));$("strip").replaceChildren();canvas.width=1;canvas.height=1
   };

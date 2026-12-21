@@ -7,6 +7,8 @@ struct CameraBagHeader: View {
     @State private var saved: [HandmadeCamera]=[]
     @State private var drafts: [HandmadeDraft] = []
     private var workshopRouter: WorkshopRouter { trial.workshop }
+    @AppStorage(DeviceCamera.workshopRAWKey) private var preferRAW = false
+    @State private var explainRAW = false
     @State private var error: String?
     private var title: some View {
         Text("CAMERA BAG").modifier(Taped(tape: .blue, size: 18, lean: -1)).accessibilityAddTraits(.isHeader)
@@ -38,8 +40,26 @@ struct CameraBagHeader: View {
                     HStack { workshop; community }
                 }
             }
-            if !saved.isEmpty {
-                Text("Handmade").font(.custom("AvenirNext-Bold",size:20))
+            // Try still follows this preference after the last camera is removed.
+            if !saved.isEmpty || preferRAW {
+                HStack {
+                    Text("Handmade").font(.custom("AvenirNext-Bold",size:20))
+                    Spacer()
+                    Button {
+                        if preferRAW { preferRAW = false } else { explainRAW = true }
+                    } label: {
+                        Label(preferRAW ? "RAW preferred" : "Prefer RAW", systemImage: preferRAW ? "checkmark.circle.fill" : "circle")
+                            .font(.subheadline.bold()).frame(minHeight:44)
+                    }.buttonStyle(.plain)
+                    .accessibilityValue(preferRAW ? "On" : "Off")
+                    .accessibilityIdentifier("workshop-prefer-raw")
+                    .alert("Keep RAW originals?", isPresented: $explainRAW) {
+                        Button("Prefer RAW") { preferRAW = true }
+                        Button("Cancel",role:.cancel) {}
+                    } message: {
+                        Text("Handmade cameras and Try will keep larger DNG files on this device when supported. Selfies, flash, zoom and dim scenes still use HEIC. Shared cameras never change this setting.")
+                    }
+                }
             }
             if let error {
                 HStack {

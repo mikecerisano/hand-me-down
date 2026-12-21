@@ -7,7 +7,7 @@ actor WorkshopCommunity {
     enum LinkError: Error { case unavailable }
     static let shared = WorkshopCommunity()
     private static let endpoint = URL(string: "https://handmedown.camera/api/community/")!
-    private static let feed = endpoint.appending(queryItems: [URLQueryItem(name: "format", value: "6")])
+    private static let feed = endpoint.appending(queryItems: [URLQueryItem(name: "format", value: "7")])
     private let session = URLSession(configuration: .ephemeral)
     private let receipts = "Workshop.privateReceipts.v1"
 

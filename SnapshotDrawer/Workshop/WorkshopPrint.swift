@@ -216,6 +216,13 @@ struct WorkshopPrint: Sendable {
         let shoulder = gain > 1 ? (gain-1)/(gain-k) : 0
         let shadow = p.shadows * (p.shadows < 0 ? 0.008 : 0.015)
         let high = p.highlights * (p.highlights > 0 ? 0.008 : 0.015)
+        let paper = p.darkroom?.paper
+        let stock = p.darkroom?.stock
+        let curveStrength = (p.darkroom?.development ?? 0)*0.0045
+            + (paper == .gloss ? 0.30 : paper == .newsprint ? 0.29 : paper == .matte ? -0.19 : 0)
+            + (stock == .chrome ? 0.21 : stock == .portrait ? -0.14 : 0)
+        let toe = (p.darkroom?.toe ?? 0)*0.008
+        let roll = (p.darkroom?.rolloff ?? 0)*0.008 + (stock == .portrait ? 0.12 : 0)
         var table = [Float](repeating: 0, count: n+1)
         for i in table.indices {
             var light = Double(i)/Double(n)*gain
@@ -228,6 +235,16 @@ struct WorkshopPrint: Sendable {
             x += x*(1-x)*(shadow*t + high*x*x)
             x += p.contrast*0.009*x*(1-x)*(2*x-1)
             x = x*(1-p.fade*0.00165) + p.fade*0.0014
+            if p.darkroom != nil {
+                // Separate monotone stages keep the toe and shoulder from
+                // reversing even with every control at an extreme.
+                x += curveStrength*x*(1-x)*(2*x-1)
+                x += toe*x*(1-x)*(1-x)*(1-x)
+                let t = max(0, x-0.58)
+                x -= roll*t*t/0.84
+                if paper == .matte { x = 0.042 + 0.92*x }
+                if paper == .newsprint { x = 0.09 + 0.77*x }
+            }
             table[i] = Float(decode(unit(x)))
         }
         return table
@@ -235,11 +252,46 @@ struct WorkshopPrint: Sendable {
 
     func render(_ p: WorkshopRecipe, preparedCurve: [Float]? = nil) -> [UInt8] {
         var output = [UInt8](repeating: 255, count: pixels.count)
+        shade(p, preparedCurve: preparedCurve, buffer: &output, w: width, h: height, full: false)
+        return output
+    }
+
+    // Only maps live at proof scale. Develop each original RGB sample independently
+    // in place so a square print doesn't need multiple 36 MB colour buffers.
+    func developDetail(_ p: WorkshopRecipe, rgba: inout [UInt8], width w: Int, height h: Int) throws {
+        guard (1...3000).contains(w), (1...3000).contains(h), rgba.count == w*h*4,
+              w >= width, h >= height else { throw WorkshopRecipe.Failure.invalidFrame }
+        shade(p, preparedCurve: nil, buffer: &rgba, w: w, h: h, full: true)
+    }
+
+    private struct Axis {
+        let a, b: Int
+        let t: Double
+        init(_ i: Int, from n: Int, to size: Int) {
+            let x = min(Double(n-1), max(0, (Double(i)+0.5)*Double(n)/Double(size)-0.5))
+            a = Int(x)
+            b = min(n-1, a+1)
+            t = x-Double(a)
+        }
+    }
+
+    private func shade(_ p: WorkshopRecipe, preparedCurve: [Float]?, buffer output: inout [UInt8],
+                       w: Int, h: Int, full: Bool) {
         let curve = preparedCurve ?? Self.tone(p), colour = p.palette == "Colour"
         let temp = colour ? p.warmth*0.006 : 0
         let magenta = colour ? p.tint*0.005 : 0
         let rw = exp2(temp+magenta*0.4), gw = exp2(-magenta), bw = exp2(-temp+magenta*0.4)
-        let sat = colour ? 1+p.saturation*0.01 : 0
+        let dark = p.darkroom
+        let portrait = dark?.stock == .portrait, chrome = dark?.stock == .chrome
+        let tungsten = dark?.stock == .tungsten
+        let dye = dark?.paper == .newsprint ? 0.53 : (portrait ? 0.90 : chrome ? 1.18 : 1)
+        let sat = colour ? (1+p.saturation*0.01)*dye : 0
+        let reds = (dark?.reds ?? 0)*0.006 + (portrait ? 0.085 : 0)
+        let leaves = (dark?.foliage ?? 0)*0.007 - (portrait ? 0.18 : chrome ? 0.08 : 0)
+        let sky = (dark?.sky ?? 0)*0.006 - (chrome ? 0.22 : 0)
+        let lows = (dark?.lowTone ?? 0)*0.006 - (tungsten ? 0.29 : 0)
+        let highs = (dark?.highTone ?? 0)*0.006 + (tungsten ? 0.14 : 0)
+        let grainBias = (dark?.grainBias ?? 0)*0.009
         let rays = p.streak > 0 ? Glass.map(pixels,width,height,p.span) : []
         let (fr,fg,fb):(Double,Double,Double) = !colour ? (0.7,0.7,0.7) :
             p.flare == "Blue" ? (0.13,0.53,1) : p.flare == "Amber" ? (1,0.54,0.16) : (1,1,1)
@@ -254,49 +306,86 @@ struct WorkshopPrint: Sendable {
         let colourNoise = min(1,Double(max(width,height))*0.003)*p.grain*0.0011
         let pushed = p.grainStyle == .pushed, digital = p.grainStyle == .digital
         let sepia = p.palette == "Sepia"
-        for i in edge.indices {
-            let j = 4*i
-            let bloom = Double(wide[i])*p.bloom*0.0022
-            let halo = Double(tight[i])*p.halation*0.0032
-            let redSpill = spill*(Double(tight[i])*0.42+Double(wide[i])*0.48)
-            let r = (Self.linear[Int(pixels[j])] + bloom + halo + redSpill)*rw
-            let g = (Self.linear[Int(pixels[j+1])] + bloom + 0.16*halo + 0.075*redSpill)*gw
-            let b = (Self.linear[Int(pixels[j+2])] + bloom + 0.035*halo)*bw
-            let y = 0.2126*r + 0.7152*g + 0.0722*b
-            var mid = Double(curve[Self.index(y)]) * (1-Double(edge[i])*p.vignette*0.01)
-            let scale = y > 0 ? sat*mid/y : 0
-            var u = (r-y)*scale, v = (g-y)*scale, z = (b-y)*scale
-            if sepia { u = 0.225*mid; v = -0.027*mid; z = -0.395*mid }
-            let hi = max(u,v,z), lo = min(u,v,z)
-            var amount = mid+lo < 0 ? -mid/lo : 1
-            let peak = mid+hi*amount
-            if peak > 1 && hi > 0 {
-                let spread = (hi-lo)*amount/peak
-                mid *= 1-0.72*spread*spread*(1-1/peak)
-                amount = min(amount,(1-mid)/hi)
+        let columns = full ? (0..<w).map { Axis($0, from: width, to: w) } : []
+        for row in 0..<h {
+            let vCoord = Axis(row, from: height, to: h)
+            for x in 0..<w {
+                let i = row*w+x
+                @inline(__always) func sample(_ map: [Float]) -> Double {
+                    if !full { return Double(map[i]) }
+                    let col = columns[x]
+                    let a = vCoord.a*width, b = vCoord.b*width
+                    let top = Double(map[a+col.a])*(1-col.t) + Double(map[a+col.b])*col.t
+                    let bottom = Double(map[b+col.a])*(1-col.t) + Double(map[b+col.b])*col.t
+                    return top*(1-vCoord.t) + bottom*vCoord.t
+                }
+                let j = 4*i
+                let bloom = sample(wide)*p.bloom*0.0022
+                let halo = sample(tight)*p.halation*0.0032
+                let redSpill = spill*(sample(tight)*0.42+sample(wide)*0.48)
+                let r = (Self.linear[Int(full ? output[j] : pixels[j])] + bloom + halo + redSpill)*rw
+                let g = (Self.linear[Int(full ? output[j+1] : pixels[j+1])] + bloom + 0.16*halo + 0.075*redSpill)*gw
+                let b = (Self.linear[Int(full ? output[j+2] : pixels[j+2])] + bloom + 0.035*halo)*bw
+                let luma = 0.2126*r + 0.7152*g + 0.0722*b
+                var y = luma
+                if let dark {
+                    if !colour {
+                        switch dark.filter {
+                        case .clear: break
+                        case .yellow: y = 0.42*r + 0.56*g + 0.02*b
+                        case .red: y = 0.78*r + 0.19*g + 0.03*b
+                        case .green: y = 0.09*r + 0.88*g + 0.03*b
+                        }
+                    }
+                    // Under monochrome printing a tungsten stock still
+                    // rates blue light faster than red light.
+                    if tungsten && !colour { y = 0.86*y + 0.14*b }
+                    // Positive channel dominance gives soft boundaries and zero
+                    // selection on a neutral. No face detection or image masks.
+                    let change = reds*max(0,r-max(g,b)) + leaves*max(0,g-max(r,b)) + sky*max(0,b-max(r,g))
+                    y *= 1 + change/max(0.02,max(r,g,b))
+                }
+                var mid = Double(curve[Self.index(y)]) * (1-sample(edge)*p.vignette*0.01)
+                let scale = luma > 0 ? sat*mid/luma : 0
+                var u = (r-luma)*scale, v = (g-luma)*scale, z = (b-luma)*scale
+                if colour && (lows != 0 || highs != 0) {
+                    let value = Self.display(mid)
+                    let split = mid*(1-mid)*(lows*(1-value)*(1-value) + highs*value*value)
+                    u += split
+                    v -= 0.19630872483221475*split
+                    z -= split
+                }
+                if sepia { u = 0.225*mid; v = -0.027*mid; z = -0.395*mid }
+                let hi = max(u,v,z), lo = min(u,v,z)
+                var amount = mid+lo < 0 ? -mid/lo : 1
+                let peak = mid+hi*amount
+                if peak > 1 && hi > 0 {
+                    let spread = (hi-lo)*amount/peak
+                    mid *= 1-0.72*spread*spread*(1-1/peak)
+                    amount = min(amount,(1-mid)/hi)
+                }
+                let grey = Self.display(mid)
+                let shadow = pushed ? 1.55-1.1*grey : digital ? 1.8-1.6*grey : 1
+                let delta = sample(grain)*p.grain*0.00128*4*grey*(1-grey)*shadow*(1+grainBias*(1-2*grey))
+                let red = Self.display(mid+amount*u), green = Self.display(mid+amount*v), blue = Self.display(mid+amount*z)
+                let room = min(red,green,blue,1-red,1-green,1-blue)
+                let change = max(-room, min(delta, room))
+                let power = rays.isEmpty ? 0 : sample(rays)*p.streak*0.011
+                let flare = power/(1+power)
+                if !redNoise.isEmpty {
+                    let s = colourNoise*(1-grey)*min(1,grey*8)
+                    let r = sample(redNoise)*s, b = sample(blueNoise)*s
+                    let rr = Self.unit(red+change+r), gg = Self.unit(green+change-0.30*r-0.10*b)
+                    let bb = Self.unit(blue+change+b)
+                    output[j] = Self.byte(rr+(1-rr)*flare*fr)
+                    output[j+1] = Self.byte(gg+(1-gg)*flare*fg)
+                    output[j+2] = Self.byte(bb+(1-bb)*flare*fb)
+                    continue
+                }
+                output[j] = Self.byte(red+change+(1-red-change)*flare*fr)
+                output[j+1] = Self.byte(green+change+(1-green-change)*flare*fg)
+                output[j+2] = Self.byte(blue+change+(1-blue-change)*flare*fb)
             }
-            let grey = Self.display(mid)
-            let shadow = pushed ? 1.55-1.1*grey : digital ? 1.8-1.6*grey : 1
-            let delta = Double(grain[i])*p.grain*0.00128*4*grey*(1-grey)*shadow
-            let red = Self.display(mid+amount*u), green = Self.display(mid+amount*v), blue = Self.display(mid+amount*z)
-            let room = min(red,green,blue,1-red,1-green,1-blue)
-            let change = max(-room, min(delta, room))
-            let power = rays.isEmpty ? 0 : Double(rays[i])*p.streak*0.011
-            let flare = power/(1+power)
-            if !redNoise.isEmpty {
-                let s = colourNoise*(1-grey)*min(1,grey*8)
-                let r = Double(redNoise[i])*s, b = Double(blueNoise[i])*s
-                let rr = Self.unit(red+change+r), gg = Self.unit(green+change-0.30*r-0.10*b)
-                let bb = Self.unit(blue+change+b)
-                output[j] = Self.byte(rr+(1-rr)*flare*fr)
-                output[j+1] = Self.byte(gg+(1-gg)*flare*fg)
-                output[j+2] = Self.byte(bb+(1-bb)*flare*fb)
-                continue
-            }
-            output[j] = Self.byte(red+change+(1-red-change)*flare*fr)
-            output[j+1] = Self.byte(green+change+(1-green-change)*flare*fg)
-            output[j+2] = Self.byte(blue+change+(1-blue-change)*flare*fb)
         }
-        return output
     }
 }

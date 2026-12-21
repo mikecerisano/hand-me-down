@@ -9,6 +9,18 @@ struct WorkshopRecipe: Sendable {
         case medium = "Medium format", film35 = "35mm", film16 = "16mm", super8 = "Super 8"
         case pushed = "Pushed", silver = "Silver", digital = "Digital"
     }
+    struct Darkroom: Sendable {
+        enum Stock: String, Sendable { case neutral = "Neutral", portrait = "Portrait", tungsten = "Tungsten", chrome = "Chrome" }
+        enum Paper: String, Sendable { case neutral = "Neutral", matte = "Matte", gloss = "Gloss", newsprint = "Newsprint" }
+        enum Filter: String, Sendable { case clear = "Clear", yellow = "Yellow", red = "Red", green = "Green" }
+        let stock: Stock
+        let paper: Paper
+        let filter: Filter
+        let development, toe, rolloff, lowTone, highTone, reds, foliage, sky, grainBias: Double
+        static let fields: Set<String> = ["stock","paper","filter","development","toe","rolloff",
+                                          "lowTone","highTone","reds","foliage","sky","grainBias"]
+    }
+    let darkroom: Darkroom?
     let grainStyle: GrainStyle?
     let grainSize, roughness: Double
     let flare: String
@@ -27,14 +39,16 @@ struct WorkshopRecipe: Sendable {
         guard json.count <= 8192,
               let raw = try JSONSerialization.jsonObject(with: json) as? [String: Any],
               let version = raw["format"] as? String else { throw Failure.invalidFields }
-        let textured = version == "handmedown-workshop-6"
-        let latest = textured || version == "handmedown-workshop-5"
+        let advanced = version == "handmedown-workshop-7"
+        let textured = version == "handmedown-workshop-6" || (advanced && raw["grainStyle"] != nil)
+        let latest = advanced || textured || version == "handmedown-workshop-5"
         switch version {
         case "handmedown-workshop-3":
             guard Set(raw.keys) == Self.fields else { throw Failure.invalidFields }
-        case "handmedown-workshop-4", "handmedown-workshop-5", "handmedown-workshop-6":
+        case "handmedown-workshop-4", "handmedown-workshop-5", "handmedown-workshop-6", "handmedown-workshop-7":
             var fields = Self.fields.union(["by","parts"])
             if latest { fields.formUnion(["flare","streak","span"]) }
+            if advanced { fields.formUnion(Darkroom.fields) }
             if textured { fields.formUnion(["grainStyle","grainSize","roughness"]) }
             guard Set(raw.keys) == fields,
                   let by = raw["by"] as? String, by.unicodeScalars.count <= 32,
@@ -68,6 +82,17 @@ struct WorkshopRecipe: Sendable {
                   let v = scalar.value
                   return v >= 32 && v != 127 && !(0x202A...0x202E).contains(v) && !(0x2066...0x2069).contains(v)
               }) else { throw Failure.invalidField("name") }
+        if advanced {
+            guard let stock = Darkroom.Stock(rawValue: raw["stock"] as? String ?? ""),
+                  let paper = Darkroom.Paper(rawValue: raw["paper"] as? String ?? ""),
+                  let filter = Darkroom.Filter(rawValue: raw["filter"] as? String ?? "") else {
+                throw Failure.invalidFields
+            }
+            darkroom = try Darkroom(stock: stock, paper: paper, filter: filter,
+                development: knob("development"), toe: knob("toe"), rolloff: knob("rolloff",0...100),
+                lowTone: knob("lowTone"), highTone: knob("highTone"), reds: knob("reds"),
+                foliage: knob("foliage"), sky: knob("sky"), grainBias: knob("grainBias"))
+        } else { darkroom = nil }
         name = title
         body = try latest ? choice("body","Compact","Instant","Rangefinder","Cinema","Dive","Toy","Studio","VHS") : choice("body","Compact","Instant","Rangefinder")
         flare = try latest ? choice("flare","Blue","Amber","White") : "Blue"

@@ -83,7 +83,6 @@
  .full[data-panel="Parts"] #zoomPart{display:inline-flex}
  .full.detail .stage{transform:scale(2)}
  .full.detail #selection{outline-width:1px;box-shadow:0 0 0 2px #112f30aa}
- .full.detail #selection:after{transform:scale(.65)}
  .bench>.mat{height:clamp(145px,22dvh,215px)}
  body.photoMode .bench>.mat{height:clamp(154px,27dvh,265px)}
  body.full.photoMode .bench>.mat{height:min(86vw,51dvh)}

@@ -14,6 +14,17 @@ if(app){
  for(const style of recipe.grains){
    cases.push(recipe.check(recipe.withGrain({...sample,name:style,grain:92},style,85,45)));
  }
+ for(const stock of recipe.darkChoices.stock){
+   for(const palette of ["Colour","Silver","Sepia"]){
+     const i=recipe.darkChoices.stock.indexOf(stock);
+     const look=recipe.withDarkroom({...wide,name:stock+" "+palette,palette},
+       {stock,paper:recipe.darkChoices.paper[i],filter:recipe.darkChoices.filter[i],
+        sky:-65,reds:17,foliage:32,toe:50,development:82,lowTone:-61,highTone:49,rolloff:76,grainBias:64});
+     cases.push(recipe.check(i===1?recipe.withGrain(look,"Pushed",30,12):look))
+   }
+ }
+ cases.push(recipe.withDarkroom({...sample,contrast:100,shadows:100,highlights:-100},
+   {stock:"Chrome",paper:"Newsprint",development:100,toe:-100,rolloff:100}));
  cases.push(recipe.withGrain({...wide,palette:'Silver'},'Digital',-100,-100));
 }
 const tests=cases.map((p,idx)=>{
@@ -40,7 +51,10 @@ for (w,h,encoded,bytes,expected) in cases {
  precondition(result==print.render(recipe))
  ${app?`let texture=WorkshopPrint.Texture(width:w,height:h,recipe:recipe)
  let finder=try WorkshopPrint(rgba:Array(Data(base64Encoded:bytes)!),width:w,height:h,texture:texture)
- precondition(result==finder.render(recipe,preparedCurve:cached))`:''}
+ precondition(result==finder.render(recipe,preparedCurve:cached))
+ var same=Array(Data(base64Encoded:bytes)!)
+ try print.developDetail(recipe,rgba:&same,width:w,height:h)
+ precondition(result==same)`:''}
  let diff=zip(result,Data(base64Encoded:expected)!).map { abs(Int($0)-Int($1)) }
  Swift.print(recipe.name,w,h,"peak",diff.max()!,"of 255","changed channels",diff.filter{$0 != 0}.count)
  precondition(diff.max()!<=1)

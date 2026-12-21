@@ -30,6 +30,13 @@ const Recipe = (() => {
   const flares=["Blue","Amber","White"];
   const grains=["Medium format","35mm","16mm","Super 8","Pushed","Silver","Digital"];
   const grainKnobs={grainSize:[-100,100],roughness:[-100,100]};
+  const darkChoices={stock:["Neutral","Portrait","Tungsten","Chrome"],
+    paper:["Neutral","Matte","Gloss","Newsprint"],filter:["Clear","Yellow","Red","Green"]};
+  const darkKnobs={development:[-100,100],toe:[-100,100],rolloff:[0,100],lowTone:[-100,100],
+    highTone:[-100,100],reds:[-100,100],foliage:[-100,100],sky:[-100,100],grainBias:[-100,100]};
+  const darkDefaults={stock:"Neutral",paper:"Neutral",filter:"Clear",
+    ...Object.fromEntries(Object.keys(darkKnobs).map(k=>[k,0]))};
+  const darkFormat="handmedown-workshop-7";
   const schema={...legacySchema,title:"HandMeDown workshop 6",
     description:"Structural checks only. Run Recipe.check for part spacing and dynamic fit.",
     properties:{...fields,format:{const:"handmedown-workshop-6"},
@@ -41,6 +48,18 @@ const Recipe = (() => {
     required:[...Object.keys(fields),"by","parts","flare","streak","span","grainStyle","grainSize","roughness"]};
   function check(p){
     if(!p || typeof p!=="object" || Array.isArray(p)) throw Error("Choose a recipe object.");
+    if(p.format===darkFormat){
+      const base={...p,format:Object.hasOwn(p,"grainStyle")?"handmedown-workshop-6":"handmedown-workshop-5"};
+      const settings={};
+      for(const key of Object.keys(darkDefaults)){
+        const value=p[key], range=darkKnobs[key];
+        if(range ? !Number.isInteger(value)||value<range[0]||value>range[1] : !darkChoices[key].includes(value))
+          throw Error("Check the Darkroom setting for "+key+".");
+        settings[key]=value;
+        delete base[key]
+      }
+      return {...check(base),format:darkFormat,...settings}
+    }
     const textured=p.format==="handmedown-workshop-6";
     const latest=textured||p.format==="handmedown-workshop-5";
     if(latest||p.format==="handmedown-workshop-4"){
@@ -95,13 +114,37 @@ const Recipe = (() => {
     if(p.format!=="handmedown-workshop-3"||p.parts)return p;
     return {...p,format:"handmedown-workshop-4",by:"",parts:geometry.standard(p.body)}
   }
+  // Keep pre-Darkroom cameras in their own format until a creator edits a setting.
+  function withoutDarkroom(p){
+    if(p.format!==darkFormat)return p;
+    const base={...p,format:p.grainStyle?"handmedown-workshop-6":"handmedown-workshop-5"};
+    for(const key of Object.keys(darkDefaults))delete base[key];
+    return base
+  }
+  function withDarkroom(camera,settings=camera){
+    const p=withLayout(camera);
+    return {...p,format:darkFormat,flare:p.flare??"Blue",streak:p.streak??0,span:p.span??55,
+      ...Object.fromEntries(Object.entries(darkDefaults).map(([key,v])=>[key,settings[key]??v]))}
+  }
+  // Ignore wire-version differences for gallery duplicates only.
+  // File identity and receipt retries must still use the exact recipe.
+  function galleryKey(camera){
+    return JSON.stringify(check(withDarkroom(check(camera))))
+  }
   // Classic uses the earlier wire format, so ordinary edits still travel to older builds.
   function withGrain(camera,style,size=0,rough=0){
+    if(camera.format===darkFormat)return withDarkroom(withGrain(withoutDarkroom(camera),style,size,rough),camera);
     const {grainStyle,grainSize,roughness,...p}=camera;
     if(!style)return grainStyle?{...p,format:"handmedown-workshop-5"}:p;
     return {...withLayout(p),format:"handmedown-workshop-6",flare:p.flare??"Blue",streak:p.streak??0,
       span:p.span??55,grainStyle:style,grainSize:size,roughness:rough}
   }
-  return {fields,knobs,schema,flares,grains,grainKnobs,withGrain,legacySchema,check,withLayout,examples:[base,instant,range].map(check)};
+  const darkSchema={...schema,title:"HandMeDown workshop 7",
+    properties:{...schema.properties,format:{const:darkFormat},
+      ...Object.fromEntries(Object.entries(darkChoices).map(([key,values])=>[key,{enum:values}])),
+      ...Object.fromEntries(Object.entries(darkKnobs).map(([key,[minimum,maximum]])=>[key,{type:"integer",minimum,maximum}]))},
+    required:[...schema.required.filter(key=>!["grainStyle","grainSize","roughness"].includes(key)),...Object.keys(darkDefaults)],
+    dependentRequired:{grainStyle:["grainSize","roughness"],grainSize:["grainStyle"],roughness:["grainStyle"]}};
+  return {galleryKey,fields,knobs,schema,darkSchema,darkChoices,darkKnobs,darkDefaults,darkFormat,withDarkroom,withoutDarkroom,flares,grains,grainKnobs,withGrain,legacySchema,check,withLayout,examples:[base,instant,range].map(check)};
 })();
 if(typeof module!=="undefined") module.exports=Recipe;

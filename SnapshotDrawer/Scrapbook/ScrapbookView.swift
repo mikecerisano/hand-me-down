@@ -71,11 +71,14 @@ struct ScrapbookView: View {
     @State private var sweep: (from: UUID, before: Set<UUID>, picks: Bool)?
     @State private var confirmingBin = false
     @State private var deletingSolo = false
-    @State private var lastSave: PhotoSaveBatch?
-    @State private var saveProgress: String?
+    private let exports: DrawerExports
+    private var saveProgress: String? { exports.progress }
+    private var lastSave: PhotoSaveBatch? { exports.batch }
+    @Environment(HingeRouting.self) private var trial
     @State private var importNote: String?
     /// Pictures chosen from the phone's own library, on their way to being printed.
     @State private var broughtIn: [PhotosPickerItem] = []
+    @State private var showingPicker = false
 
     /// The camera lying among the prints that has just been picked up to look at.
     @State private var turnedUp: CameraSpec?
@@ -106,9 +109,14 @@ struct ScrapbookView: View {
     }
     private var binQuestion: String { DeleteWords.question(binning) }
     private var binAnswer: String { DeleteWords.answer(binning) }
-    init(library: PhotoLibrary, cameras: CameraModel? = nil) {
+    init(library: PhotoLibrary, cameras: CameraModel? = nil, exports: DrawerExports) {
         _model = State(initialValue: ScrapbookModel(library: library))
         self.cameras = cameras
+        self.exports = exports
+        if let batch = exports.batch {
+            _selecting = State(initialValue: true)
+            _picked = State(initialValue: batch.selection)
+        }
     }
 
     var body: some View {
@@ -127,7 +135,7 @@ struct ScrapbookView: View {
                         withAnimation(.easeOut(duration: 0.2)) { solo = nil }
                     }
                     picked = []
-                    lastSave = nil
+                    exports.clearIfFinished()
                 }
             }
             Button("Cancel", role: .cancel) { binOne = nil }
@@ -137,6 +145,7 @@ struct ScrapbookView: View {
         }
         .sheet(isPresented: $showingTidy) { TidyView(model: model) }
         .sheet(isPresented: $showingCredits) { CreditsNote() }
+        .photosPicker(isPresented: $showingPicker, selection: $broughtIn, maxSelectionCount: 12, matching: .images)
         .onAppear { Feedback.drawer() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
             if model.loadState == .unavailable { Task { await model.reload() } }
@@ -180,7 +189,10 @@ struct ScrapbookView: View {
         .statusBarHidden()
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in today = .now }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in today = .now }
-        .onChange(of: picked) { lastSave = nil }
+        .onDisappear { exports.drawerClosed() }
+        .onChange(of: picked) { _, ids in
+            if ids != lastSave?.selection { exports.clearIfFinished() }
+        }
         // A filtered-out print must not remain selected for sharing or deletion.
         .onChange(of: selecting ? layout.order : []) { _, ids in
             guard selecting else { return }
@@ -385,7 +397,9 @@ struct ScrapbookView: View {
         .onChange(of: model.soloArrival?.id) { _, id in
             // Decided once per look at the desk: later arrivals while one is being shown join the grid as usual.
             guard let id else { return }
-            if selecting {
+            if selecting || selected != nil || showingBag || showingTidy || showingCredits || showingPicker ||
+                turnedUp != nil || held != nil || confirmingBin || model.storageError != nil || trial.workshop.session != nil {
+                // Never start a player underneath another print, sheet or camera bag.
                 model.settled(id)
             } else if solo == nil {
                 solo = model.soloArrival
@@ -531,24 +545,8 @@ struct ScrapbookView: View {
     }
 
     private func saveSelection(_ chosen: [PhotoRecord], kind: PhotoSaveBatch.Kind) {
-        guard saveProgress == nil, !chosen.isEmpty else { return }
-        var batch = lastSave.flatMap { $0.selection == picked ? $0 : nil } ?? PhotoSaveBatch(selection: picked)
-        batch.begin(kind)
-        let remaining = batch.remaining
-        let pending = chosen.filter { remaining.contains($0.id) }
-        guard !pending.isEmpty else { return }
-        let action = kind == .originals ? "Saving unfiltered copies" : "Saving"
-        saveProgress = "\(action) 1 of \(pending.count)…"
-        Task {
-            for (index, record) in pending.enumerated() {
-                saveProgress = "\(action) \(index + 1) of \(pending.count)…"
-                let result = await model.saveToPhotos(record, plain: kind == .originals)
-                batch.record(result, for: record.id, isVideo: record.isVideo)
-                if result == .noAccess { break }
-            }
-            saveProgress = nil
-            if picked == batch.selection { lastSave = batch }
-            UIAccessibility.post(notification: .announcement, argument: batch.message)
+        exports.start(chosen, kind: kind) { [model] record, plain in
+            await model.saveToPhotos(record, plain: plain)
         }
     }
 
@@ -666,9 +664,10 @@ struct ScrapbookView: View {
             .buttonStyle(LabelTape(tape: .blue, size: 11, lean: -0.6))
             .accessibilityLabel("Camera bag: choose which cameras to carry and set each one up")
         // Any picture already on the phone can be printed by the camera in hand, then reprinted as any other.
-        PhotosPicker(selection: $broughtIn, maxSelectionCount: 12, matching: .images) {
+        Button { showingPicker = true } label: {
             Text("+ FROM PHOTOS").modifier(Taped(size: 11, lean: 0.8))
         }
+        .buttonStyle(.plain)
         .accessibilityLabel("Print pictures from Photos")
         Button("ABOUT") { showingCredits = true }
             .buttonStyle(LabelTape(size: 11, lean: -1))
@@ -767,6 +766,7 @@ struct ScrapbookView: View {
                 .padding(.vertical, 6).padding(.horizontal, 14)
             }
             .mask(EdgeFade())
+            .disabled(saveProgress != nil)
         }
     }
 

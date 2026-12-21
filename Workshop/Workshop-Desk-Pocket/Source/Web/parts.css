@@ -6,7 +6,12 @@ body:has(#back.editing) #paper{display:none}
 #back.editing{cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 #back.editing:active{cursor:grabbing}
 #selection{position:absolute;pointer-events:none;outline:2px solid #fffdf8;box-shadow:0 0 0 4px #112f30aa,inset 0 0 0 1px #061a1e88;border-radius:8px}
-#selection:after{content:"";position:absolute;right:-10px;bottom:-10px;width:16px;height:16px;background:#fffdf8;border:2px solid #164139;box-shadow:0 2px 4px #0d302a99;border-radius:50%}
+.partGuide{position:absolute;pointer-events:none;background:#ffda4a;box-shadow:0 0 0 1px #45270088}
+.partGuide.x{width:1px;inset-block:0}
+.partGuide.y{height:1px;inset-inline:0}
+#snapParts{margin-top:7px;font-size:14px}
+#snapParts[aria-pressed=true]{background:var(--green);color:white}
+#snapParts[aria-pressed=true]:before{content:"✓ "}
 .partHead{display:flex;justify-content:space-between;gap:12px;align-items:center}
 #partName{background:#fffefa;border:1px solid var(--line);color:inherit;padding:9px 14px;border-radius:8px;font:650 19px Grotesque;flex:1}
 #removePart{color:var(--rust);font-size:15px}

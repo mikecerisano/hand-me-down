@@ -885,6 +885,47 @@ enum PhotoSaveResult: Sendable {
 }
 
 /// Remember only successful saves for this selection. A retry skips those items.
+/// A fold removes the drawer, but must not cancel a Photos write or forget its receipt.
+@MainActor @Observable final class DrawerExports {
+    private(set) var batch: PhotoSaveBatch?
+    private(set) var progress: String?
+
+    func clearIfFinished() {
+        if progress == nil { batch = nil }
+    }
+
+    func drawerClosed() {
+        // A partial save needs its retry list even if the user folds just after
+        // completion. A successful, finished batch needn't reopen selection mode.
+        if batch?.hasUnfinishedCopies == false { clearIfFinished() }
+    }
+
+    func start(_ chosen: [PhotoRecord], kind: PhotoSaveBatch.Kind,
+               save: @escaping @MainActor (PhotoRecord, Bool) async -> PhotoSaveResult) {
+        guard progress == nil, !chosen.isEmpty else { return }
+        let ids = Set(chosen.map(\.id))
+        var current = batch.flatMap { $0.selection == ids ? $0 : nil } ?? PhotoSaveBatch(selection: ids)
+        current.begin(kind)
+        let remaining = current.remaining
+        let pending = chosen.filter { remaining.contains($0.id) }
+        batch = current
+        guard !pending.isEmpty else { return }
+        let action = kind == .originals ? "Saving unfiltered copies" : "Saving"
+        progress = "\(action) 1 of \(pending.count)…"
+        Task {
+            for (index, record) in pending.enumerated() {
+                progress = "\(action) \(index + 1) of \(pending.count)…"
+                let result = await save(record, kind == .originals)
+                current.record(result, for: record.id, isVideo: record.isVideo)
+                if result == .noAccess { break }
+            }
+            batch = current
+            progress = nil
+            UIAccessibility.post(notification: .announcement, argument: current.message)
+        }
+    }
+}
+
 struct PhotoSaveBatch {
     enum Kind { case prints, originals }
     let selection: Set<UUID>
@@ -899,6 +940,7 @@ struct PhotoSaveBatch {
 
     var saved: Set<UUID> { saved(for: kind) }
     var remaining: Set<UUID> { selection.subtracting(saved) }
+    var hasUnfinishedCopies: Bool { attempted.contains { saved(for: $0) != selection } }
 
     private func saved(for kind: Kind) -> Set<UUID> { kind == .prints ? prints : originals }
 

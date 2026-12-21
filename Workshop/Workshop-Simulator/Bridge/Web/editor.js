@@ -25,6 +25,7 @@ function snapshot(){
   say("");
 }
 function set(newModel,remember=true){
+  printZoom.reset();
   $("feedback").hidden=true;Phone.top();if(remember)snapshot();model={...newModel};original=false;dirty=false;controls();refresh()
 }
 // Only the main print is provisional during continuous input. Proofs always use source.
@@ -43,12 +44,12 @@ function requestRender(draft=false){
   original=false;
   if(!queued)queued=requestAnimationFrame(()=>{queued=0;refresh(pendingDraft)})
 }
-function refresh(drag=false){
+function refresh(drag=false,opening=false){
   if(queued){cancelAnimationFrame(queued);queued=0}
   if(!drag){pendingDraft=false;clearTimeout(settleTimer)}
   $("undo").disabled=!undo.length;
   $("proofs").textContent=model.format.endsWith("-2")?"Versions · v2":"Versions";
-  $("compare").textContent=original?"Show my look":"Show original";
+  $("compare").textContent=original?"My look":"Original";
   pressed($("compare"),original);pressed($("camera"),!proof);pressed($("paper"),proof);
   $("back").hidden=$("trigger").hidden=proof;
   $("print").hidden=!proof;
@@ -58,12 +59,15 @@ function refresh(drag=false){
   Phone.sync();
   if(!image)return;
   if(!source||source.frame!==model.frame){
+    printZoom.reset();
     source=developSource(image,model.frame);source.frame=model.frame;
     smaller=null
   }
   $("print").style.setProperty("--print-ratio",source.w/source.h);
+  $("stage").style.setProperty("--print-ratio",source.w/source.h);
   const signature=JSON.stringify([original,model.format.endsWith("-2"),model.palette,
-    ...Object.keys(Recipe.knobs).map(k=>model[k]),model.flare,model.streak,model.span,model.grainStyle,model.grainSize,model.roughness]);
+    ...Object.keys(Recipe.knobs).map(k=>model[k]),model.flare,model.streak,model.span,model.grainStyle,model.grainSize,model.roughness,
+    ...Object.keys(Recipe.darkDefaults).map(k=>model[k])]);
   if(drag&&!original){
     const draft=source.draft??=developSource(image,model.frame,400);
     // Meter the real lights once. A small highlight must not vanish during a drag.
@@ -78,18 +82,24 @@ function refresh(drag=false){
     if(panel==="Lens"&&$("halation")===document.activeElement)Parts.loupe();
     return
   }
-  if(source.preview!==signature||source.draftShown){
+  // The first view is a tiny finder. Defer the expensive full-size
+  // development until we actually need a print. Never cache it as a proof.
+  if(opening&&!proof){
+    const finder=source.draft??=developSource(image,model.frame,400);
+    develop($("photo"),finder,model,false);
+    source.draftShown=true
+  }else if(source.preview!==signature||source.draftShown){
     develop($("photo"),source,model,original);
     source.draftShown=false;source.preview=signature
   }
   $("print").style.width=({"4:3":"70%","1:1":"55%","2.39:1":"90%"})[model.frame];
-  if(panel==="Lens"&&proof)$("hint").textContent="Tap the print to choose a close-up.";
+  if(proof)$("hint").textContent=panel==="Lens"?"Tap the print to inspect a detail.":model.name;
   if(!proof){
     const [x,y,w,h]=Surface($("back"),model,$("photo"));
     Parts.outline();
     Object.assign($("trigger").style,{left:x/12+"%",top:y/7.9+"%",width:w/6+"%",height:2*h/7.9+"%"})
   }
-  if(panel==="Lens")Parts.loupe();
+  if(panel==="Lens"&&activeTools.get(panel)==="Glow")Parts.loupe();
   if(panel==="Film"&&typeof grainDetail==="function")grainDetail();
   paintSwatches()
 }
@@ -102,12 +112,17 @@ function paintSwatches(){
       if(canvas.source!==image){
         thumbnails.add(canvas,ex,320);canvas.source=image
       }
+    }else if(key==="part"){
+      if(!canvas.painted)thumbnails.swatch(swatch)
     }else if(key==="parts"&&canvas.parentElement.parentElement.hidden){
       thumbnails.cancel(canvas)
     }else thumbnails.swatch(swatch)
   }
 }
 function drawSwatch({canvas,key,v}){
+  if(key==="part"){
+    Surface(canvas,model,$("photo"));canvas.painted=true;return
+  }
   const variant={...model,[key]:v};
   if(key==="body"||key==="parts"){
     if(key==="body"&&!model.format.endsWith("-2")&&
@@ -118,10 +133,17 @@ function drawSwatch({canvas,key,v}){
 async function bundledImage(url){
   return await window.webkit.messageHandlers.workshop.postMessage({action:"sample",name:url})
 }
-async function chooseImage(url){
+async function chooseImage(url,opening=false){
   const next=new Image(),stamp=++ticket;
   function done(){if(url!==sample)URL.revokeObjectURL(url)}
-  next.onload=()=>{
+  const ready=new Promise((resolve,reject)=>{
+    next.onload=resolve;
+    next.onerror=reject
+  });
+  try{
+    next.src=url===sample?await bundledImage(url):url;
+    await ready;
+    if(opening)await document.fonts.ready;
     done();if(stamp!==ticket)return;
     if(next.naturalWidth*next.naturalHeight>50000000){say("Choose a photo up to 50 megapixels.");return}
     // All available print crops are centred between square and 2.39:1.
@@ -143,20 +165,21 @@ async function chooseImage(url){
     image=input;source=null;original=false;
     dispatchEvent(new Event("workshopimage"));
     $("cat").hidden=url===sample;$("privacy").textContent=url===sample?"Pier sample · AI-generated. Your photos stay on this device.":"Your photo stays on this device. Recipes only contain settings.";
-    refresh()
-  };
-  next.onerror=()=>{done();if(stamp===ticket)say("Couldn’t read the image. Try a JPEG or PNG.")};
-  try {next.src=url===sample?await bundledImage(url):url}
-  catch {next.onerror()}
+    refresh(false,opening)
+  }catch(error){
+    done();
+    if(opening)throw error;
+    if(stamp===ticket)say("Couldn’t read the image. Try a JPEG or PNG.")
+  }
 }
 const desk=$("panel");
-function choices(key,title,preview=false){
-  if((key==="body"||key==="palette")&&$("reviews")){
-    const heading=item("div",desk,undefined,"galleryShortcut");
+function choices(parent,key,title,preview=false){
+  if(key==="body"&&$("reviews")){
+    const heading=item("div",parent,undefined,"galleryShortcut");
     item("h2",heading,title);
     button(heading,"Community cameras",()=>window.openGallery())
-  }else item("h2",desk,title);
-  const row=item("div",desk,undefined,"grid");
+  }else item("h2",parent,title);
+  const row=item("div",parent,undefined,"grid");
   row.setAttribute("role","group");row.setAttribute("aria-label",title);
   const options=key==="body"&&!model.format.endsWith("-2")?Layout.bodies:key==="flare"?Recipe.flares:Recipe.fields[key].enum;
   if(key==="body")row.classList.add("bodies");
@@ -189,9 +212,9 @@ function choices(key,title,preview=false){
     }
   }
 }
-function paints(key,title){
-  const head=item("h2",desk,title,"row"),code=item("output",head,model[key].toUpperCase());
-  const row=item("div",desk,undefined,"swatches");
+function paints(parent,key,title){
+  const head=item("h2",parent,title,"row"),code=item("output",head,model[key].toUpperCase());
+  const row=item("div",parent,undefined,"swatches");
   const palette=["#58b4a7","#efadba","#efb531","#f45334","#b4bac3","#f2e9ce","#345586","#25272b"];
   const names=["Sea glass","Bubblegum","Taxi","Tomato","Silver","Vanilla","Cobalt","Graphite"];
   const titleFor=v=>[names[palette.indexOf(v.toLowerCase())],v.toUpperCase()].filter(Boolean).join(" · ");
@@ -213,19 +236,20 @@ function paints(key,title){
   picker.onchange=picker.onblur=()=>{changing=false};
 }
 function syncColour(){
+  $("darkroom")?.sync();
   for(const key of ["warmth","tint","saturation"]){
-    const el=$(key);if(el)el.parentElement.hidden=model.palette!=="Colour"
+    const el=$(key);if(el)(el.closest(".adjustment")||el.parentElement).hidden=model.palette!=="Colour"
   }
 }
 function syncFlare(){
   const buttons=$("flareTypes")?.children;
   if(buttons)for(const b of buttons)pressed(b,b.textContent===(model.streak?model.flare:"Off"))
 }
-function knob(key,title){
-  const label=item("label",desk,undefined,"row");
+function knob(key,title,parent=desk){
+  const label=item("label",parent,undefined,"row");
   item("span",label,title||key[0].toUpperCase()+key.slice(1));
   const slider=item("input",label);slider.id=key;slider.type="range";
-  [slider.min,slider.max]=Recipe.knobs[key]||Recipe.grainKnobs?.[key]||(key==="streak"?[0,100]:[10,100]);if(key==="halation"&&!model.format.endsWith("-2"))slider.max=200;
+  [slider.min,slider.max]=Recipe.knobs[key]||Recipe.grainKnobs?.[key]||Recipe.darkKnobs[key]||(key==="streak"?[0,100]:[10,100]);if(key==="halation"&&!model.format.endsWith("-2"))slider.max=200;
   slider.value=model[key]??(key==="span"?55:0);
   const display=item("output",label);
   const syncSteps=typeof fineControl==="function"&&fineControl(label,slider,display,label.firstChild.textContent);
@@ -240,6 +264,9 @@ function knob(key,title){
     if(!moving){snapshot();moving=true}
     if(key==="streak"||key==="span")Parts.latest();
     if(key==="halation"&&slider.valueAsNumber>100)Parts.upgrade();
+    if(Recipe.darkKnobs[key]&&model.format!==Recipe.darkFormat){
+      model=Recipe.withDarkroom(model);$("darkroom").sync()
+    }
     model[key]=Number(slider.value);update();if(key==="streak")syncFlare();requestRender(true)
   };
   slider.onchange=slider.onblur=slider.onpointercancel=()=>{moving=false;finishDrag()};
@@ -281,7 +308,8 @@ const thumbnails=(()=>{
          c.width=print.width;c.height=print.height;
          c.getContext("2d").drawImage(print,0,0)
        }else Surface(c,p,print);
-       c.dataset.ready="true"
+       c.dataset.ready="true";
+       c.freezeCover?.(c)
      }catch{
        c.replaceWith(document.createTextNode("Preview unavailable"))
      }finally{print.width=print.height=1;schedule()}
@@ -289,7 +317,8 @@ const thumbnails=(()=>{
  }
  function enqueue(c,job){
    waiting.set(c,job);
-   if(observer)observer.observe(c);
+   // A shelf is paged to nine covers. Paint even the clipped rows, one per frame.
+   if(observer&&!c.freezeCover)observer.observe(c);
    else{visible.add(c);schedule()}
  }
  return {add:(c,recipe,limit)=>enqueue(c,{recipe,limit}),swatch:s=>enqueue(s.canvas,{swatch:s}),cancel}
@@ -297,14 +326,41 @@ const thumbnails=(()=>{
 function releaseCanvases(root){
   for(const c of root.querySelectorAll("canvas")){thumbnails.cancel(c);c.width=c.height=1}
 }
+// Each tab remembers its tool while the editor is open. Changing tools
+// never rewrites a recipe or rebuilds inputs under a finger.
+const toolsForPanel=$("toolsForPanel"), activeTools=new Map();
+function toolGroup(title){
+  const section=item("div",desk,undefined,"toolGroup");
+  section.id="group"+toolsForPanel.children.length;
+  const tab=button(toolsForPanel,title,()=>{if(!blocked())showTool(title)});
+  tab.setAttribute("aria-controls",section.id);
+  return section
+}
+function showTool(title,scroll=true){
+  const tabs=[...toolsForPanel.children];
+  if(!tabs.length)return;
+  const selected=tabs.find(b=>b.textContent===title)||tabs[0];
+  activeTools.set(panel,selected.textContent);
+  for(const b of tabs){
+    pressed(b,b===selected);
+    $(b.getAttribute("aria-controls")).hidden=b!==selected
+  }
+  if(scroll){
+    Phone.top();
+    if(panel==="Lens"&&title==="Glow")Parts.loupe()
+  }
+}
 function controls(){
   if(panel==="Parts"&&model.format.endsWith("-2"))panel="Body";
   if(panel==="Parts")proof=false;
   Parts.clear();releaseCanvases(desk);desk.replaceChildren();swatchCanvas=[];
+  toolsForPanel.replaceChildren();toolsForPanel.setAttribute("aria-label",panel+" tools");
   for(const b of $("tabs").children)pressed(b,b.textContent===panel);
   if(panel==="Body"){
-    const label=item("label",desk,"Camera name","label");label.htmlFor="name";
-    const name=item("input",desk);name.type="text";name.value=model.name;name.maxLength=44;name.id="name";
+    const style=toolGroup("Style");
+    const identity=item("div",style,undefined,"identity");
+    const label=item("label",identity,"Camera name","label");label.htmlFor="name";
+    const name=item("input",identity);name.type="text";name.value=model.name;name.maxLength=44;name.id="name";
     let editing=false;
     name.oninput=()=>{
       if(!editing){snapshot();editing=true}
@@ -312,48 +368,79 @@ function controls(){
       say(!name.value.trim()||Array.from(name.value).length>22?"Give your camera a name up to 22 characters.":"")
     };
     name.onblur=()=>{editing=false};
-    if(!model.format.endsWith("-2"))Parts.credit();
-    choices("body","Body style",true);paints("shell","Shell");paints("accent","Shutter");
-    choices("finish","Finish");choices("shutter","Shutter shape");choices("detail","Markings");
+    if(!model.format.endsWith("-2"))Parts.credit(identity);
+    choices(style,"body","Body style",true);
+    const paint=toolGroup("Paint");
+    paints(paint,"shell","Shell");paints(paint,"accent","Shutter");
+    const details=toolGroup("Details");
+    choices(details,"finish","Finish");choices(details,"shutter","Shutter shape");choices(details,"detail","Markings");
+    const starters=toolGroup("Starters");
+    item("h2",starters,"Start from a camera");
+    item("p",starters,"These replace the body and film. Undo brings yours back.","note");
+    const row=item("div",starters,undefined,"grid");
+    for(const ex of Recipe.examples){
+      const b=button(row,ex.name,()=>switchDesign(ex,true));
+      const canvas=item("canvas",b,undefined,"mini");b.prepend(canvas);
+      canvas.width=300;canvas.height=198;canvas.setAttribute("aria-hidden","true");
+      swatchCanvas.push({canvas,ex})
+    }
+    button(starters,"Community cameras",()=>window.openGallery())
   }else if(panel==="Parts"){
     Parts.inspector()
   }else if(panel==="Film"){
-    choices("palette","Film",true);
-    item("h2",desk,"Light");
-    ["exposure","contrast","shadows","highlights","fade"].forEach(key=>knob(key));
-    ["warmth","tint","saturation"].forEach(key=>knob(key));syncColour();
-    item("p",desk,"Exposure runs from −2 to +2 stops. Try lifting shadows on a backlit portrait.","note");
-    if(typeof grainControls==="function"&&!model.format.endsWith("-2"))grainControls();
-    else knob("grain")
+    const light=toolGroup("Light");
+    ["exposure","contrast","shadows","highlights","fade"].forEach(key=>knob(key,null,light));
+    item("p",light,"Pinch the print to zoom, then drag to look around. Tap a number to fine-tune it or reset it.","note");
+    const colour=toolGroup("Colour");
+    choices(colour,"palette","Film",true);
+    ["warmth","tint","saturation"].forEach(key=>knob(key,null,colour));
+    const grain=toolGroup("Grain");
+    if(!model.format.endsWith("-2")){
+      grainControls(grain);
+      darkroomControls(toolGroup("Darkroom"),colour,grain)
+    }else knob("grain",null,grain);
+    syncColour()
   }else if(panel==="Lens"){
     if(!model.format.endsWith("-2")){
-      choices("flare","Anamorphic flare");knob("streak","Strength");knob("span","Length");syncFlare();
-      item("p",desk,"Bright points cast horizontal streaks. Set strength to zero to turn them off.","note")
+      const flare=toolGroup("Flare");
+      choices(flare,"flare","Anamorphic flare");
+      knob("streak","Strength",flare);knob("span","Length",flare);syncFlare();
+      item("p",flare,"Bright points cast horizontal streaks. Set strength to zero to turn them off.","note")
     }
-    choices("frame","Framing");["bloom","halation","vignette"].forEach(key=>knob(key));
-    item("p",desk,model.format.endsWith("-2")?"Use Versions to unlock the extended halation range.":"Bloom softens light. Halation warms bright edges on colour film. Push past 100 for a wider glow.","note");
-    Parts.comparison();
-    item("h2",desk,"Try a complete camera");
-    const row=item("div",desk,undefined,"grid");
-    for(const ex of Recipe.examples){
-      const b=button(row,ex.name,()=>switchDesign(ex,true));
-      const canvas=document.createElement("canvas");
-      canvas.className="mini";canvas.width=300;canvas.height=198;
-      canvas.setAttribute("aria-hidden","true");b.prepend(canvas);
-      swatchCanvas.push({canvas,ex})
-    }
-    item("p",desk,"Each example replaces the body and look. Undo brings yours back.","note")
+    const optics=toolGroup("Glow");
+    knob("bloom",null,optics);knob("halation",null,optics);
+    item("p",optics,model.format.endsWith("-2")?"Use Versions to unlock the extended halation range.":"Bloom softens light. Halation warms bright edges. Tap the print to inspect a detail.","note");
+    Parts.comparison(optics);
+    const frame=toolGroup("Frame");
+    choices(frame,"frame","Framing");knob("vignette",null,frame)
   }else{
-    item("h2",desk,"Camera recipe");
-    button(desk,"Compare versions",()=>$("proofs").click()).className="phone";
-    item("p",desk,"Edit the settings here or paste a recipe from a contributor or coding assistant. Apply to preview it. Only the fields in the workshop format are accepted.","note");
-    const area=item("textarea",desk);area.value=dirty?draft:JSON.stringify(model,null,2);
+    const overview=toolGroup("Overview");
+    const heading=item("h2",overview,model.name,"recipeName");
+    if(model.by)item("span",heading,"by "+model.by);
+    const specs=item("dl",overview,undefined,"recipeInfo");
+    function line(title,...values){
+      item("dt",specs,title);item("dd",specs,values.filter(Boolean).join(" · "))
+    }
+    line("Body",model.body,model.finish,model.frame);
+    line("Film",model.palette,model.stock,model.paper);
+    line("Grain",model.grain?model.grainStyle||"Classic":"Off",model.grain?model.grain+"%":"");
+    line("Flare",model.streak?model.flare+" · "+model.streak+"%":"Off");
+    line("Format","Workshop "+model.format.split("-").pop());
+    const share=item("div",overview,undefined,"recipeActions");
+    button(share,"Share recipe",()=>$("save").click());
+    button(share,"Transfer",()=>$("transfer").click());
+    item("p",overview,"Sharing includes your design and credit. Your photos stay on this device.","note");
+    const code=toolGroup("Edit JSON");
+    item("p",code,"Edit or paste a recipe, then apply it to preview the camera.","note");
+    const area=item("textarea",code);area.value=dirty?draft:JSON.stringify(model,null,2);
     area.spellcheck=false;area.setAttribute("aria-label","Recipe JSON");
     area.oninput=()=>{dirty=true;draft=area.value;say("Apply your edits before saving or switching tabs.")};
-    button(desk,"Apply recipe",()=>read(area.value)).id="apply";
-    button(desk,"Discard edits",()=>{dirty=false;controls();say("")});
-    item("p",desk,"The recipe includes the camera name, optional credit and settings. Your preview photo stays out of the file.","note")
+    const actions=item("div",code,undefined,"recipeActions");
+    button(actions,"Apply recipe",()=>read(area.value)).id="apply";
+    button(actions,"Discard edits",()=>{dirty=false;controls();say("")});
+    button(code,"Compare versions",()=>$("proofs").click())
   }
+  showTool(activeTools.get(panel),false)
 }
 async function read(str){
   try{
@@ -395,12 +482,12 @@ for(const title of ["Body","Parts","Film","Lens","Recipe"]){
         if(!field||(id==="by"&&field.value===""))continue;
         if(!printable.test(field.value)||Array.from(field.value).length>limit){
           say("Use up to "+limit+" printable characters for the "+label+".");
-          field.focus();return
+          showTool("Style");field.focus();return
         }
       }
     }
     if(title==="Parts"&&model.format.endsWith("-2")){$("proofs").click();return}
-    panel=title;if(title==="Lens"||title==="Film")proof=true;if(title==="Body"||title==="Parts")proof=false;
+    panel=title;proof=title!=="Body"&&title!=="Parts";
     controls();refresh();Phone.top();say("")
   })
 }
@@ -439,7 +526,15 @@ $("undo").onclick=()=>{
   if(boundaries.has(undo.at(-1)))return switchDesign(undo.at(-1),true,true);
   model=undo.pop();original=false;controls();refresh();say("")
 };
-$("reset").onclick=()=>{if(!blocked())switchDesign(starter(),true)};
+$("reset").onclick=()=>{
+  if(blocked())return;
+  $("decisionTitle").textContent="Reset this camera?";
+  $("decisionCopy").textContent="Start again with Rink Rat 98. Saved cameras and prints stay in your bag and drawer.";
+  $("okChoice").disabled=false;
+  $("okChoice").textContent="Reset camera";
+  $("okChoice").onclick=()=>{$("decision").close();switchDesign(starter(),true)};
+  $("decision").showModal();$("cancelChoice").focus()
+};
 $("pick").onclick=()=>$("imageFile").click();
 $("cat").onclick=()=>chooseImage(sample);
 $("imageFile").onchange=function(){

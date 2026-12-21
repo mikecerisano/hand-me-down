@@ -23,9 +23,12 @@ actor Thumbnailer {
         }
         // A cropped photo is developed larger, so the part that is kept still has detail.
         let workingEdge = max(longEdge, from)
-        let needed = workingEdge * CGFloat(record.edits?.zoom ?? 1) * (record.edits?.aspect == nil ? 1 : 1.4)
         let request = record.renderRequest
         let look = record.printLook
+        let workshop = look as? WorkshopLook
+        let effective = workshop?.applyingGate(record.edits) ?? record.edits
+        let needed = workshop?.previewEdge(workingEdge, edits: effective)
+            ?? workingEdge * CGFloat(record.edits?.zoom ?? 1) * (record.edits?.aspect == nil ? 1 : 1.4)
         let development = request.development(for: look).forSource(url)
         let developed: CIImage
         if keepDeveloped, let kept = developedKept, kept.url == url, kept.edge == needed, kept.development == development {
@@ -47,7 +50,6 @@ actor Thumbnailer {
             }
         }
         guard !Task.isCancelled else { return nil }
-        let effective = (look as? WorkshopLook)?.applyingGate(record.edits) ?? record.edits
         let original = LookRenderer.apply(effective, to: developed, balanceBacklight: request.balanceBacklight)
         let longest = max(original.extent.width, original.extent.height)
         let fit = workingEdge / longest

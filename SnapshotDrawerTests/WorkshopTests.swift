@@ -38,11 +38,16 @@ import Testing
         let slot = try #require(trial.workshop.session?.id)
         let beforeShare = trial.editorFolds
         trial.hingeChanged(.closed)
+        let writing = trial.editorFolds
+        #expect(trial.acceptsFoldExit(slot: slot, generation: writing))
         #expect(trial.shouldLeaveEditor(slot: slot, after: beforeShare))
         #expect(!trial.shouldLeaveEditor(slot: slot, after: trial.editorFolds))
         trial.hingeChanged(.fullyOpen)
+        #expect(!trial.acceptsFoldExit(slot: slot, generation: writing))
         #expect(!trial.shouldLeaveEditor(slot: slot, after: beforeShare))
         trial.hingeChanged(.closed)
+        #expect(!trial.acceptsFoldExit(slot: slot, generation: writing))
+        #expect(trial.acceptsFoldExit(slot: slot, generation: trial.editorFolds))
         trial.workshop.close(drawer: false)
         trial.workshop.didDismiss()
         trial.workshop.open(camera: nil)
@@ -91,6 +96,93 @@ import Testing
         trial.end(slot)
         trial.hingeChanged(.closed)
         #expect(trial.phase == .idle)
+    }
+
+    @Test func rawIsLocalAndRequiresAnUnzoomedDaylightRearCamera() {
+        for mask in 0..<32 {
+            let allowed = DeviceCamera.workshopAllowsRAW(preferred: mask & 1 != 0,
+                front: mask & 2 != 0, flash: mask & 4 != 0, dim: mask & 8 != 0, zoomed: mask & 16 != 0)
+            #expect(allowed == (mask == 1))
+        }
+    }
+
+    @Test func darkroomIsStrictAndDoesNotCarryCapturePreferences() throws {
+        let source = try gumdrop()
+        var row = try #require(JSONSerialization.jsonObject(with: source.data) as? [String:Any])
+        row["format"] = "handmedown-workshop-7"
+        for key in WorkshopRecipe.Darkroom.fields { row[key] = 0 }
+        row["stock"] = "Portrait"
+        row["paper"] = "Gloss"
+        row["filter"] = "Green"
+        func revision() throws -> RecipeRevision {
+            try RecipeRevision(JSONSerialization.data(withJSONObject: row))
+        }
+        let first = try revision()
+        let camera = try WorkshopRecipe(json: first.data)
+        #expect(camera.darkroom?.stock == .portrait)
+        #expect(camera.grainStyle == nil)
+        #expect(try RecipeRevision(first.data).id == first.id)
+        for (key,value) in [("raw",true as Any),("reds",false),("rolloff",-1),("toe",101),
+                            ("stock","unknown"),("paper",NSNull()),("grainSize",2)] {
+            let old = row[key]
+            row[key] = value
+            #expect(throws: WorkshopRecipe.Failure.self) { try revision() }
+            row[key] = old
+        }
+        row["sky"] = nil
+        #expect(throws: WorkshopRecipe.Failure.self) { try revision() }
+    }
+
+    @Test func darkroomDNGSurvivesRelaunchAndFullExport() async throws {
+        let folder = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var row = try #require(JSONSerialization.jsonObject(with: gumdrop().data) as? [String:Any])
+        row["format"] = "handmedown-workshop-7"
+        for key in WorkshopRecipe.Darkroom.fields { row[key] = 0 }
+        row["stock"] = "Tungsten"
+        row["paper"] = "Matte"
+        row["filter"] = "Clear"
+        row["frame"] = "4:3"
+        row["sky"] = -55
+        row["grainStyle"] = "35mm"
+        row["grainSize"] = -10
+        row["roughness"] = 25
+        let recipe = try RecipeRevision(JSONSerialization.data(withJSONObject: row))
+        let original = try Data(contentsOf: fixture("portrait.dng"))
+        let meter = FinderLight(levels: [31, 61, 97, 137, 171])
+        let library = PhotoLibrary(directory: folder)
+        _ = try await library.add(original: original, fileExtension: "dng", capturedAt: .now,
+            cameraID: "workshop." + recipe.id, flashFired: false, dateStampOn: false,
+            finderLight: meter, workshopData: recipe.data)
+        let reopened = PhotoLibrary(directory: folder)
+        let records = try await reopened.checkedRecords()
+        let record = try #require(records.first)
+        let url = await reopened.originalURL(for: record)
+        #expect(record.handmade?.darkroom?.sky == -55)
+        #expect(record.renderRequest.development(for: record.printLook) == .pack(flash:false, light:meter))
+        let thumb = try #require(await Thumbnailer().render(record: record, originalAt: url, longEdge: 240, from: 480))
+        #expect(thumb.width == 240 && thumb.height == 180)
+        let data = try LookRenderer().jpeg(of: record, originalAt: url)
+        let result = try #require(CIImage(data: data))
+        #expect(result.extent.size == CGSize(width: 3000, height: 2250))
+        #expect(try Data(contentsOf: url) == original)
+    }
+
+    @Test func handmadeExportsResolveDetailFinerThanTheProof() throws {
+        let source = try gumdrop()
+        var row = try #require(JSONSerialization.jsonObject(with: source.data) as? [String:Any])
+        for key in ["exposure","shadows","highlights","contrast","saturation","warmth","tint","bloom",
+                    "grain","fade","vignette","streak","halation"] { row[key] = 0 }
+        row["palette"] = "Colour"
+        let recipe = try WorkshopRecipe(json: JSONSerialization.data(withJSONObject: row))
+        let maps = try WorkshopPrint(rgba: [128,128,128,255], width: 1, height: 1)
+        var detail: [UInt8] = [55,55,55,255,190,190,190,255,55,55,55,255]
+        let original = detail
+        try maps.developDetail(recipe, rgba: &detail, width: 3, height: 1)
+        #expect(detail == original)
+        #expect(throws: WorkshopRecipe.Failure.self) {
+            try maps.developDetail(recipe, rgba: &detail, width: 3001, height: 1)
+        }
     }
 
     @Test func customGrainRequiresCompleteVersionedSettings() throws {
@@ -459,5 +551,138 @@ import Testing
         var square = Edits()
         square.aspect = 1
         #expect(LookRenderer.apply(square, to: full).extent.size == CGSize(width: 960, height: 960))
+    }
+}
+
+extension WorkshopTests {
+    @MainActor @Test func removingActiveDesignWhileSavingKeepsRecipeAndRestoresCamera() async throws {
+        let root = tempDirectory()
+        let domain = "handmade-capture-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            defaults.removePersistentDomain(forName: domain)
+        }
+        let library = PhotoLibrary(directory: root)
+        let revision = try gumdrop()
+        let id = "workshop." + revision.id
+        let shelf = WorkshopShelf(root: root)
+        _ = try await shelf.perform(["action": "add", "recipe": String(decoding: revision.data, as: UTF8.self)],
+                                    slot: UUID(), library: library)
+        let camera = FakeCamera()
+        let model = CameraModel(camera: camera, library: library, reviewDuration: .zero,
+                                defaults: defaults, isolatedLineup: .beta)
+        model.installHandmade(try await shelf.carriedDesigns(), pickingUp: id)
+        try #require(model.camera.id == id)
+        await model.appear()
+        await camera.set(captureDelay: .milliseconds(400))
+        let press = Task { await model.shutter() }
+        for await _ in camera.captureStarted { break }
+        let leave = Task { await model.disappear() }
+        let entry = try #require(try await shelf.cameras().first)
+        try await shelf.removeCamera(entry)
+        try #require(model.status == .saving)
+        model.installHandmade(try await shelf.carriedDesigns())
+        #expect(model.finds.resolve(id) != nil)
+        await press.value
+        await leave.value
+        await model.appear()
+        #expect(model.finds.resolve(id) == nil)
+        #expect(model.finds.resolve(model.camera.id) != nil)
+        #expect(model.finds.isCarried(model.camera.id))
+        let print = try #require(await library.all().first)
+        #expect(print.cameraID == id && print.workshopData == revision.data)
+    }
+}
+
+extension WorkshopTests {
+    @Test func darkroomPrintAndProofAgreeOnOverallColour() throws {
+        var row = try #require(JSONSerialization.jsonObject(with:gumdrop().data) as? [String:Any])
+        row["format"]="handmedown-workshop-7"
+        for key in WorkshopRecipe.Darkroom.fields {row[key]=0}
+        row["stock"]="Chrome"; row["paper"]="Gloss"; row["filter"]="Yellow"
+        row["rolloff"]=85; row["grainStyle"]="Digital"; row["grainSize"]=12; row["roughness"]=35
+        row["grain"]=70; row["streak"]=100; row["halation"]=175
+        let recipe=try RecipeRevision(JSONSerialization.data(withJSONObject:row))
+        let look=WorkshopLook(id:"workshop."+recipe.id,recipe:try WorkshopRecipe(json:recipe.data))
+        let renderer=LookRenderer()
+        func sample(_ input:CIImage)->[UInt8] {
+            let img=LookRenderer.resize(input,longEdge:90)
+            var bytes=[UInt8](repeating:0,count:Int(img.extent.width*img.extent.height)*4)
+            LookRenderer.context.render(img,toBitmap:&bytes,rowBytes:Int(img.extent.width)*4,bounds:img.extent,format:.RGBA8,colorSpace:CGColorSpace(name:CGColorSpace.sRGB)!)
+            return bytes
+        }
+        for (file,aspect,turn,effect) in [("scene.heic",1.0,0,0.0),("portrait.dng",0.75,1,0.8),("scene.heic",2.39,3,-0.75)] {
+            let url=fixture(file)
+            var e=Edits();e.aspect=aspect;e.effect=effect;e.quarterTurns=turn
+            if turn>0 {e.straighten=8;e.zoom=1.45;e.centreX=0.4}
+            let request=RenderRequest(flashFired:false,dateStamp:nil,seed:123,effect:effect)
+            let export=try renderer.finished(originalAt:url,look:look,request:request,edits:e)
+            let raw=try renderer.develop(originalAt:url,development:request.development(for:look))
+            let proof=renderer.preview(frame:LookRenderer.apply(e,to:raw),look:look,lcdSize:CGSize(width:1000,height:1000),request:request,live:false)
+            let a=sample(CIImage(cgImage:export)), b=sample(proof)
+            let delta=zip(a,b).map{abs(Int($0)-Int($1))}
+            let mean=Double(delta.reduce(0,+))*4/Double(delta.count*3)
+            #expect(a.count==b.count)
+            #expect(mean<6)
+        }
+    }
+}
+
+extension WorkshopTests {
+    @MainActor @Test func rapidSecondHandmadeShotKeepsMeterDuringReplay() async throws {
+        let root = tempDirectory()
+        let domain = "review-capture-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defaults.set(true, forKey: DeviceCamera.workshopRAWKey)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            defaults.removePersistentDomain(forName: domain)
+        }
+        let library = PhotoLibrary(directory: root)
+        let revision = try gumdrop()
+        let id = "workshop." + revision.id
+        let shelf = WorkshopShelf(root: root)
+        _ = try await shelf.perform(["action":"add","recipe":String(decoding:revision.data,as:UTF8.self)],slot:UUID(),library:library)
+        let camera = FakeCamera()
+        let model = CameraModel(camera: camera, library: library, reviewDuration: .seconds(2),
+                                defaults: defaults, isolatedLineup: .beta)
+        model.installHandmade(try await shelf.carriedDesigns(), pickingUp: id)
+        try #require(model.camera.id == id)
+        await model.appear()
+        let frame=CIImage(color:CIColor(red:0.35,green:0.35,blue:0.35)).cropped(to:CGRect(x:0,y:0,width:640,height:480))
+        await camera.send(frame:frame)
+        for _ in 0..<300 {
+            if model.lcdImage != nil {break}
+            try await Task.sleep(for:.milliseconds(10))
+        }
+        try #require(model.lcdImage != nil)
+        let press=Task {await model.shutter()}
+        for _ in 0..<300 {
+            if model.status == .reviewing {break}
+            try await Task.sleep(for:.milliseconds(10))
+        }
+        try #require(model.status == .reviewing)
+        for _ in 0..<6 {await camera.send(frame:frame);try await Task.sleep(for:.milliseconds(30))}
+        model.shutterDown()
+        await model.shutterUp()
+        await press.value
+        await model.disappear()
+        let records=try await library.checkedRecords().sorted{$0.capturedAt<$1.capturedAt}
+        try #require(records.count==2)
+        #expect(records[0].finderLight != nil)
+        #expect(records[1].finderLight == records[0].finderLight)
+    }
+
+    @Test func squareHandmadePreviewHasEnoughPixelsAfterCrop() throws {
+        let recipe = try WorkshopRecipe(json: gumdrop().data)
+        let look = WorkshopLook(id: "square", recipe: recipe)
+        let edits = look.applyingGate(nil)
+        let needed = look.previewEdge(480, edits: edits)
+        let raw = try LookRenderer().develop(originalAt: fixture("portrait.dng"), longEdge: needed,
+                                             development: .pack(flash: false, light: nil))
+        let crop = LookRenderer.apply(edits, to: raw)
+        #expect(crop.extent.width == crop.extent.height)
+        #expect(crop.extent.width >= 480)
     }
 }

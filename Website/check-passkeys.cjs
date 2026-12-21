@@ -16,22 +16,26 @@ async function run(){
   page.setDefaultTimeout(6000);
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
-  let assertion,session;
+  let assertion,session,attempts=0;
   page.on('request',req=>{
     if(req.url()!==origin+'/api/community/'||!req.postData())return;
     const body=JSON.parse(req.postData());
+    if(body.action==='deskLoginOptions')attempts++;
     if(body.action==='deskLogin')assertion=body;
     if(body.action==='queue')session=req.headers().authorization?.slice(7);
   });
   const click=s=>page.click('#'+s);
   const visible=s=>page.waitForSelector('#'+s,{visible:true});
-  const logout=async()=>{
+  const logout=async(passkeys=true)=>{
+    const before=attempts;
     const done=page.waitForResponse(r=>r.request().postData()?.includes('deskLogout')&&r.ok());
     await click('logout');
     await done;
-    await visible('secret');
-    assert.equal(await page.$eval('#secret',i=>i.value),'');
+    await visible(passkeys?'useKey':'secret');
+    if(passkeys)assert.equal(await page.$('#secret'),null);
+    else assert.equal(await page.$eval('#secret',i=>i.value),'');
     assert.equal((await request({action:'queue'},session)).status,401);
+    assert.equal(attempts,before);
   };
   const password=async()=>{
     await page.type('#secret','local-review');
@@ -50,6 +54,10 @@ async function run(){
     await page.setViewport({width:375,height:740});
     await page.goto(origin+'/admin/');
     await visible('useKey');
+    assert.equal(await page.$('input'),null);
+    await click('usePassword');
+    await visible('secret');
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'secret');
     assert.equal(await page.$eval('#username',el=>el.value),'admin');
     assert.equal(await page.$eval('#secret',el=>el.autocomplete),'current-password');
     assert.equal((await request({action:'deskEnrollOptions'})).status,401);
@@ -64,9 +72,10 @@ async function run(){
     await page.waitForFunction(()=>document.querySelector('#keyStatus').textContent.includes('Passkey saved'));
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await logout();
+    const before=attempts;
     await page.reload();
-    await click('useKey');
     await visible('logout');
+    assert.equal(attempts,before+1);
     assert(assertion&&session?.startsWith('desk.'));
     assert(await page.$eval('#keys',e=>e.hidden));
     assert.equal((await request(assertion)).status,400);
@@ -75,6 +84,22 @@ async function run(){
     await click('activity');
     await visible('stats .statsHead');
     await logout();
+    // A canceled sheet leaves one-tap retry, with no password fields or re-prompt.
+    const cancel=await page.evaluateOnNewDocument(()=>{
+      Object.defineProperty(navigator.credentials,'get',{configurable:true,value:async()=>{
+        throw new DOMException('Canceled','NotAllowedError')
+      }});
+    });
+    await page.reload();
+    await page.waitForFunction(()=>document.querySelector('#galleryStatus').textContent.includes('prompt closed'));
+    assert.equal(await page.$('input'),null);
+    await page.removeScriptToEvaluateOnNewDocument(cancel.identifier);
+    await page.evaluate(()=>{delete navigator.credentials.get});
+    await click('useKey');
+    await visible('logout');
+    await logout();
+    await click('usePassword');
+    assert.equal(await page.$eval('#secret',i=>i.value),'');
     await password();
     await click('keyList summary');
     page.once('dialog',d=>d.accept());
@@ -93,9 +118,9 @@ async function run(){
     await click('signin button');
     await visible('logout');
     assert(await page.$eval('#keys',e=>e.hidden));
-    await logout();
+    await logout(false);
     assert.deepEqual(errors,[]);
-    console.log('Passed setup, passkey sign-in, stats, origin and replay checks, management permissions, sign-out, removal and password recovery.');
+    console.log('Passed setup, automatic passkey sign-in, cancel and retry, stats, origin and replay checks, management permissions, sign-out, removal and password recovery.');
   }catch(e){
     console.error('Desk status:',await page.evaluate(()=>['galleryStatus','keyStatus'].map(id=>document.getElementById(id)?.textContent)),errors);
     throw e;

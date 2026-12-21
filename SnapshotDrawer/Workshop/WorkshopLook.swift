@@ -61,6 +61,13 @@ struct WorkshopLook: Look {
         if result.aspect == nil { result.aspect = recipe.aspect }
         return result
     }
+    // A square finder keeps only the short side of a 4:3 sensor.
+    // Allow room for the gate before grading, up to the proof resolution.
+    func previewEdge(_ edge: CGFloat, edits: Edits?) -> CGFloat {
+        let proof = min(edge, workingLongEdge)
+        return proof * CGFloat(edits?.zoom ?? 1) * (edits?.aspect == nil ? 1 : 1.4)
+    }
+
     func frame(_ image: CIImage, _ request: RenderRequest) -> CIImage { image }
 
     func treatment(_ image: CIImage, _ request: RenderRequest) -> CIImage {
@@ -69,11 +76,35 @@ struct WorkshopLook: Look {
         return CIImage(cgImage:output).transformed(by:CGAffineTransform(translationX:box.minX,y:box.minY))
     }
 
+    // Keep glow, light detection and grain on the original 1,000-pixel grid.
+    // Apply the grade at export resolution. A failed export must never yield a plain photo.
+    func finished(_ image: CIImage) throws -> CGImage {
+        let proof = LookRenderer.resize(image, longEdge: workingLongEdge)
+        let full = LookRenderer.resize(image, longEdge: LookRenderer.outputLongEdge)
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let maps = Self.bytes(proof, space: space), var pixels = Self.bytes(full, space: space)
+        else { throw RenderError.renderFailed }
+        let engine = try WorkshopPrint(rgba: maps, width: Int(proof.extent.width), height: Int(proof.extent.height))
+        let w = Int(full.extent.width), h = Int(full.extent.height)
+        try engine.developDetail(recipe, rgba: &pixels, width: w, height: h)
+        guard let cg = Self.bitmap(pixels, w, h, space) else { throw RenderError.renderFailed }
+        return cg
+    }
+
     // The finder already consumes CGImage. Avoid a second Core Image round trip per frame.
     func processed(_ image: CIImage, texture: WorkshopPrint.Texture? = nil) -> CGImage? {
         let box = image.extent.integral
-        guard box.width > 0, box.height > 0, max(box.width,box.height) <= 1002,
+        guard max(box.width,box.height) <= workingLongEdge,
               let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let raw = Self.bytes(image, space: space) else { return nil }
+        let w = Int(box.width), h = Int(box.height)
+        guard let engine = try? WorkshopPrint(rgba:raw,width:w,height:h,texture:texture) else { return nil }
+        return Self.bitmap(engine.render(recipe, preparedCurve:liveCurve),w,h,space)
+    }
+
+    private static func bytes(_ image: CIImage, space: CGColorSpace) -> [UInt8]? {
+        let box = image.extent.integral
+        guard box.width > 0, box.height > 0, max(box.width,box.height) <= LookRenderer.outputLongEdge,
               let source = LookRenderer.context.createCGImage(image, from: box, format: .RGBA8, colorSpace: space)
         else { return nil }
         let w = source.width, h = source.height
@@ -84,8 +115,11 @@ struct WorkshopLook: Look {
             ctx.draw(source, in:CGRect(x:0,y:0,width:w,height:h))
             return true
         }
-        guard drawn, let engine = try? WorkshopPrint(rgba:raw,width:w,height:h,texture:texture),
-              let provider = CGDataProvider(data: Data(engine.render(recipe, preparedCurve:liveCurve)) as CFData),
+        return drawn ? raw : nil
+    }
+
+    private static func bitmap(_ pixels: [UInt8], _ w: Int, _ h: Int, _ space: CGColorSpace) -> CGImage? {
+        guard let provider = CGDataProvider(data: Data(pixels) as CFData),
               let output = CGImage(width:w,height:h,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:w*4,space:space,
                                    bitmapInfo:CGBitmapInfo(rawValue:CGImageAlphaInfo.noneSkipLast.rawValue),
                                    provider:provider,decode:nil,shouldInterpolate:false,intent:.defaultIntent) else {return nil}

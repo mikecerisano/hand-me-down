@@ -20,7 +20,7 @@ const CameraGallery=(()=>{
   function matches(p,query){
     const fields=[p.name,p.by,p.body,p.palette,p.frame,p.finish,p.detail,
       p.palette==="Silver"?"black and white monochrome b&w &":p.palette==="Colour"?"color":"",
-      p.streak?p.flare+" flare":"",p.halation?"halation":"",p.grain?"grain":"",p.grainStyle];
+      p.streak?p.flare+" flare":"",p.halation?"halation":"",p.grain?"grain":"",p.grainStyle,p.stock,p.paper];
     const text=fold(fields.join(" "));
     return fold(query).split(/\s+/).every(word=>text.includes(word))
   }

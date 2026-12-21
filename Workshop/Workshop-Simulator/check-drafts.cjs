@@ -6,7 +6,12 @@ const env=vm.createContext({
   say(){},clearTimeout,setTimeout,locked:false,blocked:()=>false,
   window:{addEventListener(k,fn){listeners[k]=fn}},queueMicrotask,document:{addEventListener(k,fn){listeners[k]=fn}},
   json(){return design},
-  async post(action,data){await new Promise(done=>setTimeout(done,3));events.push(action+":"+(data?.recipe||""));if(reject)throw Error("storage")}
+  async post(action,data){
+    await new Promise(done=>setTimeout(done,3));
+    events.push(action+":"+(data?.recipe||data?.generation||""));
+    if(reject)throw Error("storage");
+    if(action==="fold"&&data.generation==="3")return "stale"
+  }
 });
 vm.runInContext(fs.readFileSync("Bridge/HandOff.js","utf8"),env);
 async function finalEditDuringCompletion(){
@@ -42,7 +47,7 @@ async function imports(){
    addEventListener(){},createElement:()=>({}),body:{classList:{contains:()=>false}}
  };
  const context=vm.createContext({
-   document,locked:false,window:{addEventListener(){}},Blob,Phone:{top(){}},
+   document,locked:false,window:{addEventListener(){}},Blob,Phone:{top(){}},printZoom:{reset(){}},
    Recipe:require("./Bridge/Web/recipe.js"),Layout:require("./Bridge/Web/layout.js"),
    post:async(action,{recipe,store})=>{
      if(action==="branch"){
@@ -173,6 +178,11 @@ async function imports(){
  design="colour";listeners.input({type:"input",target:{type:"color"}});
  await env.exitWorkshop("leave");
  assert.deepEqual(events.slice(-2),["draft:colour","leave:"]);
+ design="folding";
+ assert.equal(await env.exitWorkshop("fold",{generation:"3"}),"stale");
+ assert.deepEqual(events.slice(-2),["draft:folding","fold:3"]);
+ design="reopened";await env.keepDesign();
+ assert.equal(events.at(-1),"draft:reopened");
  reject=true;design="discard";
  await env.exitWorkshop("leave");
  assert.equal(events.at(-1),"confirm");

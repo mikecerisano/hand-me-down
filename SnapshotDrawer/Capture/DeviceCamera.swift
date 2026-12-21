@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import Combine
 import Photos
 import CoreImage
 import Foundation
@@ -178,6 +179,22 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
         orientConnections()
     }
 
+    /// Camera Control and Workshop can have separate sessions. Only stop a
+    /// recording for an interruption of the session that is actually filming.
+    func observeInterruptions(_ handler: @escaping @Sendable () -> Void) -> AnyCancellable {
+        let center = NotificationCenter.default
+        return center.publisher(for: AVCaptureSession.wasInterruptedNotification, object: session)
+            .merge(with: center.publisher(for: AVCaptureSession.runtimeErrorNotification, object: session))
+            .sink { _ in handler() }
+    }
+
+    func prepareForMovie() async throws {
+        try await onQueue {
+            guard self.sessionRequested, !self.session.isInterrupted else { throw DeviceCameraError.cannotConfigure }
+            if !self.session.isRunning { try self.ensureRunning() }
+        }
+    }
+
     func stop() async {
         try? await onQueue {
             self.sessionRequested = false
@@ -242,6 +259,14 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
         try await capture(flash:flash, workshop:workshopCapture)
     }
 
+    // A local storage choice, never imported from a camera file or the gallery.
+    static let workshopRAWKey = "workshopPreferBayerRAW"
+    static var workshopRAW: Bool { UserDefaults.standard.bool(forKey: workshopRAWKey) }
+
+    static func workshopAllowsRAW(preferred: Bool, front: Bool, flash: Bool, dim: Bool, zoomed: Bool) -> Bool {
+        preferred && !front && !flash && !dim && !zoomed
+    }
+
     func capture(flash: Bool, workshop: Bool) async throws -> CapturedOriginal {
         try await withCheckedThrowingContinuation { continuation in
             queue.async { [self] in
@@ -260,7 +285,12 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
                 // many-frame picture instead, and the look is laid on that. A flash makes its own light.
                 // The sensor's own picture is only to be had with no zoom on the lens: asking for one zoomed in stops the app.
                 let zoomed = (self.device?.videoZoomFactor ?? 1) != 1 || (self.device?.isRampingVideoZoom ?? false)
-                let raw = workshop || (self.isDim && !flash) || zoomed ? nil : self.bayerRAWFormat
+                let allowRAW = workshop
+                    ? Self.workshopAllowsRAW(preferred: Self.workshopRAW, front: self.front,
+                                             flash: flash, dim: self.isDim, zoomed: zoomed)
+                    : !(self.isDim && !flash) && !zoomed
+                // Only select a format advertised by the currently connected output.
+                let raw = allowRAW ? self.bayerRAWFormat : nil
                 let settings: AVCapturePhotoSettings
                 if let raw {
                     settings = AVCapturePhotoSettings(rawPixelFormatType: raw)

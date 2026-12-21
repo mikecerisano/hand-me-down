@@ -7,7 +7,7 @@ const catalogue = 'workshop/catalogue-v1.json';
 // Keep the original bucket in the sum. New events spread across eight
 // independent conditional writes, even for a single popular camera.
 const activity = Array.from({length:8},(_,i)=>i?'workshop/activity-v2-'+i+'.json':'workshop/activity-v1.json');
-const starters = new Set(require('../starters.json').map(({recipe})=>JSON.stringify(Recipe.check(Recipe.withLayout(recipe)))));
+const starters = new Set(require('../starters.json').map(({recipe})=>Recipe.galleryKey(recipe)));
 const sha = s => createHash('sha256').update(s).digest('hex');
 const error = (code,message) => { throw Object.assign(new Error(message), {publicCode:code}); };
 const invalid = () => error(400,'Check your recipe and try again.');
@@ -81,10 +81,10 @@ async function count(req,b){
   },activity[lane]);
 }
 // Build 1265 rejects the entire feed on an unfamiliar recipe. Only capable
-// clients opt in to v6, using a separate CDN cache key.
-async function gallery(textured,strict=false){
+// clients opt in to each format, using a separate CDN cache key.
+async function gallery(version,strict=false){
   const {data}=await read();
-  const rows=data.items.filter(i=>i.state==='approved'&&(textured||i.recipe.format!=='handmedown-workshop-6'))
+  const rows=data.items.filter(i=>i.state==='approved'&&Number(i.recipe.format.split('-').pop())<=version)
     .sort((a,b)=>(b.approvedAt??b.created)-(a.approvedAt??a.created));
   const totals=new Map();
   if(rows.length){
@@ -147,7 +147,7 @@ async function websiteTotals(){
 }
 async function stats(){
   // Never present a storage outage as a day with no visitors or bag adds.
-  const [site,cameras]=await Promise.allSettled([websiteTotals(),gallery(true,true)]);
+  const [site,cameras]=await Promise.allSettled([websiteTotals(),gallery(7,true)]);
   return {
     site:site.status==='fulfilled'?site.value:null,
     cameras:cameras.status==='fulfilled'?cameras.value.items.map(({id,adds,downloads})=>({id,adds,downloads})):null
@@ -186,7 +186,10 @@ function throttle(req,data,now){
   data.rates.push({at:now,bucket});
 }
 async function handle(req){
-  if(req.method==='GET')return gallery(new URL(req.url,'https://handmedown.camera').searchParams.get('format')==='6');
+  if(req.method==='GET'){
+    const format=new URL(req.url,'https://handmedown.camera').searchParams.get('format');
+    return gallery(format==='7'?7:format==='6'?6:5);
+  }
   if(req.method!=='POST')error(405,'Use GET or POST.');
   if(req.headers['content-type']?.split(';')[0]!=='application/json')invalid();
   const b=req.body;
@@ -220,10 +223,11 @@ async function handle(req){
       if(existing.digest!==digest)error(409,'Receipt already in use.');
       return {unchanged:true,value:receipt(existing)};
     }
-    if(starters.has(JSON.stringify(recipe)))error(409,'Make a variation of this starter before submitting.');
+    const key=Recipe.galleryKey(recipe);
+    if(starters.has(key))error(409,'Make a variation of this starter before submitting.');
     const now=Date.now();
     data.items=data.items.filter(i=>!i.closed||i.closed>now-90*86400000);
-    if(data.items.some(i=>i.digest===digest&&!i.closed))error(409,'That camera is already in review or in the gallery.');
+    if(data.items.some(i=>!i.closed&&(i.digest===digest||Recipe.galleryKey(i.recipe)===key)))error(409,'That camera is already in review or in the gallery.');
     if(data.items.length>=500||data.items.filter(i=>i.state==='pending').length>=150)limit();
     throttle(req,data,now);
     const row={id:'c-'+randomBytes(10).toString('hex'),recipe,owner,digest,state:'pending',created:now};

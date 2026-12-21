@@ -15,6 +15,15 @@ import SwiftUI
     }
 }
 
+/// The handoff normally carries settings alone. Show a local label while the
+/// camera loads, without capturing a viewfinder frame or delaying startup.
+struct LockedCameraPlaceholder: View {
+    var body: some View {
+        Text("HANDMEDOWN").modifier(Taped(tape: .red, size: 16, lean: -1.2))
+            .allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
 private struct LockScreenCamera: View {
     let session: LockedCameraCaptureSession
     @State private var model: CameraModel?
@@ -48,6 +57,8 @@ private struct LockScreenCamera: View {
                     CameraScreen(model: model)
                         .frame(width: width, height: Device.hasHinge ? short : width * 466 / 678)
                         .rotationEffect(.degrees(upright ? 90 : 0))
+                } else if still == nil {
+                    LockedCameraPlaceholder().rotationEffect(.degrees(upright ? 90 : 0))
                 }
                 if let still {
                     let long = max(geometry.size.width, geometry.size.height), short = min(geometry.size.width, geometry.size.height)

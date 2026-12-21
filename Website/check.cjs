@@ -47,8 +47,11 @@ const wait = ms => new Promise(resolve => setTimeout(resolve,ms));
         assert(await page.evaluate(()=>[...document.querySelectorAll('article img')].every(i=>i.complete&&i.naturalWidth)));
       }
       await visit('/community/');
-      const cameras=await page.$$eval('.starters a',links=>links.map(a=>a.pathname));
-      assert(cameras.length>=8);
+      assert.equal(await page.$('#starterShelf, .starters'),null);
+      // Bookmarks and old handmedown:// links still resolve outside the gallery.
+      const pocket=require('node:path').resolve(__dirname,'../Workshop/Workshop-Desk-Pocket/Source');
+      const cameras=require(pocket+'/review.cjs').catalog(pocket+'/examples').map(row=>'/cameras/'+row.id.slice(9)+'/');
+      assert.equal(cameras.length,8);
       for(const path of width===1360?cameras:[cameras[0]]) {
         await visit(path);
         const expected=await page.$eval('h1',el=>el.textContent);

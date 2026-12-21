@@ -83,7 +83,6 @@
  .full[data-panel="Parts"] #zoomPart{display:inline-flex}
  .full.detail .stage{transform:scale(2)}
  .full.detail #selection{outline-width:1px;box-shadow:0 0 0 2px #112f30aa}
- .full.detail #selection:after{transform:scale(.65)}
  .bench>.mat{height:clamp(145px,22dvh,215px)}
  body.photoMode .bench>.mat{height:clamp(154px,27dvh,265px)}
  body.full.photoMode .bench>.mat{height:min(86vw,51dvh)}
@@ -95,3 +94,13 @@
    body .bench>.mat,body.full.photoMode .bench>.mat,body.photoMode .bench>.mat{height:auto}
  }
 }
+
+.darkroom{margin:16px 0;border-block:1px solid var(--line);padding:0 2px}
+.darkroom summary{cursor:pointer;font-weight:700;line-height:24px;padding:12px 0;color:var(--green)}
+.darkroom summary span{float:right;font-size:13px;font-weight:500}
+.darkroom[open]{padding-bottom:14px}
+.darkroom .grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.darkroom .grid button{min-height:44px}
+.darkroom h2{margin-top:14px}
+.darkroom>button{width:100%;border:1px solid var(--line);min-height:44px}
+.darkroom [hidden]{display:none!important}

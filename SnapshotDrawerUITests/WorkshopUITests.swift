@@ -62,7 +62,12 @@ final class WorkshopUITests: XCTestCase {
         XCTAssertTrue(control(app, "Community cameras").waitForExistence(timeout:15))
         // WebKit can expose the heading before it has painted the first card.
         let cover = gallery.buttons.matching(NSPredicate(format:"label BEGINSWITH 'Use ' AND label != 'Use look'")).firstMatch
-        XCTAssertTrue(cover.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        // There are no bundled cards here. Empty and offline are valid results.
+        let state = gallery.descendants(matching: .any).matching(NSPredicate(
+            format: "label IN %@", ["No community cameras yet. Be the first to share yours!", "Try again"]
+        )).firstMatch
+        XCTAssertTrue(cover.wait(for: \.isHittable, toEqual: true, timeout: 10) || state.waitForExistence(timeout: 15))
+        XCTAssertFalse(control(app,"Workshop starter").exists)
         photo("Community cameras")
         tap(control(app, "Close ×"))
         XCTAssertTrue(gallery.waitForNonExistence(timeout:12))
@@ -204,8 +209,11 @@ final class WorkshopUITests: XCTestCase {
         let flip = app.buttons["workshop-flip"]
         tap(flip)
         XCTAssertTrue(control(app,"Front camera").waitForExistence(timeout:8))
+        XCTAssertTrue(flip.isSelected)
+        photo("Round selfie indicator")
         tap(flip)
         XCTAssertTrue(control(app,"Rear camera").waitForExistence(timeout:8))
+        XCTAssertFalse(flip.isSelected)
         let bulb = app.buttons["workshop-flashbulb"]
         tap(bulb)
         XCTAssertTrue(control(app,"Flash on").waitForExistence(timeout:8))
@@ -244,6 +252,12 @@ final class WorkshopUITests: XCTestCase {
     func testWorkshopOnInnerCanvas() {
         continueAfterFailure = false
         let app = XCUIApplication()
+        // Match the device to this landscape-only fixture. Otherwise XCTest
+        // may deliver the shelf drop in portrait coordinates after relaunch.
+        let device = XCUIDevice.shared
+        let priorOrientation = device.orientation
+        device.orientation = .landscapeLeft
+        defer { device.orientation = priorOrientation }
         app.launchArguments = ["-library", UUID().uuidString, "-hinge", "open", "-canvas", "YES",
                                "-innerPreview", "YES", "-bagFirst", "YES", "-camerasFound", "()",
                                "-camerasShelved", "()"]
@@ -290,10 +304,23 @@ final class WorkshopUITests: XCTestCase {
         let camera = app.buttons["bag-disposable"]
         XCTAssertTrue(camera.waitForExistence(timeout: 10))
         if !camera.isHittable { app.swipeUp() }
-        camera.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).press(forDuration: 0.7, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.96)))
-        XCTAssertEqual(camera.value as? String, "On the shelf")
+        // Resolve both ends against views in the same rotated window. The
+        // application coordinate can stay in portrait after a landscape launch.
+        let window = app.windows.firstMatch
+        func carry(to y: CGFloat) {
+            let edge = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: y))
+            camera.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+                .press(forDuration: 0.7, thenDragTo: edge)
+        }
+        carry(to: 0.96)
+        // The destination grid is lazy. Bring the shelf into view before
+        // querying the moved camera, then reverse the trip for the bag.
         app.swipeUp()
-        camera.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).press(forDuration: 0.7, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.04)))
+        XCTAssertTrue(camera.waitForExistence(timeout: 8))
+        XCTAssertEqual(camera.value as? String, "On the shelf")
+        carry(to: 0.04)
+        app.swipeDown()
+        XCTAssertTrue(camera.waitForExistence(timeout: 8))
         XCTAssertEqual(camera.value as? String, "In the bag")
     }
 
@@ -376,7 +403,7 @@ final class WorkshopUITests: XCTestCase {
         tap(app.buttons["open-workshop"], timeout: 25)
         tap(control(app, "Lens"), timeout: 25)
         let save = control(app, "Save recipe")
-        if !save.isHittable { tap(control(app, "Files")) }
+        if !save.exists || !save.isHittable { tap(control(app, "Files")) }
         tap(save)
         XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 12))
         let dismiss = app.otherElements["PopoverDismissRegion"]
@@ -522,4 +549,147 @@ final class WorkshopUITests: XCTestCase {
         }
     }
     #endif
+}
+
+extension WorkshopUITests {
+    func testLowLightOnCover() {
+        checkLowLight(workshop: false, hinge: "closed")
+    }
+
+    func testLowLightInPhoneFrame() {
+        checkLowLight(workshop: false)
+    }
+
+    func testLowLightInWorkshopTry() {
+        checkLowLight(workshop: true)
+    }
+
+    private func checkLowLight(workshop: Bool, hinge: String = "absent") {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-library", UUID().uuidString, "-dim", "YES", "-flashOn", "NO"]
+        app.launchArguments += workshop
+            ? ["-padDrawer", "YES", "-hinge", "absent", "-bagFirst", "YES", "-workshopTest", "live"]
+            : ["-hinge", hinge, "-padDrawer", "NO", "-camera", "pink-compact", "-camerasShelved", "()"]
+        app.launch()
+        defer { app.terminate() }
+        if workshop { expectLive(app) }
+        let moon = control(app, "Low light")
+        let flash = app.buttons[workshop ? "workshop-flashbulb" : "Flash"]
+        let shutter = app.buttons[workshop ? "workshop-shutter" : "Shutter"]
+        XCTAssertTrue(moon.waitForExistence(timeout: 20))
+        photo("Low light before capture")
+        tap(flash)
+        XCTAssertTrue(moon.waitForNonExistence(timeout: 4))
+        tap(flash)
+        XCTAssertTrue(moon.waitForExistence(timeout: 5))
+        tap(shutter)
+        let warning = control(app, "Hold still")
+        XCTAssertTrue(warning.waitForExistence(timeout: 4))
+        photo("Gathering the exposure")
+        XCTAssertTrue(warning.waitForNonExistence(timeout: 12))
+        if workshop {
+            XCTAssertTrue(app.buttons["Again"].waitForExistence(timeout: 15))
+        } else {
+            XCTAssertTrue(moon.waitForExistence(timeout: 15))
+        }
+    }
+
+    func testWorkshopPrintInspection() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-library", UUID().uuidString, "-padDrawer", "YES", "-hinge", "absent", "-bagFirst", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        tap(app.buttons["open-workshop"], timeout: 25)
+        tap(control(app, "Film"), timeout: 25)
+        let sample = control(app, "Sample print")
+        XCTAssertTrue(sample.waitForExistence(timeout: 10))
+        sample.pinch(withScale: 2, velocity: 1.5)
+        let fit = control(app, "Fit whole print")
+        XCTAssertTrue(fit.waitForExistence(timeout: 5))
+        tap(control(app, "Lens"))
+        tap(control(app, "Amber"))
+        photo("Magnified lens preview")
+        tap(fit)
+        tap(control(app, "Proof roll"))
+        tap(control(app, "Zoom in on print"))
+        tap(control(app, "Original"))
+        photo("Magnified original")
+        tap(fit)
+        tap(control(app, "Close ×"))
+        XCTAssertTrue(control(app, "Zoom in on print").waitForExistence(timeout: 5))
+    }
+
+    func testWorkshopControlGroups() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-library", UUID().uuidString, "-padDrawer", "YES", "-hinge", "absent", "-bagFirst", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        tap(app.buttons["open-workshop"], timeout: 25)
+        tap(control(app, "Paint"), timeout: 25)
+        tap(control(app, "Shell Taxi"))
+        tap(control(app, "Parts"))
+        tap(control(app, "Add parts"))
+        tap(control(app, "+ Timer"))
+        XCTAssertTrue(control(app, "Remove").waitForExistence(timeout: 8))
+        tap(control(app, "Remove"))
+        tap(control(app, "Film"))
+        tap(control(app, "Grain"))
+        tap(control(app, "35mm"))
+        tap(control(app, "Lens"))
+        tap(control(app, "Amber"))
+        tap(control(app, "Film"))
+        let style = control(app, "35mm")
+        XCTAssertTrue(style.waitForExistence(timeout: 8))
+        XCTAssertTrue(style.isSelected || (style.value as? String) == "1")
+        photo("Grain stays selected")
+        tap(control(app, "Recipe"))
+        XCTAssertTrue(control(app, "Share recipe").waitForExistence(timeout: 8))
+        tap(control(app, "Edit JSON"))
+        XCTAssertTrue(control(app, "Apply recipe").waitForExistence(timeout: 8))
+        tap(control(app, "Body"))
+        XCTAssertTrue(control(app, "Shell Taxi").waitForExistence(timeout: 8))
+        XCTAssertTrue(control(app, "Submit to gallery").isHittable)
+    }
+
+    func testDarkroomTryAndRAWOptOutAfterRemovingLastDesign() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-library", UUID().uuidString,"-padDrawer","YES","-hinge","absent","-bagFirst","YES"]
+        app.launch()
+        defer { app.terminate() }
+        tap(app.buttons["open-workshop"],timeout:25)
+        tap(control(app,"Film"),timeout:25)
+        let dark=app.webViews.firstMatch.descendants(matching:.any).matching(NSPredicate(format:"label BEGINSWITH 'Darkroom'")).firstMatch
+        photo("Review Film")
+        tap(dark)
+        tap(control(app,"Tungsten"))
+        photo("Review Tungsten")
+        tap(app.buttons["Add to bag"].firstMatch)
+        tap(control(app,"Try"))
+        expectLive(app)
+        tap(app.buttons["Drawer"])
+        XCTAssertTrue(app.webViews.firstMatch.waitForNonExistence(timeout:12))
+        app.terminate(); app.launch()
+        let raw=app.buttons["workshop-prefer-raw"]
+        // The scratch library is fresh, but this preference survives an interrupted run.
+        XCTAssertTrue(raw.waitForExistence(timeout: 25))
+        if raw.label == "RAW preferred" {
+            tap(raw)
+            XCTAssertTrue(raw.wait(for: \.label, toEqual: "Prefer RAW", timeout: 5))
+        }
+        tap(raw)
+        tap(app.alerts["Keep RAW originals?"].buttons["Prefer RAW"].firstMatch)
+        XCTAssertTrue(raw.wait(for:\.label,toEqual:"RAW preferred",timeout:5))
+        photo("Review bag")
+        let remove = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Remove camera '")).firstMatch
+        tap(remove)
+        tap(app.buttons["Remove camera"].firstMatch)
+        XCTAssertTrue(remove.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(raw.isHittable)
+        tap(raw)
+        XCTAssertTrue(raw.waitForNonExistence(timeout: 5))
+    }
 }

@@ -105,7 +105,7 @@ function keepDesign(quiet=false){
  return pendingDesign||Promise.resolve(true)
 }
 let exiting=false;
-async function exitWorkshop(action){
+async function exitWorkshop(action,details={}){
  if(exiting||switching||locked||blocked())return;
  exiting=true;
  try{
@@ -115,7 +115,7 @@ async function exitWorkshop(action){
      if(watchDesign){
        try{if(json()!==lastDesign)continue}catch{break}
      }
-     try{await post(action)}catch{say("Couldn’t leave Workshop. Try again.")}
+     try{return await post(action,details)}catch{say("Couldn’t leave Workshop. Try again.")}
      return
    }
    const dialog=$("decision");
@@ -130,7 +130,12 @@ async function exitWorkshop(action){
      watchDesign=false;
      clearTimeout(designTimer);
      dialog.close();
-     try{await post(action)}
+     try{
+       if(await post(action,details)==="stale"){
+         watchDesign=watching;exiting=false;
+         say("Workshop stayed open. Your changes are still here.")
+       }
+     }
      catch{watchDesign=watching;exiting=false;say("Couldn’t leave Workshop. Try again.")}
    };
    dialog.showModal();$("cancelChoice").focus();

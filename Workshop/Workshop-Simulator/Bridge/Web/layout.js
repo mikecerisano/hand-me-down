@@ -116,6 +116,37 @@ const Layout=(()=>{
   }
   return out
  }
+ // The drag origin stays fixed. A guide can only attract the moving part
+ // into free space, never push a neighbour or pull a part across the finder.
+ function align(list,i,x,y,tolerance,previous={}){
+  const part=list[i],others=list.filter((_,j)=>j!==i);
+  const raw=clip({...part,x,y});
+  function target(key){
+   if(!tolerance)return;
+   const value=raw[key],held=previous[key];
+   if(held!=null&&Math.abs(held-value)<=tolerance*1.5)return held;
+   let best,delta=tolerance;
+   for(const point of [...others,{x:600,y:395}]){
+    const d=Math.abs(point[key]-value);
+    if(d<=delta){best=point[key];delta=d}
+   }
+   return best
+  }
+  const sx=target("x"),sy=target("y");
+  const axes=[];
+  if(sx!=null)axes.push({x:sx});
+  if(sy!=null)axes.push({y:sy});
+  if(axes.length===2){
+   if(Math.abs(raw.x-sx)>Math.abs(raw.y-sy))axes.reverse();
+   axes.unshift({x:sx,y:sy})
+  }
+  for(const guides of axes){
+   const candidate=clip({...raw,...guides});
+   if(Object.keys(guides).some(k=>candidate[k]!==guides[k])||others.some(q=>hit(candidate,q)))continue;
+   const next=list.slice();next[i]=candidate;return {next,guides}
+  }
+  return {next:move(list,i,x,y,part.size),guides:{}}
+ }
  function move(parts,i,x,y,size){
   const old=parts[i], [,,min,max]=specs[old.kind];
   size=clamp(Math.round(size),min,max);
@@ -150,6 +181,6 @@ const Layout=(()=>{
   }
   return null
  }
- return {bodies,repeated,available,specs,presets,preset,standard,bounds,validate,move,add,reshape}
+ return {bodies,repeated,available,specs,presets,preset,standard,bounds,validate,move,align,add,reshape}
 })();
 if(typeof module!=="undefined")module.exports=Layout;

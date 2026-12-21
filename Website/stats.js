@@ -95,7 +95,7 @@ function renderStats(root,{site,cameras},queue,preview){
   });
   const gallery=heading('Community cameras');
   if(!cameras){el(root,'p','Gallery counts are unavailable. Try Refresh.');return}
-  if(!cameras.length){el(root,'p','Your first approved community camera will appear here. The eight starters are excluded.');return}
+  if(!cameras.length){el(root,'p','Your first approved community camera will appear here.');return}
   const summary=el(root,'dl','','statsSummary');
   metric(summary,'Published',cameras.length);
   metric(summary,'App bag adds',total(cameras,'adds'));

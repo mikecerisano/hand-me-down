@@ -80,6 +80,14 @@ actor WorkshopShelf {
         }
     }
 
+    nonisolated static func sample(_ path: String?) throws -> String {
+        guard let path, ["assets/pier.png","assets/neon.jpg","assets/pub.jpg","assets/dogs.jpg"].contains(path),
+              let url = Bundle.main.url(forResource: "workshop-" + path.dropFirst(7), withExtension: "bin")
+        else { throw ProofError.badFrame }
+        let type = path.hasSuffix(".jpg") ? "jpeg" : "png"
+        return "data:image/" + type + ";base64," + (try Data(contentsOf: url)).base64EncodedString()
+    }
+
     func perform(_ request:[String:String], slot:UUID, library:PhotoLibrary) async throws -> ProofReply {
         switch request["action"] {
         case "draft":
@@ -88,10 +96,7 @@ actor WorkshopShelf {
             try drafts.store(rev.data,in:slot)
             return .text("ok")
         case "sample":
-            guard let path=request["name"],["assets/pier.png","assets/neon.jpg","assets/pub.jpg","assets/dogs.jpg"].contains(path),
-              let url=Bundle.main.url(forResource:"workshop-"+path.dropFirst(7),withExtension:"bin") else {throw ProofError.badFrame}
-            let type=path.hasSuffix(".jpg") ? "jpeg":"png"
-            return .text("data:image/"+type+";base64,"+(try Data(contentsOf:url)).base64EncodedString())
+            return .text(try Self.sample(request["name"]))
         // A sample is only a proof. The native shutter is the sole drawer writer.
         case "capture": throw ProofError.unknownAction
         case "add","remove":
@@ -137,6 +142,13 @@ struct WorkshopPanel: UIViewControllerRepresentable {
     final class Controller: UIViewController, WKNavigationDelegate, WKScriptMessageHandlerWithReply {
         let owner: WorkshopPanel
         let web: WKWebView
+        private let opening = UIStackView()
+        private let progress = UIActivityIndicatorView(style: .medium)
+        // Overlap the bundled sample read with WebKit startup. Do not queue
+        // it behind the bag scan or keep a web process alive while shooting.
+        private let openingScene = Task.detached(priority: .userInitiated) {
+            try WorkshopShelf.sample("assets/pier.png")
+        }
         private let start = Date()
         private var loading = true
         private var draftSlot: UUID
@@ -161,7 +173,7 @@ struct WorkshopPanel: UIViewControllerRepresentable {
         required init?(coder:NSCoder) { nil }
         override func viewDidLoad() {
             super.viewDidLoad()
-            view.backgroundColor = UIColor(red:0.98,green:0.97,blue:0.93,alpha:1)
+            view.backgroundColor = UIColor(red:0.063,green:0.161,blue:0.133,alpha:1)
             web.navigationDelegate=self
             web.scrollView.contentInsetAdjustmentBehavior = .never
             web.scrollView.bounces=false
@@ -174,6 +186,29 @@ struct WorkshopPanel: UIViewControllerRepresentable {
             NSLayoutConstraint.activate([web.topAnchor.constraint(equalTo:safe.topAnchor),
                web.bottomAnchor.constraint(equalTo:view.keyboardLayoutGuide.topAnchor),
                web.leadingAnchor.constraint(equalTo:safe.leadingAnchor),web.trailingAnchor.constraint(equalTo:safe.trailingAnchor)])
+            // WebKit's own cancel button cannot respond before the first page loads.
+            let title = UILabel()
+            title.text = "Camera Workshop"
+            title.font = .preferredFont(forTextStyle: .title2)
+            title.textColor = .white
+            title.adjustsFontForContentSizeCategory = true
+            progress.color = .white
+            let back = UIButton(configuration: .filled(), primaryAction: UIAction(title: "Back to bag") { [weak self] _ in
+                guard let self, !opening.isHidden else { return }
+                route(recovery.exit(drawer: false))
+                web.stopLoading()
+            })
+            back.configuration?.baseBackgroundColor = UIColor(red: 1, green: 0.81, blue: 0.38, alpha: 1)
+            back.configuration?.baseForegroundColor = view.backgroundColor
+            back.configuration?.buttonSize = .large
+            opening.axis = .vertical
+            opening.alignment = .center
+            opening.spacing = 14
+            opening.translatesAutoresizingMaskIntoConstraints = false
+            [title, progress, back].forEach(opening.addArrangedSubview)
+            view.addSubview(opening)
+            NSLayoutConstraint.activate([opening.centerXAnchor.constraint(equalTo: web.centerXAnchor),
+                                         opening.centerYAnchor.constraint(equalTo: web.centerYAnchor)])
             loadEditor()
         }
         func handleFold() {
@@ -194,8 +229,8 @@ struct WorkshopPanel: UIViewControllerRepresentable {
                         let accepted: Bool? = await withCheckedContinuation { continuation in
                             web.callAsyncJavaScript("""
                                 if (locked || switching) return false;
-                                await exitWorkshop('leave'); return true
-                                """, arguments: [:], in: nil, in: .page) { result in
+                                return (await exitWorkshop('fold', {generation})) !== 'stale'
+                                """, arguments: ["generation": String(fold)], in: nil, in: .page) { result in
                                 continuation.resume(returning: (try? result.get()) as? Bool)
                             }
                         }
@@ -208,6 +243,9 @@ struct WorkshopPanel: UIViewControllerRepresentable {
         }
         private func loadEditor() {
             editorReady = false
+            opening.isHidden = false
+            progress.startAnimating()
+            web.isHidden = true
             loading=true
             guard let url=Bundle.main.url(forResource:"Mobile",withExtension:"html") else {route(recovery.exit(drawer:false));return}
             web.isOpaque=false
@@ -239,6 +277,10 @@ struct WorkshopPanel: UIViewControllerRepresentable {
             restoreIfNeeded()
         }
         func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!) {
+            guard !recovery.exited else { return }
+            web.isHidden = false
+            progress.stopAnimating()
+            opening.isHidden = true
             FileHandle.standardError.write(Data("Workshop loaded\n".utf8))
             let restoring = recovery.reloaded
             #if targetEnvironment(simulator) && DEBUG
@@ -265,6 +307,17 @@ struct WorkshopPanel: UIViewControllerRepresentable {
                                    replyHandler:@escaping @MainActor (Any?,String?)->Void) {
             guard !recovery.exited, !recovery.terminated, message.frameInfo.isMainFrame, message.webView===web,
                let payload=message.body as? [String:String], let action=payload["action"] else{replyHandler(nil,"Unavailable");return}
+            if action == "fold" {
+                // Draft persistence may have outlasted the fold that requested it.
+                guard let generation = payload["generation"].flatMap(Int.init),
+                      owner.trial.acceptsFoldExit(slot: owner.slot, generation: generation) else {
+                    replyHandler("stale", nil)
+                    return
+                }
+                replyHandler("ok", nil)
+                route(recovery.exit(drawer: false))
+                return
+            }
             if action=="leave" || action=="drawer" {
                 replyHandler("ok",nil);route(recovery.exit(drawer:action=="drawer"));return
             }
@@ -334,6 +387,10 @@ struct WorkshopPanel: UIViewControllerRepresentable {
                     restoreIfNeeded()
                 }
                 do {
+                    if action == "sample", payload["name"] == "assets/pier.png" {
+                        replyHandler(try await openingScene.value, nil)
+                        return
+                    }
                     if ["remember","receipts","forget","confirmReceipt"].contains(action) {
                         let response = try await WorkshopCommunity.shared.perform(payload)
                         replyHandler(response,nil)

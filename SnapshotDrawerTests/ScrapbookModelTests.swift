@@ -529,3 +529,50 @@ import Testing
         }
     }
 }
+
+extension PhotoSaveBatchTests {
+    @MainActor @Test func drawerReopeningKeepsProgressAndRetriesOnlyFailures() async throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let library = PhotoLibrary(directory: dir)
+        var photos: [PhotoRecord] = []
+        for _ in 0..<2 {
+            photos.append(try await library.add(original: Data([1]), fileExtension: "heic", capturedAt: .now,
+                                                cameraID: "instant", flashFired: false, dateStampOn: true))
+        }
+        let exports = DrawerExports()
+        var writes: [UUID] = []
+        exports.start(photos, kind: .originals) { record, plain in
+            #expect(plain)
+            writes.append(record.id)
+            return writes.count == 1 ? .saved : .failed
+        }
+        exports.drawerClosed()
+        #expect(exports.progress != nil)
+        #expect(exports.batch?.selection == Set(photos.map(\.id)))
+        exports.start(photos, kind: .prints) { _, _ in Issue.record("Started overlapping export"); return .saved }
+        while exports.progress != nil { await Task.yield() }
+        exports.drawerClosed()
+        #expect(exports.batch?.remaining == [photos[1].id])
+        exports.start(photos, kind: .originals) { record, _ in writes.append(record.id); return .saved }
+        while exports.progress != nil { await Task.yield() }
+        #expect(writes == [photos[0].id, photos[1].id, photos[1].id])
+        #expect(exports.batch?.retryCount(for: .originals) == 0)
+        exports.drawerClosed()
+        #expect(exports.batch == nil)
+    }
+
+    @Test func printKeyTracksLocalDayOnlyWithStampEnabled() throws {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = try #require(TimeZone(secondsFromGMT: 0))
+        var west = utc
+        west.timeZone = try #require(TimeZone(secondsFromGMT: -18000))
+        let id = UUID()
+        var print = PhotoRecord(id: id, capturedAt: Date(timeIntervalSince1970: 86400 + 1800),
+                                cameraID: "pink-compact", lookID: "pink-compact", flashFired: false,
+                                dateStampOn: true, originalFilename: "\(id).heic")
+        #expect(PrintCache.key(print, calendar: utc) != PrintCache.key(print, calendar: west))
+        print.dateStampOn = false
+        #expect(PrintCache.key(print, calendar: utc) == PrintCache.key(print, calendar: west))
+    }
+}

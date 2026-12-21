@@ -13,29 +13,37 @@
   <button id="cancelLoad">Back to bag</button>
 </div>
 <header><h1><img src="assets/handmedown.png" alt="">Camera Workshop</h1>
-<div class="actions"><button id="files" aria-expanded="false" class="phone">Files</button><button id="bagOpen">My Cameras</button><button id="open">Open recipe</button><button id="transfer">Transfer</button><button id="save">Save recipe</button><button id="addBag">Add to bag</button>
+<div class="actions"><button id="files" title="Files" aria-label="Files" aria-expanded="false" class="phone">Files</button><button id="bagOpen" aria-label="My Cameras" title="My Cameras">My Cameras</button><button id="open">Open recipe</button><button id="transfer">Transfer</button><button id="save">Save recipe</button><button id="reset">Reset camera</button><button id="addBag">Add to bag</button>
 <button id="submitDesign" aria-haspopup="dialog" aria-label="Submit to gallery">Submit<span> to gallery</span></button></div></header>
 <main>
 <section class="bench" aria-label="Camera preview">
 <div class="mat">
 <div class="toggle" aria-label="Preview mode" role="group"><button id="camera">Camera</button><button id="paper">Print</button></div>
-<div class="stage">
+<div class="stage" id="stage">
 <canvas width="1200" height="790" id="back" aria-label="Camera body with the selected look"></canvas><div hidden id="selection"></div>
 <button id="trigger" aria-label="Press shutter to see print" title="Press shutter to see print"></button>
-<div id="print" hidden><canvas id="photo" aria-label="Sample print"></canvas><div id="caption"></div></div>
+<div id="print" hidden><canvas id="photo" role="img" aria-label="Sample print"></canvas><div id="caption"></div></div>
 </div>
 <div id="hint">Press the shutter to see your print.</div>
 </div>
-<div class="tools"><button class="phone" id="expand">Expand</button><button class="phone" id="zoomPart" aria-pressed="false">2× detail</button><button id="rollOpen">Proof roll</button><button id="compare">Show original</button><button id="proofs">Versions</button><button id="pick">Try your photo</button><button id="cat" hidden>Use sample</button><button id="stepBack" class="phone">Undo</button></div>
+<div class="tools"><button class="phone" id="expand">Expand</button><button class="phone" id="zoomPart" aria-pressed="false">2× detail</button><button id="rollOpen">Proof roll</button><button id="compare">Show original</button><button id="proofs">Versions</button><button id="pick" aria-label="Try your photo" title="Try your photo">Photo…</button><button id="cat" aria-label="Use sample" hidden>Sample</button><button id="stepBack" aria-label="Undo" title="Undo" class="phone">Undo</button></div>
 <p class="note" id="privacy">Pier sample · AI-generated. Your photos stay on this device.</p>
 </section>
 <section class="desk" aria-label="Workshop controls">
-<aside id="feedback" hidden><strong id="returned"></strong><p id="reason"></p><button id="dismiss">Dismiss note</button></aside>
 <nav id="tabs" aria-label="Controls"></nav>
+<div class="controlScroll">
+<aside id="feedback" hidden><strong id="returned"></strong><p id="reason"></p><button id="dismiss">Dismiss note</button></aside>
+<div class="controlBar">
+<div id="toolsForPanel" role="group" aria-label="Tool groups"></div>
+</div>
 <div id="panel"></div>
 <div class="status" role="status" id="msg"></div>
-<div class="foot"><button id="undo" disabled>Undo</button><button id="reset">Reset camera</button></div>
-</section>
+<footer><details><summary>HandMeDown · Workshop &amp; credits</summary>
+<p>Try opens the live camera. The shutter saves photos to your drawer. Edit brings you back here. Submitting sends your design and optional credit for review. Only approved cameras appear in the public gallery. Adding a community camera sends its public ID for the bag count. Your photos stay out of the recipe.</p>
+<p>HandMeDown Cameras. The pier scene is an AI-generated test image. Portrait of Leland Melvin with Jake and Scout by NASA, public domain. English pub by 55belgianbeerfan and Dotonbori night scene by Tokumeigakarinoaoshima, CC0. Cropped and processed here. Typography uses Bricolage Grotesque and Gochi Hand.</p>
+<pre id="licenses">See the two OFL licenses in the assets folder.</pre></details></footer>
+<div class="foot"><button id="undo" disabled>Undo</button></div>
+</div></section>
 </main>
 <dialog id="pair" aria-labelledby="compareTitle">
 <div class="row"><h2 id="compareTitle">Same recipe, two prints</h2><button id="done">Close ×</button></div>
@@ -50,7 +58,7 @@
 <dialog id="roll" aria-labelledby="rollTitle">
 <div class="rollBar"><h2 id="rollTitle">Proof roll</h2><span id="rollHeading"></span><button id="rollDone" autofocus>Close ×</button></div>
 <div class="rollGrid">
-<div class="mat"><div id="emptyProof">Developing…</div><div id="paperProof"><canvas id="large" aria-label="Full print"></canvas><div id="rollSignature"></div></div></div>
+<div class="mat"><div id="emptyProof">Developing…</div><div id="paperProof"><div id="proofViewport"><canvas id="large" role="img" aria-label="Full print"></canvas></div><div id="rollSignature"></div></div></div>
 <aside>
 <h2 id="rollLabel"></h2><p class="note" id="rollHint"></p>
 <div id="strip" role="group" aria-label="Sample scenes"></div>
@@ -87,10 +95,7 @@
   <div id="transferNote" class="note" role="status"></div>
   <input type="file" id="transferFile" accept=".json,application/json" hidden>
 </dialog>
-<footer><details><summary>HandMeDown · Workshop &amp; credits</summary>
-<p>Try opens the live camera. The shutter saves photos to your drawer. Edit brings you back here. Submitting sends your design and optional credit for review. Only approved cameras appear in the public gallery. Adding a community camera sends its public ID for the bag count. Your photos stay out of the recipe.</p>
-<p>HandMeDown Cameras. The pier scene is an AI-generated test image. Portrait of Leland Melvin with Jake and Scout by NASA, public domain. English pub by 55belgianbeerfan and Dotonbori night scene by Tokumeigakarinoaoshima, CC0. Cropped and processed here. Typography uses Bricolage Grotesque and Gochi Hand.</p>
-<pre id="licenses">See the two OFL licenses in the assets folder.</pre></details></footer>
+
 <input hidden type="file" id="recipeFile" accept=".json,application/json"><input hidden type="file" id="imageFile" accept="image/jpeg,image/png,image/webp">
-<script src="layout.js"></script><script src="recipe.js"></script><script src="legacy.js"></script><script src="flare.js"></script><script src="look.js"></script><script src="body.js"></script><script src="parts.js"></script><script src="phone.js"></script><script src="adjustments.js"></script><script src="editor.js"></script><script src="proof.js"></script><script src="roll.js"></script><script src="catalog.js"></script><script src="gallery.js"></script><script src="bag.js"></script><script src="transfer.js"></script>
+<script src="layout.js"></script><script src="recipe.js"></script><script src="legacy.js"></script><script src="flare.js"></script><script src="look.js"></script><script src="body.js"></script><script src="parts.js"></script><script src="phone.js"></script><script src="adjustments.js"></script><script src="editor.js"></script><script src="proof.js"></script><script src="inspection.js"></script><script src="roll.js"></script><script src="catalog.js"></script><script src="gallery.js"></script><script src="bag.js"></script><script src="transfer.js"></script>
 </body></html>

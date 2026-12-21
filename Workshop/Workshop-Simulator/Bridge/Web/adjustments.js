@@ -66,10 +66,10 @@ function grainSample(style){
   }
   return grainSamples.get(style)
 }
-function grainControls(){
+function grainControls(parent=desk){
   const classic="Classic";
-  item("h2",desk,"Grain");
-  const row=item("div",desk,undefined,"grid grainTypes");
+  item("h2",parent,"Grain");
+  const row=item("div",parent,undefined,"grid grainTypes");
   row.setAttribute("role","group");row.setAttribute("aria-label","Grain style");
   for(const style of [null,...Recipe.grains]){
     const label=style||classic;
@@ -89,18 +89,20 @@ function grainControls(){
     c.getContext("2d").putImageData(tile,0,0);
     b.prepend(c)
   }
-  const preview=item("canvas",desk,undefined,"grainDetail");
+  const preview=item("canvas",parent,undefined,"grainDetail");
   preview.id="grainDetail";preview.width=184;preview.height=40;
   preview.setAttribute("aria-label","Enlarged detail of your print");
   $("photo").onclick=e=>{
     if(panel!=="Film"||!source)return;
-    // Local coordinates account for the tilt of the paper.
-    source.focus=[e.offsetX/e.currentTarget.clientWidth,e.offsetY/e.currentTarget.clientHeight];
+    // The site tilts its paper. The app pans and scales the canvas.
+    const r=e.currentTarget.getBoundingClientRect();
+    source.focus=parent===desk?[e.offsetX/e.currentTarget.clientWidth,e.offsetY/e.currentTarget.clientHeight]:
+      [(e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height];
     grainDetail()
   };
-  knob("grain","Amount");
-  knob("grainSize","Size");knob("roughness","Roughness");
-  const note=item("p",desk,"","note");
+  knob("grain","Amount",parent);
+  knob("grainSize","Size",parent);knob("roughness","Roughness",parent);
+  const note=item("p",parent,"","note");
   const tips={
     "Medium format":"Medium format keeps skies and skin smooth.",
     "35mm":"Fine, even grain for everyday prints.",
@@ -117,7 +119,7 @@ function grainControls(){
       slider.closest(".adjustment").hidden=key!=="grain"&&!model.grainStyle;
       slider.value=model[key]??0;slider.sync()
     }
-    note.textContent=model.grainStyle?tips[model.grainStyle]+" Tap the print for a close-up. Choose Classic to share with older builds.":"Classic keeps the original Workshop texture. Pick a different style to adjust size and roughness."
+    note.textContent=model.grainStyle?tips[model.grainStyle]+" Tap the print for a close-up. Choose Classic for the original grain.":"Classic keeps the original Workshop texture. Pick a different style to adjust size and roughness."
   }
   sync()
 }
@@ -128,4 +130,79 @@ function grainDetail(){
   const scale=photo.width/source.w,w=out.width*scale,h=out.height*scale;
   out.getContext("2d").drawImage(photo,Math.min(photo.width-w,Math.max(0,x*photo.width-w/2)),
     Math.min(photo.height-h,Math.max(0,y*photo.height-h/2)),w,h,0,0,out.width,out.height)
+}
+
+// A disclosure is free to explore. Only a real adjustment upgrades the recipe.
+function darkroomControls(parent=desk,colour,grain){
+  const card=item(parent===desk?"details":"div",parent,undefined,"darkroom");
+  card.id="darkroom";
+  const heading=item(parent===desk?"summary":"div",card,"Darkroom");
+  if(parent!==desk)heading.hidden=true;
+  const tag=item("span",heading);
+  const reset=button(card,colour?"Reset all advanced settings":"Reset Darkroom",()=>{
+    snapshot();model=Recipe.withoutDarkroom(model);
+    for(const key of Object.keys(Recipe.darkKnobs)){const slider=$(key);slider.value=0;slider.sync()}
+    card.sync();requestRender()
+  });
+  const groups={};
+  const descriptions={
+    stock:{Neutral:"Start with the colours in the scene.",Portrait:"Gentle contrast, brighter reds and deeper foliage.",
+      Tungsten:"Cool shadows with warm pools of light.",Chrome:"Rich colour, stronger contrast and darker skies."},
+    paper:{Neutral:"Keep the negative’s full tonal range.",Matte:"Open shadows and softer whites.",
+      Gloss:"Deep blacks with crisp separation.",Newsprint:"Faded inks on soft grey paper."},
+    filter:{Clear:"Natural monochrome brightness.",Yellow:"A little more separation between clouds and sky.",
+      Red:"Dark skies and luminous reds.",Green:"Light foliage and darker reds."}
+  };
+  function choicesFor(key,title,into=card){
+    const group=item("div",into);
+    item("h2",group,title);
+    const row=item("div",group,undefined,"grid");
+    row.setAttribute("role","group");row.setAttribute("aria-label",title);
+    for(const value of Recipe.darkChoices[key]){
+      button(row,value,()=>{
+        if((model[key]??Recipe.darkDefaults[key])===value)return;
+        snapshot();model=Recipe.withDarkroom(model);model[key]=value;
+        card.sync();requestRender()
+      })
+    }
+    groups[key]={group,row,note:item("p",group,"","note")}
+  }
+  choicesFor("stock","Stock");
+  choicesFor("paper","Print paper");
+  const tones=colour?item("div",colour,undefined,"darkroom"):card;
+  choicesFor("filter","Monochrome filter",tones);
+  function section(title,into=card){
+    const group=item(parent===desk?"div":"details",into);
+    item(parent===desk?"h2":"summary",group,title);
+    return group
+  }
+  const split=section("Split toning",tones);
+  item("p",split,"Left cools the print. Right warms it.","note");
+  knob("lowTone","Shadows",split);knob("highTone","Lights",split);
+  const brightness=section("Colour brightness",tones);
+  item("p",brightness,"Darken or lift one colour family. Try the trees and sky in daylight.","note");
+  knob("reds","Reds",brightness);knob("foliage","Greens",brightness);knob("sky","Blues",brightness);
+  const process=section("Development");
+  item("p",process,"Pull for softness or push for contrast. Toe shapes the blacks. Roll-off softens bright light.","note");
+  knob("development","Pull / push",process);knob("toe","Toe",process);knob("rolloff","Roll-off",process);
+  item("p",grain||process,"With grain on, move left for more in the lights or right for more in the shadows.","note");
+  knob("grainBias","Grain bias",grain||process);
+  const version=item("p",card,colour?
+    "To share with versions before Workshop 7, reset stock, paper, development, monochrome filter, split toning, colour brightness and grain bias.":
+    "Darkroom changes need Workshop 7. Reset here to share with earlier versions.","note");
+  card.append(reset);
+  card.sync=()=>{
+    reset.hidden=model.format!==Recipe.darkFormat;
+    version.hidden=reset.hidden;
+    tag.textContent=reset.hidden?"Stock & paper":model.stock+" · "+model.paper;
+    split.hidden=model.palette!=="Colour";
+    groups.filter.group.hidden=!split.hidden;
+    for(const [key,{row,note}] of Object.entries(groups)){
+      const value=model[key]??Recipe.darkDefaults[key];
+      for(const b of row.children)pressed(b,b.textContent===value);
+      note.textContent=key==="stock"&&value==="Tungsten"&&split.hidden?
+        "Brighter blues and deeper reds under a monochrome print.":descriptions[key][value]
+    }
+  };
+  card.sync()
 }

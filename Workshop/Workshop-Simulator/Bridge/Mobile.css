@@ -1,31 +1,5 @@
 html,body{height:100%;-webkit-text-size-adjust:100%}
 body{padding:0}
-#returnBag{white-space:nowrap;background:#e3eae0;color:#124b40;font-size:15px}
-header{gap:6px}
-#testCamera{background:#175144;color:#fff}
-#submitDesign{background:#ffce60;color:#34290f;white-space:nowrap}
-header .actions button,#returnBag{min-width:44px}
-@media(max-width:540px){
- #submitDesign span{display:none}
- header .actions{gap:3px}
-}
-@media(max-width:1099px){
- header h1{display:none}
- header .actions{margin-left:auto}
-}
-@media(max-width:480px){
- header{padding:6px 8px}
- header .actions button,#returnBag,#bagOpen,#addBag{font-size:13px;min-height:40px;padding:9px 7px}
-}
-@media(max-width:414px){
- #bagOpen,#addBag{white-space:normal;max-width:66px;line-height:14px;padding:6px 3px}
-}
-@media(max-width:364px){
- header{padding-inline:4px;gap:2px}
- header .actions{gap:2px}
- header .actions button,#returnBag,#bagOpen,#addBag{padding-inline:3px;font-size:12px}
- #bagOpen,#addBag{max-width:58px}
-}
 #opening{position:fixed;inset:0;display:grid;place-content:center;justify-items:center;gap:12px;z-index:120;color:#fdf9ee;background:#102922}
 #opening strong{font-size:26px;letter-spacing:-1px}
 #opening span{text-align:center;padding-inline:20px}
@@ -40,11 +14,11 @@ html,body{overflow:clip;overscroll-behavior:none}
 body{position:fixed;inset:0;display:flex;flex-direction:column;height:100%;max-height:100%}
 body>header{position:relative;flex:none;z-index:5;margin-block:0;background:#faf7ee}
 body>main{flex:1 1 0;min-height:0;overflow:clip;margin-bottom:0}
-main .desk{min-height:0;overflow-y:auto;overscroll-behavior:contain}
+main .desk{min-height:0;overflow:hidden;display:flex;flex-direction:column}
 input[type=text],textarea,select{font-size:max(16px,1em)}
 @media(min-width:821px) and (min-height:541px),(min-width:961px){
  body>main{grid-template-rows:minmax(0,1fr);align-items:stretch}
- main .desk,main .bench{max-height:none;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+ main .bench{max-height:none;min-height:0;overflow-y:auto;overscroll-behavior:contain}
  main .bench{position:relative;top:0}
  body>footer{flex:none;max-height:14%;overflow:auto;margin-block:5px}
 }
@@ -57,3 +31,261 @@ input[type=text],textarea,select{font-size:max(16px,1em)}
 #decision .row{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
 #decision button{min-height:44px}
 #decision p{overflow-wrap:anywhere}
+
+/* One toolbar, a preview and a fixed mode switch. Only the tools scroll. */
+body>header{gap:4px;flex-wrap:nowrap;padding-block:6px}
+body>header .actions{position:relative;width:auto;flex:1;flex-wrap:nowrap;justify-content:flex-end;gap:4px}
+header .actions button,#returnBag{white-space:nowrap;min-width:44px;padding:8px 10px;color:var(--green);font-size:15px}
+#bagOpen,#returnBag,#save{color:var(--green);background:transparent;box-shadow:none}
+#testCamera,#testCamera:hover{background:var(--green);color:white}
+#addBag,#addBag:hover{padding:8px 10px;box-shadow:none;color:var(--green);background:#e1ebdf}
+#submitDesign{color:var(--rust)}
+body>header h1{font-size:22px;letter-spacing:-.8px}
+body>header h1 img{width:36px}
+#files{display:inline-flex;align-items:center;justify-content:center}
+header .actions :is(#open,#save,#transfer,#reset){display:none}
+.filesOpen header .actions :is(#open,#save,#transfer,#reset){
+ display:block;position:absolute;left:0;right:auto;width:188px;z-index:8;
+ padding:9px 15px;text-align:left;background:#fffefa;box-shadow:0 7px 15px #16382b23;border-radius:0
+}
+.filesOpen header #open{top:100%;border-radius:0 9px 0 0}
+.filesOpen header #save{top:calc(100% + 44px)}
+.filesOpen header #transfer{top:calc(100% + 88px)}
+.filesOpen header .actions #reset{top:calc(100% + 132px);color:var(--rust);border-radius:0 0 9px 9px}
+#files[aria-expanded=true]{background:#e1ebdf}
+header #testCamera{margin-left:auto;min-width:62px}
+@media(max-width:980px){body>header h1{display:none}}
+@media(max-width:580px){
+ body>header{padding:4px 7px;gap:2px}
+ body>header .actions{gap:3px}
+ header .actions button,#returnBag,#addBag,#bagOpen{font-size:14px;padding:6px 8px}
+ #submitDesign span{display:none}
+ #files,#bagOpen{font-size:0;justify-content:center;align-items:center;display:inline-flex}
+ #files svg,#bagOpen svg{width:22px;height:22px;pointer-events:none}
+ header #testCamera{min-width:48px}
+}
+@media(min-width:581px){#files svg,#bagOpen svg{display:none}}
+@media(max-width:365px){
+ body>header{padding-inline:3px}
+ body>header .actions{gap:1px}
+ header .actions button,#returnBag,#addBag{padding-inline:4px;font-size:13px}
+ header #testCamera{min-width:44px}
+}
+main .desk{padding:0;max-height:none}
+.controlScroll{overflow-y:auto;overscroll-behavior:contain;min-height:0;flex:1;scroll-padding:66px 0 48px;padding:0 5px 16px}
+#tabs{position:static;flex:none;gap:0;justify-content:space-around}
+#tabs button{display:flex;align-items:center;justify-content:center;gap:5px;min-width:0;min-height:46px;font-size:16px;padding:6px 2px}
+#tabs svg{display:none;width:21px;height:21px}
+#tabs button[aria-pressed=true]{box-shadow:inset 0 -3px var(--rust)}
+.controlBar{position:sticky;top:0;z-index:2;background:#faf7ee;padding:10px 0}
+.controlBar:has(#toolsForPanel:empty){display:none}
+#toolsForPanel{display:flex;gap:2px;border-radius:10px;background:#e6e9de;padding:3px}
+#toolsForPanel button{flex:1;min-width:0;min-height:40px;font-size:15px;padding:6px 3px;white-space:nowrap;color:#42554c}
+#toolsForPanel [aria-pressed=true]{background:#fffefa;color:var(--green);box-shadow:0 1px 3px #20312438}
+#panel,#panel:has(#by),#panel:has(#room){margin:4px 0 12px;display:block}
+.toolGroup>:first-child,.darkroom>div:nth-of-type(2) h2{margin-top:0}
+.toolGroup h2,.identity label{font-size:16px}
+.toolGroup .grid button{min-height:44px}
+#panel .identity{display:grid;grid-template-columns:1fr 1fr;column-gap:10px}
+#panel .identity .label{grid-row:1;margin:0 0 6px}
+#panel .identity input{grid-row:2;min-width:0;font-size:16px;min-height:44px}
+.galleryShortcut{margin-top:10px}
+.toolGroup .swatches{justify-content:space-between;flex-wrap:nowrap;gap:4px;padding:5px}
+.toolGroup .swatches>*{flex:1;min-width:0;max-width:37px;aspect-ratio:1;height:auto}
+.toolGroup .swatches [aria-pressed=true]{box-shadow:0 0 0 2px #faf7ee,0 0 0 4px var(--green)}
+.toolGroup .adjustment{border-bottom:1px solid #20292312;gap:8px}
+.toolGroup .adjustment .row{gap:4px}
+.toolGroup .row span{width:88px}
+#panel input[type=range]{min-height:42px;margin:0}
+.toolGroup .adjustment .amount{min-height:40px}
+#panel .amount output{font-size:14px}
+.toolGroup .note{margin:9px 0 14px;line-height:1.35}
+.toolGroup .darkroom{margin:0;padding:0;border:0}
+.darkroom details{border-top:1px solid var(--line)}
+.darkroom details summary{min-height:46px}
+.darkroom .grid{gap:6px}
+.darkroom>button{color:var(--rust)}
+#partName{min-width:0;font-size:16px}
+#removePart:disabled{display:none}
+#panel #shapes button{font-size:14px}
+#panel .filters button{min-height:44px}
+#panel .drawer button{padding-inline:2px}
+#panel .drawer canvas{width:78%}
+#panel>h2{overflow-wrap:anywhere;margin:8px 0}
+#panel textarea{height:clamp(148px,35dvh,380px);font-size:16px}
+.recipeActions{display:flex;align-items:center;gap:6px;position:sticky;bottom:0;padding:6px 0;background:#faf7ee}
+.recipeActions button{flex:1;min-height:44px;padding-inline:4px}
+body:not([data-panel="Recipe"]) .foot{display:none}
+.foot button{min-height:44px}
+#reset{color:var(--rust)}
+.status:not(:empty){position:sticky;bottom:0;z-index:2}
+@media(max-width:820px),(max-width:960px) and (max-height:540px){
+ .controlScroll{padding-inline:clamp(12px,3.6vw,26px)}
+ .bench .tools,.bench:has(#back.editing) .tools{padding:1px 8px;gap:2px}
+ .bench .tools button{min-height:44px;padding:4px 6px;font-size:14px}
+ .bench #expand{background:none;color:var(--green)}
+ body.photoMode .bench .tools #rollOpen{display:inline-flex;align-items:center}
+ body.full .bench .tools #rollOpen{display:none}
+ .foot{justify-content:flex-end}
+ body:not([data-panel="Recipe"]) #undo{display:none}
+ body:not(.full) .bench .tools #zoomPart{display:none}
+}
+@media(max-width:820px) and (orientation:portrait){
+ #tabs{order:2;border:0;border-top:1px solid var(--line);background:#f0f0e6}
+ #tabs button{flex-direction:column;font-size:13px;gap:3px;min-height:56px}
+ #tabs svg{display:block}
+ #tabs button[aria-pressed=true]{box-shadow:inset 0 3px var(--rust);background:#ae361f09}
+ .bench>.mat{height:clamp(135px,26dvh,310px)}
+ body.photoMode .bench>.mat{height:clamp(145px,31dvh,350px)}
+}
+@media(max-height:540px),(max-width:365px){
+ .controlBar{padding-block:5px}
+ #toolsForPanel button{font-size:13px;padding-inline:1px}
+ .toolGroup .row span{width:78px}
+ .toolGroup .grid button{font-size:13px}
+ .toolGroup .adjustment .row span{font-size:14px}
+}
+@media(max-height:425px){.controlScroll{padding-inline:12px}}
+
+/* Keep the print aligned with the controls on an unfolded screen. */
+.controlScroll footer{display:none}
+body[data-panel="Recipe"] .controlScroll footer{display:block;width:100%;margin:16px 0;overflow-wrap:anywhere}
+body[data-panel="Recipe"] footer pre{white-space:pre-wrap}
+body[data-panel="Recipe"] main .bench{display:block}
+body[data-panel="Recipe"] #proofs,body #proofs{display:none}
+body[data-panel="Recipe"] #pick,body[data-panel="Recipe"] #compare,body[data-panel="Recipe"] #cat,body[data-panel="Recipe"] #rollOpen{display:none}
+body[data-panel="Recipe"] .bench .tools{display:none}
+body[data-panel="Recipe"]:has(textarea:focus) main .bench{display:none}
+body[data-panel="Recipe"]:has(textarea:focus) main .desk{grid-column:1/-1}
+@media(max-width:820px) and (orientation:portrait){
+ body[data-panel="Parts"]:not(.full) .bench>.mat{height:min(66vw,37dvh)}
+ body[data-panel="Recipe"] .bench>.mat{height:min(52vw,24dvh)}
+}
+@media(min-width:821px) and (min-height:541px),(min-width:961px){
+ body>main{margin-top:10px;gap:clamp(18px,3vw,48px);grid-template-columns:minmax(0,1fr) clamp(355px,42vw,474px)}
+ main .bench{display:flex;flex-direction:column;justify-content:center;justify-content:safe center;padding:0 0 12px}
+ main .bench>.mat{flex:none}
+ .bench .stage{margin:18px auto;max-width:min(100%,calc((100dvh - 318px)*1.51))}
+ body.photoMode:is([data-panel="Film"],[data-panel="Lens"],[data-panel="Recipe"]) .bench>.mat{padding:0;overflow:hidden;background:#102421}
+ body.photoMode:is([data-panel="Film"],[data-panel="Lens"],[data-panel="Recipe"]) .stage{width:100%;max-width:none;min-width:0;margin:0;aspect-ratio:var(--print-ratio,1.33);max-height:calc(100dvh - 224px)}
+ body.photoMode .bench #print{width:100%!important;inset:0;display:grid;place-items:center;transform:none;box-shadow:none;background:none;padding:0;container-type:size}
+ body.photoMode .bench #print #photo{position:absolute;width:min(100cqw,calc(100cqh * var(--print-ratio)));max-height:100%;height:auto}
+ body.photoMode #caption,body.photoMode #print:before,body.photoMode .bench #hint,body.photoMode .bench .toggle{display:none}
+ .bench .tools{gap:5px;margin-top:10px}
+ .bench .tools button{font-size:14px;min-height:44px;padding:6px 9px}
+ body:not(.photoMode) .bench :is(#compare,#pick,#cat){display:none}
+ .bench #stepBack{display:inline-flex;align-items:center}
+ body:not([data-panel="Recipe"]) #undo{display:none}
+ .foot{justify-content:flex-end}
+ body[data-panel="Recipe"] main .bench{display:flex}
+ .bench #privacy{margin:10px auto 0}
+}
+@media(max-height:540px) and (orientation:landscape){
+ body[data-panel="Recipe"] main{display:grid;grid-template-columns:minmax(0,1fr) minmax(310px,44%)}
+ body[data-panel="Recipe"] main .bench{display:flex;flex-direction:column}
+}
+
+/* The photo tools stay on the same line when swapping the sample for a personal photo. */
+body .bench .tools #stepBack{font-size:0;width:44px;min-width:44px;height:44px;align-items:center;justify-content:center;padding:0}
+#stepBack svg{width:21px;height:21px}
+body .bench .tools #rollOpen{background:transparent;color:var(--green);box-shadow:none}
+body .bench #compare[aria-pressed=true]{background:var(--green);color:white}
+body .bench .tools,body.photoMode .bench .tools{flex-wrap:nowrap;align-items:center}
+body .bench .tools button{align-items:center;justify-content:center}
+body .bench .tools #proofs{display:none}
+body .bench .tools #undo{display:none}
+@media(max-width:820px),(max-width:960px) and (max-height:540px){
+ body.photoMode .bench .tools{gap:1px;padding-inline:5px}
+ body.photoMode .bench .tools button{min-height:44px;padding-inline:3px;font-size:clamp(12px,3.55vw,14px)}
+ body.photoMode .bench .tools:has(#cat:not([hidden])) #rollOpen{display:none}
+ body[data-panel="Recipe"] main .bench{min-height:0}
+}
+@media(min-width:821px) and (min-height:541px),(min-width:961px){
+ body .bench .tools{gap:6px}
+ body .bench .tools button{min-height:44px;padding-inline:10px;border:0;border-radius:8px}
+ body .bench .tools #rollOpen{background:#e1ebdf}
+ body .bench .tools #expand{display:none}
+ body .bench .tools:has(#cat:not([hidden])) button{padding-inline:5px;font-size:13px}
+ body[data-panel="Parts"] .toolGroup .nudgeBox~p.note{display:none}
+}
+.recipeName{font-size:22px;letter-spacing:-.6px;overflow-wrap:anywhere}
+.recipeName span{display:block;font-size:15px;font-weight:500;letter-spacing:0;color:#52655c}
+.recipeInfo{display:grid;grid-template-columns:auto 1fr;gap:0;margin:6px 0 12px;font-size:15px}
+.recipeInfo>*{padding:8px 0;border-bottom:1px solid #2029231c}
+.recipeInfo dt{font-weight:650}
+.recipeInfo dd{text-align:right;margin:0;padding-left:8px}
+.recipeActions button:first-child{color:white;background:var(--green);box-shadow:none}
+.recipeActions button:last-child{background:#e1ebdf;color:var(--green)}
+
+/* A tall tablet has room for a large print above a full-width control panel. */
+@media(min-width:680px) and (max-aspect-ratio:7/8){
+ body>main{display:flex;flex-direction:column;align-items:stretch;width:min(94%,1000px);gap:0;margin:8px auto 0}
+ main .bench{flex:none;padding:0;overflow:hidden}
+ main .bench>.mat,body[data-panel="Parts"]:not(.full) .bench>.mat,body.photoMode .bench>.mat{
+   display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden;
+   padding:0;height:min(44dvh,68vw);border-radius:14px
+ }
+ body[data-panel="Recipe"] main .bench>.mat{height:min(36dvh,54vw)}
+ .bench .toggle,.bench #hint,.bench #privacy,body .bench .tools #expand{display:none}
+ body.photoMode[data-panel="Body"] .bench .toggle{display:flex;position:absolute;bottom:8px;left:8px;z-index:2}
+ body.photoMode[data-panel="Body"] #paper{display:none}
+ body:not(.photoMode) .bench .stage{width:min(94%,60dvh);height:auto;min-width:0;max-width:none;margin:0}
+ body.photoMode .bench .mat .stage{width:100%;height:100%;margin:0;max-width:none}
+ body.photoMode .bench #photo{object-fit:contain}
+ body .bench .tools{margin:0;justify-content:center;gap:18px;background:none;border-bottom:1px solid var(--line)}
+ body .bench .tools button{font-size:16px;min-height:48px}
+ body.photoMode .bench .tools:has(#cat:not([hidden])) #rollOpen{display:inline-flex}
+ main .desk{flex:1;min-height:0}
+ #tabs{order:0;border-top:none;border-bottom:1px solid var(--line);background:none}
+ #tabs button{flex-direction:row;gap:9px;font-size:17px;min-height:52px}
+ #tabs svg{display:block}
+ #tabs button[aria-pressed=true]{box-shadow:inset 0 -3px var(--rust);background:none}
+ main .controlScroll{padding-inline:5px}
+ .toolGroup .bodies,.toolGroup .presets{grid-template-columns:repeat(4,minmax(0,1fr))}
+ .toolGroup .drawer{grid-template-columns:repeat(6,minmax(0,1fr))}
+ .toolGroup .mini{max-width:125px}
+ .toolGroup .adjustment .row{gap:14px}
+ .toolGroup .adjustment .row span{width:115px}
+}
+
+/* Inspect the rendered pixels without changing the framing of the camera. */
+#proofViewport{position:relative;max-width:100%;min-width:0}
+#print,#proofViewport{
+ overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;
+ -webkit-touch-callout:none;isolation:isolate
+}
+body.photoMode .bench #print{
+ inset:0;display:grid;place-items:center;container-type:size;padding:0;
+ background:none;box-shadow:none;transform:none;width:100%!important
+}
+body.photoMode .bench #print #photo{
+ position:absolute;width:min(100cqw,calc(100cqh * var(--print-ratio)));height:auto;max-height:100%
+}
+#photo,#large{transform-origin:center;-webkit-user-drag:none}
+body #print.magnified #photo,#proofViewport.magnified #large{cursor:grab}
+body #print.magnified #photo:active,#proofViewport.magnified #large:active{cursor:grabbing}
+.inspectZoom{
+ position:absolute;right:0;bottom:0;z-index:1;min-width:44px;height:44px;
+ border:5px solid transparent;border-radius:24px;padding:0 11px;
+ font:650 13px/1 Grotesque,system-ui,sans-serif;color:white;white-space:nowrap;
+ background:#10221fcb;background-clip:padding-box;font-variant-numeric:tabular-nums
+}
+.inspectZoom:hover,.inspectZoom:active{background:#10221ff5;background-clip:padding-box}
+.inspectZoom:focus-visible{outline:2px solid white;outline-offset:-5px}
+:not(.magnified)>.inspectZoom{font:500 18px/1 system-ui;padding:0 3px 4px 0}
+:not(.magnified)>.inspectZoom:before,:not(.magnified)>.inspectZoom:after{
+ content:"";position:absolute;left:7px;top:6px;width:18px;height:18px;
+ border:1.7px solid white;border-radius:50%;pointer-events:none
+}
+:not(.magnified)>.inspectZoom:after{top:23px;left:21px;height:2px;width:8px;transform:rotate(45deg);background:white;border:0;border-radius:1px}
+@media(orientation:landscape) and (max-height:540px){
+ #roll .rollBar{position:sticky;top:0;z-index:2;background:#faf7ee;padding:5px 12px}
+ #roll .rollGrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(192px,34%);padding:8px;gap:10px}
+ #roll .mat{min-height:0;height:calc(94svh - 76px);padding:8px;position:sticky;top:60px}
+ #roll #paperProof{padding:8px}
+ #roll #large{max-height:calc(94svh - 108px)}
+ #rollSignature,#rollHint,#rollLabel{display:none}
+ #roll #strip{grid-template-columns:repeat(2,minmax(0,1fr));margin:0 0 6px;gap:4px}
+ #roll #strip button{padding:3px;font-size:12px}
+ #roll #strip canvas{max-height:10svh}
+}

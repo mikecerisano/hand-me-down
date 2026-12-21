@@ -83,11 +83,13 @@ struct WorkshopShell {
 // Only the LCD observes individual frames. The shell, controls and toolbar
 // need an update when the shutter becomes usable, not for every pixel change.
 @MainActor @Observable private final class FinderDisplay {
+    @ObservationIgnored var meter: (frame: CameraFrame, shown: ContinuousClock.Instant)?
     var image: CGImage?
     var ready = false
 
     func clear() {
         ready = false
+        meter = nil
         image = nil
     }
 }
@@ -125,6 +127,8 @@ struct WorkshopCapture: View {
     #endif
     @State private var printImage: CGImage?
     @State private var busy = false
+    @State private var dim = false
+    @State private var holdStill = false
     @State private var retry = 0
     @State private var error: String?
     @State private var status = "Starting camera…"
@@ -132,7 +136,7 @@ struct WorkshopCapture: View {
     @State private var saveFailed = false
     // Keep just one shot until its original has reached the library or the
     // photographer explicitly discards it, even if the Duo opens mid-save.
-    @State private var pending: (original: CapturedOriginal, date: Date)?
+    @State private var pending: (original: CapturedOriginal, date: Date, light: FinderLight?)?
     @State private var discardPending = false
     @State private var switching = false
     @State private var flipping = false
@@ -152,6 +156,8 @@ struct WorkshopCapture: View {
         pending == nil && display.ready && !switching && !busy && !saved && active && error == nil &&
             !leaving && trial.phase != .returning
     }
+
+    private var metering: Bool { canShoot && !flash }
 
     private var framing: Edits {
         var e = Edits()
@@ -195,6 +201,15 @@ struct WorkshopCapture: View {
                                  !active || busy || pending != nil || saved || seconds > 0 || (switching && !(rocker && zoomTarget != nil)) || !display.ready
                              }) {
                     WorkshopLCD(display: display)
+                        .overlay(alignment: .bottom) {
+                            if holdStill || (metering && dim) {
+                                let size = max(10, min(19, 26 * scale))
+                                LowLightCue(holding: holdStill,
+                                            font: .system(size: size, weight: .bold, design: .monospaced),
+                                            size: size)
+                                    .padding(.bottom, size * 0.6)
+                            }
+                        }
                 }
                 .opacity(saved && printImage != nil ? 0 : 1)
                 .allowsHitTesting(!saved).accessibilityHidden(saved)
@@ -222,7 +237,7 @@ struct WorkshopCapture: View {
                             }
                         }
                 } else {
-                    Text(error ?? status).lineLimit(3).minimumScaleFactor(0.75)
+                    Text(holdStill ? "Hold still" : (error ?? status)).lineLimit(3).minimumScaleFactor(0.75)
                     if error != nil && !busy {Button("Retry"){retry += 1}.frame(minHeight:44)}
                 }
                 if saved {
@@ -263,6 +278,10 @@ struct WorkshopCapture: View {
             if let source {Task {await source.turned(to:next)}}
         })
         .onAppear { active = scene.activationState == .foregroundActive }
+        .task(id: metering) {
+            guard metering, let source else { dim = false; return }
+            await LowLightCue.monitor($dim) { await source.needsHoldingStill }
+        }
         .onChange(of: onCover, initial: true) { wasCover, cover in
             if cover { OrientationLock.set(OrientationLock.camera) }
             else if wasCover { OrientationLock.set(OrientationLock.free) }
@@ -366,6 +385,7 @@ struct WorkshopCapture: View {
                 let next = clock.now.advanced(by: .milliseconds(33))
                 guard !saved, !busy, !flipping, !leaving else { continue }
                 if let image = await renderer.render(frame), !Task.isCancelled, !flipping, !busy, !saved, !leaving {
+                    if DeviceCamera.workshopRAW { display.meter = (frame, .now) }
                     display.image = image
                     if !display.ready {
                         display.ready = true
@@ -407,14 +427,31 @@ struct WorkshopCapture: View {
         let when = retrying?.date ?? Date(), revision = shell.revision
         let protection = CaptureSaveTime("Workshop print")
         sequence.capture {
-            defer {busy=false;protection.end()}
+            defer {holdStill=false;busy=false;protection.end()}
             do {
                 let original: CapturedOriginal
                 if let retrying {
                     original = retrying.original
                 } else if let source {
+                    if !flash, await source.needsHoldingStill {
+                        holdStill = true
+                        UIAccessibility.post(notification: .announcement, argument: "Hold still")
+                    }
+                    let sample = display.meter
+                    display.meter = nil
+                    let fresh = sample.map { $0.shown.duration(to: .now) < .milliseconds(400) } ?? false
                     original = try await source.capture(flash: flash)
-                    pending = (original, when)
+                    if holdStill {
+                        holdStill = false
+                        Feedback.released()
+                    }
+                    var light: FinderLight?
+                    if original.fileExtension == "dng", fresh, let sample {
+                        light = await Task.detached(priority: .userInitiated) {
+                            FinderLight.measure(sample.frame.image)
+                        }.value
+                    }
+                    pending = (original, when, light)
                 } else { return }
                 #if DEBUG && targetEnvironment(simulator)
                 if retrying == nil && UserDefaults.standard.bool(forKey: "workshopFailSave") {
@@ -424,7 +461,7 @@ struct WorkshopCapture: View {
                 #endif
                 let record=try await library.add(original:original.data,fileExtension:original.fileExtension,
                     capturedAt:when,cameraID:"workshop."+revision.id,flashFired:original.flashFired,
-                    dateStampOn:false,workshopData:revision.data)
+                    dateStampOn:false,finderLight:pending?.light,workshopData:revision.data)
                 pending = nil
                 saveFailed = false
                 try? await library.numberPrint(record.id)
@@ -502,6 +539,7 @@ private extension WorkshopCapture {
                         status = "Flash on"
                     case "Flip":
                         try await source.setFront(!front)
+                        display.meter = nil
                         front.toggle()
                         flash = false
                         focusLocked = false
@@ -643,9 +681,24 @@ struct WorkshopFace<Finder: View>: View {
             ZStack {
                 if selected, name == "Flash" || name == "Flashbulb", let art = shell.flashArt {
                     Image(uiImage:art).resizable().accessibilityHidden(true)
+                } else if selected {
+                    // Match the drawn part, before expanding the invisible tap target.
+                    let radius = switch name {
+                    case "Focus": CGFloat(22) / 86
+                    case "Flash": CGFloat(0.5)
+                    case "Flashbulb": CGFloat(23) / 110
+                    default: CGFloat(0.5) // Timer, Flip and Grid are round.
+                    }
+                    let height = control.bounds.height * scale
+                    let rim = RoundedRectangle(cornerRadius: radius * height, style: .circular)
+                    rim.fill(Color.yellow.opacity(0.22))
+                        .overlay {
+                            rim.strokeBorder(Color(red: 1, green: 0.84, blue: 0.29),
+                                             lineWidth: max(1.5, height * 0.055))
+                                .shadow(color: .orange, radius: height * 0.09)
+                        }
                 } else {
-                    RoundedRectangle(cornerRadius: 12 * scale)
-                        .fill(selected ? Color.yellow.opacity(0.4) : Color.clear)
+                    Color.clear
                 }
             }
             .frame(width: control.bounds.width * scale, height: control.bounds.height * scale)

@@ -1,6 +1,6 @@
 const Phone=(()=>{
  const small=matchMedia("(max-width:820px), (max-width:960px) and (max-height:540px)");
- const page=document.body,desk=document.querySelector(".desk");
+ const page=document.body,desk=document.querySelector(".controlScroll");
  const get=id=>document.getElementById(id);
  function top(){desk.scrollTop=0}
  function files(on){
@@ -31,7 +31,7 @@ const Phone=(()=>{
   if(panel!=="Parts"||proof)magnify(false);
   page.dataset.panel=panel;
   page.classList.toggle("photoMode",proof);
-  get("expand").textContent=expanded?"Done":panel==="Body"&&!model.format.endsWith("-2")?"Edit parts":proof?"Enlarge":"Expand";
+  get("expand").textContent=expanded?"Done":"Enlarge";
   get("expand").setAttribute("aria-expanded",String(expanded));
   get("stepBack").disabled=!undo.length;
   get("stepBack").hidden=panel==="Recipe";
@@ -40,7 +40,6 @@ const Phone=(()=>{
  }
  get("expand").onclick=()=>{
   const on=!page.classList.contains("full");
-  if(on&&panel==="Body"&&!model.format.endsWith("-2"))get("tabs").children[1].click();
   toggle(on)
  };
  document.addEventListener("keydown",e=>{
@@ -51,11 +50,6 @@ const Phone=(()=>{
  get("stepBack").onclick=()=>get("undo").click();
  document.addEventListener("keydown",e=>{
   if(e.key==="Escape"&&!document.querySelector("dialog[open]"))toggle(false)
- });
- get("back").addEventListener("click",()=>{
-  if(small.matches&&panel==="Body"&&!model.format.endsWith("-2")){
-   get("tabs").children[1].click();toggle(true)
-  }
  });
  get("tabs").addEventListener("click",()=>toggle(false));
  small.addEventListener("change",()=>toggle(false));

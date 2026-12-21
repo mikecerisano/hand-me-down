@@ -15,7 +15,7 @@
 #shelf{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(255px,100%),1fr));gap:15px}
 #shelf article{background:#fffdf8;padding:0 0 11px;border-radius:9px;box-shadow:0 2px 4px #102c2426;overflow:hidden;display:flex;flex-direction:column}
 #shelf .cover{width:100%;padding:7% 12%;border-radius:0;background:radial-gradient(ellipse at 44% 15%,#327365,#103e34)}
-#shelf .cover canvas{display:block;width:100%;filter:drop-shadow(1px 7px 4px #052523b8)}
+#shelf .cover :is(canvas,img){display:block;width:100%;height:auto}
 #shelf .cover:focus-visible{outline-offset:-4px}
 #shelf h3,#shelf p{padding:0 12px;overflow-wrap:anywhere;margin:12px 0 0}
 #shelf p{font-size:14px;color:#535c54;margin:5px 0 11px}
@@ -46,7 +46,7 @@
 #bag .matchCount{grid-column:1/-1}
 #bag .matchCount:empty{display:none}
 #shelf .printCover{display:grid;place-items:center;aspect-ratio:1.56;padding:6%}
-#shelf .printCover canvas{min-height:0;height:100%;object-fit:contain;filter:none}
+#shelf .printCover :is(canvas,img){min-height:0;height:100%;object-fit:contain;filter:none}
 #shelf article div button{min-height:44px}
 @media(max-width:740px){
  #bag .galleryOrder:not([hidden]){grid-template-columns:minmax(0,1fr) auto}

@@ -272,6 +272,46 @@ struct ScreenSymbols: View {
     }
 }
 
+/// The moon is advisory. Only the shutter path controls the hold/release signal.
+struct LowLightCue: View {
+    let holding: Bool
+    let font: Font
+    let size: CGFloat
+
+    var body: some View {
+        HStack(spacing: size * 0.38) {
+            Image(systemName: "moon.fill")
+                .font(.system(size: size, weight: .bold))
+                .foregroundStyle(.yellow)
+                .shadow(color: .orange.opacity(0.65), radius: size * 0.24)
+            if holding {
+                Text("HOLD STILL").font(font).tracking(size * 0.055)
+                    .foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.6)
+            }
+        }
+        .padding(.horizontal, size * (holding ? 0.65 : 0.34))
+        .padding(.vertical, size * 0.32)
+        .background(.black.opacity(0.78), in: Capsule())
+        .overlay { Capsule().strokeBorder(.yellow.opacity(holding ? 0.85 : 0.35), lineWidth: 1) }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(holding ? "Hold still" : "Low light")
+        .allowsHitTesting(false)
+    }
+
+    // Read exposure off the frame-rendering path. Ignore a single excursion
+    // across the threshold while autoexposure is settling.
+    static func monitor(_ dim: Binding<Bool>, sample: () async -> Bool) async {
+        var previous: Bool?
+        while !Task.isCancelled {
+            let reading = await sample()
+            guard !Task.isCancelled else { return }
+            if previous == reading, dim.wrappedValue != reading { dim.wrappedValue = reading }
+            previous = reading
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+        }
+    }
+}
+
 /// The live picture with the camera's readouts over it, behind glass. Fills whatever frame it is given.
 struct LiveScreen: View {
     let model: CameraModel
@@ -281,11 +321,17 @@ struct LiveScreen: View {
     var bare = false
     @State private var showLogo = true
     @State private var shown = false
+    @State private var dim = false
     /// False for a neighbouring camera that is only sliding past during a swipe.
     @Environment(\.bodyIsActive) private var isActive
     /// False for a camera waiting off screen, whose screen need not be redrawn every frame.
     @Environment(\.bodyIsLive) private var isLive
     @Environment(\.bodyOnShow) private var onShow
+
+    private var metering: Bool {
+        isActive && isLive && !onShow && shown && model.status == .ready &&
+            !(model.flashOn && model.camera.hasFlash)
+    }
 
     var body: some View {
         GeometryReader { lcd in
@@ -324,6 +370,11 @@ struct LiveScreen: View {
                     LinearGradient(colors: [.black.opacity(0.4), .black.opacity(0.1), .clear], startPoint: .leading, endPoint: .trailing).frame(width: unit * 2.8)
                     Spacer(minLength: 0)
                 }
+                if isActive && isLive && !onShow && (model.holdStill || (metering && dim && (bare || !showLogo))) {
+                    LowLightCue(holding: model.holdStill, font: font(4.4), size: max(10, unit * 4))
+                        .padding(.bottom, model.holdStill ? lcd.size.height * 0.17 : unit * 1.6)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                }
             }
             .frame(width: lcd.size.width, height: lcd.size.height)
             .clipShape(RoundedRectangle(cornerRadius: unit * style.corner))
@@ -339,6 +390,10 @@ struct LiveScreen: View {
             showLogo = false
         }
         .liveFade(model: model, isLive: isLive, shown: $shown)
+        .task(id: metering) {
+            guard metering else { dim = false; return }
+            await LowLightCue.monitor($dim) { await model.needsHoldingStill }
+        }
     }
 
     @ViewBuilder private var overlay: some View {
@@ -362,18 +417,6 @@ struct LiveScreen: View {
                 Text(text.uppercased()).font(font(4.6))
             }
         default:
-            if model.holdStill {
-                // Low light: the picture takes a moment to gather. Said plainly, where the eye already is.
-                // In the screen's own lettering, low down and clear of whoever is in the picture, blinking as a camera's warning does.
-                TimelineView(.periodic(from: .now, by: 0.4)) { tick in
-                    Text("HOLD STILL").font(font(4.2)).tracking(unit * 0.5)
-                        .foregroundStyle(.white).shadow(color: .black, radius: 1.5)
-                        .opacity(Int(tick.date.timeIntervalSinceReferenceDate / 0.4) % 2 == 0 ? 1 : 0.45)
-                }
-                .padding(.bottom, unit * 9)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                .accessibilityLabel("Hold still")
-            }
             if bare {
                 if let remaining = model.timerRemaining {
                     Text("\(remaining)").font(font(18)).foregroundStyle(.white).shadow(color: .black, radius: 2)
@@ -438,7 +481,7 @@ struct LiveScreen: View {
         VStack {
             HStack(spacing: unit * 2.5) {
                 symbol(.battery).accessibilityHidden(true)
-                Text(model.supportsRAW && model.zoom == 1 && model.status != .recording ? "RAW" : style.badge).lineLimit(1).minimumScaleFactor(0.5)
+                Text(model.supportsRAW && model.zoom == 1 && model.status != .recording && !dim && !model.holdStill ? "RAW" : style.badge).lineLimit(1).minimumScaleFactor(0.5)
                 if model.zoom > 1 { Text(String(format: "x%.1f", model.zoom)).lineLimit(1).fixedSize() }
                 Spacer(minLength: 0)
                 // Makes room for the clock while a video records, so nothing on a small screen wraps.

@@ -9,7 +9,20 @@ const Parts=(()=>{
   if(!model.flare)model={...model,format:"handmedown-workshop-5",flare:"Blue",streak:0,span:55}
  }
  let index=1,gesture=null,group='All',paint=0;
- const pointers=new Map();
+ let pointer=null,snap=true;
+ const lines={};
+ function guides(coords={}){
+  for(const axis of ["x","y"]){
+   if(coords[axis]==null){if(lines[axis])lines[axis].hidden=true;continue}
+   if(!lines[axis]){
+    const line=lines[axis]=document.createElement("div");
+    line.className="partGuide "+axis;line.setAttribute("aria-hidden","true");
+    selection.after(line)
+   }
+   const line=lines[axis];line.hidden=false;
+   line.style[axis==="x"?"left":"top"]=coords[axis]/(axis==="x"?12:7.9)+"%"
+  }
+ }
  function credit(){
   const label=item("label",desk,"Made by (optional)","label");label.htmlFor="by";
   const name=item("input",desk);name.type="text";name.id="by";name.value=model.by||"";name.maxLength=64;
@@ -28,18 +41,18 @@ const Parts=(()=>{
   selection.hidden=!active();back.classList.toggle("editing",active());
   if(active()){
    $("trigger").hidden=true;back.tabIndex=0;
-   $("hint").textContent="Drag a part to move it. Pinch or pull its corner to resize.";
+   $("hint").textContent="Drag to move. Use Part size to resize.";
    back.setAttribute("aria-label","Camera layout. Use arrow keys to move your selected part and plus or minus to resize.")
   }else{
    back.removeAttribute("tabindex");back.setAttribute("aria-label","Camera body with the selected look");
-   pointers.clear();gesture=null
+   pointer=null;guides();gesture=null
   }
  }
  function outline(){
   if(!active())return;
   index=Math.min(index,parts().length-1);
   const p=parts()[index],{w,h}=Layout.bounds(p);
-  if(!pointers.size)Phone.center(p);
+  if(pointer===null)Phone.center(p);
   Object.assign(selection.style,{left:(p.x-w)/12+"%",top:(p.y-h)/7.9+"%",width:w/6+"%",height:h/3.95+"%"});
   if($("partSize")){
    const slider=$("partSize");
@@ -87,7 +100,9 @@ const Parts=(()=>{
    gesture??={list:parts(),saved:false};
    const p=gesture.list[index];apply(Layout.move(gesture.list,index,p.x,p.y,Number(slider.value)));outline()
   };
-  slider.onblur=slider.onchange=()=>{if(!pointers.size)gesture=null};
+  slider.onblur=slider.onchange=()=>{if(pointer===null)gesture=null};
+  const toggle=button(desk,"Snap to centers",()=>{snap=!snap;pressed(toggle,snap);guides()});
+  toggle.id="snapParts";pressed(toggle,snap);
   const shapes=item("div",desk,undefined,"grid");shapes.id="shapes";
   for(const shape of ["Classic","Square","Wide"]){
    const b=button(shapes,shape+" finder",()=>{
@@ -147,59 +162,38 @@ const Parts=(()=>{
   const rect=back.getBoundingClientRect();
   return {x:1200*(e.clientX-rect.left)/rect.width,y:790*(e.clientY-rect.top)/rect.height}
  }
- const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
- function begin(handle,saved=false){
-  const [a,b]=pointers.values(),p=parts()[index];
-  gesture={list:parts(),a,saved,handle,distance:b?distance(a,b):distance(a,p)}
- }
+ // One finger moves, including on the corner of the smallest part.
+ // Resizing belongs to Part size and the keyboard. Print gestures are separate.
  back.addEventListener("pointerdown",e=>{
-  if(!active()||e.button!==0||pointers.size>=2)return;
+  if(!active()||e.button!==0||pointer!==null||gesture)return;
   const pt=position(e);
-  let handle=false;
-  if(!pointers.size){
-   const p=parts()[index],box=Layout.bounds(p);
-   handle=distance(pt,{x:p.x+box.w,y:p.y+box.h})<Math.min(49,1200*15/back.getBoundingClientRect().width);
-   if(!handle){
-    const hit=parts().findIndex(v=>{
-     const b=Layout.bounds(v);
-     return Math.abs(pt.x-v.x)<=b.w+6&&Math.abs(pt.y-v.y)<=b.h+6
-    });
-    if(hit<0)return;
-    select(hit)
-   }
-  }
+  const hit=parts().findIndex(v=>{
+   const b=Layout.bounds(v);
+   return Math.abs(pt.x-v.x)<=b.w+6&&Math.abs(pt.y-v.y)<=b.h+6
+  });
+  if(hit<0)return;
   e.preventDefault();back.focus({preventScroll:true});
-  back.setPointerCapture(e.pointerId);pointers.set(e.pointerId,pt);
-  begin(handle,!!gesture?.saved)
+  back.setPointerCapture(e.pointerId);pointer=e.pointerId;
+  select(hit);
+  gesture={list:parts(),start:pt,saved:false}
  });
  back.addEventListener("pointermove",e=>{
-  if(!gesture||!pointers.has(e.pointerId)||!active())return;
-  pointers.set(e.pointerId,position(e));
-  const [a,b]=pointers.values(),{list,handle,distance:d,a:start}=gesture;
-  const p=list[index];
-  const resize=b||handle;
-  const ratio=resize?distance(a,b||p)/Math.max(1,d):1;
-  const x=resize?p.x:p.x+a.x-start.x,y=resize?p.y:p.y+a.y-start.y;
-  apply(Layout.move(list,index,x,y,p.size*ratio))
+  if(e.pointerId!==pointer||!active()||!gesture)return;
+  const {list,start}=gesture,pt=position(e),p=list[index];
+  const dx=pt.x-start.x,dy=pt.y-start.y;
+  const units=1200/back.getBoundingClientRect().width;
+  if(!gesture.dragging&&Math.hypot(dx,dy)<2*units)return;
+  gesture.dragging=true;
+  const tolerance=snap&&!e.altKey?Math.min(14,5*units):0;
+  const result=Layout.align(list,index,p.x+dx,p.y+dy,tolerance,gesture.guides);
+  guides(gesture.guides=result.guides);
+  apply(result.next)
  });
  function end(e){
-  if(!pointers.delete(e.pointerId))return;
-  if(pointers.size===1)begin(false,gesture.saved);
-  else {gesture=null;Phone.center(parts()[index])}
+  if(e.pointerId!==pointer)return;
+  pointer=null;gesture=null;guides();Phone.center(parts()[index])
  }
  for(const type of ["pointerup","pointercancel","lostpointercapture"])back.addEventListener(type,end);
- // WebKit trackpad magnification events. Touch screens already have pointer capture.
- let magnify;
- back.addEventListener("gesturestart",e=>{
-  if(!active()||pointers.size)return;
-  e.preventDefault();magnify=gesture={list:parts(),saved:false}
- },{passive:false});
- back.addEventListener("gesturechange",e=>{
-  if(!active()||!magnify||gesture!==magnify||pointers.size||!Number.isFinite(e.scale))return;
-  e.preventDefault();const p=gesture.list[index];
-  apply(Layout.move(gesture.list,index,p.x,p.y,p.size*e.scale))
- },{passive:false});
- back.addEventListener("gestureend",()=>{if(gesture===magnify)gesture=null;magnify=null});
  back.addEventListener("keydown",e=>{
   if(!active()||e.metaKey||e.ctrlKey||gesture)return;
   const d=e.shiftKey?20:5,p=parts()[index];
@@ -267,5 +261,5 @@ const Parts=(()=>{
   }
   $("lensTip").textContent="Same spot, same settings. Only halation changes.";
  }
- return {upgrade,latest,mode,outline,inspector,credit,comparison,loupe,clear(){cache=null;gesture=null;pointers.clear()}}
+ return {upgrade,latest,mode,outline,inspector,credit,comparison,loupe,clear(){cache=null;gesture=null;pointer=null;guides()}}
 })();

@@ -1,7 +1,7 @@
 const $=id=>document.getElementById(id);
 const sample="assets/pier.png";
 const starter=()=>({...Recipe.examples[0],format:"handmedown-workshop-4",parts:Layout.standard("Compact"),by:""});
-let model=starter(),panel="Body",undo=[],image,source,smaller,ticket=0,proof=false,original=false,queued=false,swatchCanvas=[];
+let model=starter(),panel="Body",undo=[],image,source,smaller,ticket=0,proof=false,original=false,queued=0,swatchCanvas=[];
 let draft="",dirty=false;
 let clearNotice;
 function say(s){
@@ -41,9 +41,10 @@ function requestRender(draft=false){
     settleTimer=setTimeout(finishDrag,160)
   }
   original=false;
-  if(!queued){queued=true;requestAnimationFrame(()=>{queued=false;refresh(pendingDraft)})}
+  if(!queued)queued=requestAnimationFrame(()=>{queued=0;refresh(pendingDraft)})
 }
 function refresh(drag=false){
+  if(queued){cancelAnimationFrame(queued);queued=0}
   if(!drag){pendingDraft=false;clearTimeout(settleTimer)}
   $("undo").disabled=!undo.length;
   $("proofs").textContent=model.format.endsWith("-2")?"Versions · v2":"Versions";
@@ -62,8 +63,9 @@ function refresh(drag=false){
   }
   $("print").style.setProperty("--print-ratio",source.w/source.h);
   const signature=JSON.stringify([original,model.format.endsWith("-2"),model.palette,
-    ...Object.keys(Recipe.knobs).map(k=>model[k]),model.flare,model.streak,model.span,model.grainStyle,model.grainSize,model.roughness]);
-  if(drag&&proof&&!original&&!model.format.endsWith("-2")){
+    ...Object.keys(Recipe.knobs).map(k=>model[k]),model.flare,model.streak,model.span,model.grainStyle,model.grainSize,model.roughness,
+    ...Object.keys(Recipe.darkDefaults??{}).map(k=>model[k])]);
+  if(drag&&!original&&!model.format.endsWith("-2")){
     const draft=source.draft??=developSource(image,model.frame,400);
     // Meter the real lights once. A small highlight must not vanish during a drag.
     if(model.streak&&!draft.lights){
@@ -72,6 +74,7 @@ function refresh(drag=false){
     }
     develop($("photo"),draft,model,false);
     source.draftShown=true;
+    if(!proof)Surface($("back"),model,$("photo"));
     if(panel==="Film"&&typeof grainDetail==="function")grainDetail();
     if(panel==="Lens"&&$("halation")===document.activeElement)Parts.loupe();
     return
@@ -200,6 +203,7 @@ function paints(key,title){
   picker.onchange=picker.onblur=()=>{changing=false};
 }
 function syncColour(){
+  $("darkroom")?.sync();
   for(const key of ["warmth","tint","saturation"]){
     const el=$(key);if(el)el.parentElement.hidden=model.palette!=="Colour"
   }
@@ -208,11 +212,11 @@ function syncFlare(){
   const buttons=$("flareTypes")?.children;
   if(buttons)for(const b of buttons)pressed(b,b.textContent===(model.streak?model.flare:"Off"))
 }
-function knob(key,title){
-  const label=item("label",desk,undefined,"row");
+function knob(key,title,parent=desk){
+  const label=item("label",parent,undefined,"row");
   item("span",label,title||key[0].toUpperCase()+key.slice(1));
   const slider=item("input",label);slider.id=key;slider.type="range";
-  [slider.min,slider.max]=Recipe.knobs[key]||Recipe.grainKnobs?.[key]||(key==="streak"?[0,100]:[10,100]);if(key==="halation"&&!model.format.endsWith("-2"))slider.max=200;
+  [slider.min,slider.max]=Recipe.knobs[key]||Recipe.grainKnobs?.[key]||Recipe.darkKnobs?.[key]||(key==="streak"?[0,100]:[10,100]);if(key==="halation"&&!model.format.endsWith("-2"))slider.max=200;
   slider.value=model[key]??(key==="span"?55:0);
   const display=item("output",label);
   const syncSteps=typeof fineControl==="function"&&fineControl(label,slider,display,label.firstChild.textContent);
@@ -227,6 +231,9 @@ function knob(key,title){
     if(!moving){snapshot();moving=true}
     if(key==="streak"||key==="span")Parts.latest();
     if(key==="halation"&&slider.valueAsNumber>100)Parts.upgrade();
+    if(Recipe.darkKnobs?.[key]&&model.format!==Recipe.darkFormat){
+      model=Recipe.withDarkroom(model);$("darkroom").sync()
+    }
     model[key]=Number(slider.value);update();if(key==="streak")syncFlare();requestRender(true)
   };
   slider.onchange=slider.onblur=slider.onpointercancel=()=>{moving=false;finishDrag()};
@@ -264,7 +271,8 @@ const thumbnails=(()=>{
          c.width=print.width;c.height=print.height;
          c.getContext("2d").drawImage(print,0,0)
        }else Surface(c,p,print);
-       c.dataset.ready="true"
+       c.dataset.ready="true";
+       c.freezeCover?.(c)
      }catch{
        c.replaceWith(document.createTextNode("Preview unavailable"))
      }finally{print.width=print.height=1;schedule()}
@@ -272,7 +280,8 @@ const thumbnails=(()=>{
  }
  function add(c,recipe,limit){
    waiting.set(c,{recipe,limit});
-   if(observer)observer.observe(c);
+   // A shelf is paged to nine covers. Paint even the clipped rows, one per frame.
+   if(observer&&!c.freezeCover)observer.observe(c);
    else{visible.add(c);schedule()}
  }
  return {add,cancel}
@@ -302,6 +311,7 @@ function controls(){
     Parts.inspector()
   }else if(panel==="Film"){
     choices("palette","Film",true);
+    if(typeof darkroomControls==="function"&&!model.format.endsWith("-2"))darkroomControls();
     item("h2",desk,"Light");
     ["exposure","contrast","shadows","highlights","fade"].forEach(key=>knob(key));
     ["warmth","tint","saturation"].forEach(key=>knob(key));syncColour();

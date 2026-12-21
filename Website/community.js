@@ -28,7 +28,7 @@
   async function api(data,token=access) {
     const headers={'Content-Type':'application/json'};
     if(token) headers.Authorization='Bearer '+token;
-    const response=await fetch(data?'/api/community/':'/api/community/?format=6',{
+    const response=await fetch(data?'/api/community/':'/api/community/?format=7',{
       method:data?'POST':'GET',credentials:'omit',cache:'no-store',redirect:'error',
       referrerPolicy:data?.action?.startsWith('desk')?'same-origin':'no-referrer',
       headers,body:data?JSON.stringify(data):undefined,signal:AbortSignal.timeout(18000),
@@ -100,7 +100,7 @@
         headers:{'Content-Type':'application/json'},
         body:JSON.stringify({action:'activity',id,kind:'downloads'})}).catch(()=>{});
     });
-    add(text,'p',p.grainStyle
+    add(text,'p',p.stock ? 'Requires a version of HandMeDown with Darkroom support.' : p.grainStyle
       ? 'Update to the latest HandMeDown beta to use this grain in the app.'
       : 'Older betas can’t open camera links. Download the recipe and choose Workshop → Transfer → Receive in the app.','instructions');
     action(text,'Report this camera',async button=>{
@@ -122,13 +122,8 @@
       return;
     }
     if(!$('noMatches'))return; // A cached static gallery still has working links.
-    const starters=Array.from(document.querySelectorAll('.starters li')).flatMap(card=>{
-      try{
-        const recipe=JSON.parse(card.dataset.camera);
-        if(typeof recipe?.name==="string")return [{card,recipe}];
-      }catch{}
-      card.hidden=true;return []
-    });
+    status('Loading community cameras…');
+    $('sortTools').hidden=true;
     const makers=[],visible=new Map(),size=16;
     const tools=CameraGallery.picker($('sortTools'),draw);
     $('noMatches').querySelector('button').onclick=tools.clear;
@@ -161,8 +156,8 @@
     }
     function draw(reason){
       if(reason==='sort'||reason==='search')page=0;
-      tools.options(makers.length?'community':'starters');
-      const found=new Set(tools.filter([...makers,...starters]));
+      tools.options('community');
+      const found=new Set(tools.filter(makers));
       $('noMatches').hidden=found.size!==0;
       const ordered=CameraGallery.sorted(makers.filter(row=>found.has(row)),tools.order);
       $('fromMakers').hidden=!ordered.length;
@@ -181,16 +176,15 @@
         if(!visible.has(row))visible.set(row,cardFor(row));
         display($('makers'),visible.get(row).card);
       }
-      $('starterShelf').hidden=!starters.some(row=>found.has(row));
-      const list=document.querySelector('.starters');
-      for(const row of CameraGallery.sorted(starters,tools.order==='name'?'name':'new')){
-        row.card.hidden=!found.has(row);
-        display(list,row.card);
-      }
     }
-    draw();
     const {items}=await api();
     makers.push(...CameraGallery.readable(items));
+    if(!makers.length){
+      status(items.length?'These cameras need a newer version of the Workshop.':'No community cameras yet. Be the first to share yours!');
+      return;
+    }
+    status('');
+    $('sortTools').hidden=false;
     draw();
   }
   const filters=['pending','flagged','approved','returned','removed'];

@@ -22,9 +22,11 @@ import SwiftUI
     }()
 
     /// Everything that changes how a print looks. A print edited or reprinted is a different print.
-    nonisolated static func key(_ record: PhotoRecord) -> String {
+    nonisolated static func key(_ record: PhotoRecord, calendar: Calendar = .current) -> String {
         // The build is part of it: a new version may draw the same look differently.
-        let stamp = record.dateStampOn ? String(record.capturedAt.timeIntervalSinceReferenceDate) : "off"
+        let stamp = record.dateStampOn
+            ? "\(record.capturedAt.timeIntervalSinceReferenceDate) \(DateStamp.text(for: record.capturedAt, calendar: calendar))"
+            : "off"
         let fill = record.shouldBalanceBacklight ? " fill" : ""
         // A local rebuild can change a prototype's treatment without
         // advancing the build number. Refresh the flash, grain and optics.

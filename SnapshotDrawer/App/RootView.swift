@@ -16,6 +16,10 @@ import UIKit
     func shouldLeaveEditor(slot: UUID, after lastFold: Int) -> Bool {
         editorFolds > lastFold && workshop.session?.id == slot && reading == .closed && phase == .idle
     }
+
+    func acceptsFoldExit(slot: UUID, generation: Int) -> Bool {
+        generation > 0 && generation == editorFolds && workshop.session?.id == slot && reading == .closed && phase == .idle
+    }
     #endif
 
     func begin(_ slot: UUID) {
@@ -144,6 +148,26 @@ struct RootView<Camera: View, Scrapbook: View>: View {
         }
         #if !LOCKSCREEN
         .modifier(WorkshopLink(library:library, cameraModel:cameraModel, trial:trial, drawer:$padDrawer))
+        .overlay(alignment: .top) {
+            // Stays above both sides of a fold. Do not interrupt playback with a modal alert.
+            if let message = cameraModel.captureNotice {
+                Button {
+                    cameraModel.acknowledgeCaptureNotice()
+                } label: {
+                    HStack {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+                        Text(message).font(.headline)
+                        Image(systemName: "xmark.circle.fill")
+                    }
+                    .foregroundStyle(.white).padding(.horizontal, 16)
+                    .frame(minHeight: 44).background(.black.opacity(0.9), in: Capsule())
+                }
+                .accessibilityLabel(message)
+                .accessibilityHint("Dismiss this message")
+                .padding(8)
+                .onAppear { UIAccessibility.post(notification: .announcement, argument: message) }
+            }
+        }
         #endif
         .onChange(of: reading, initial: true) { _, new in
             guard let new else { return }

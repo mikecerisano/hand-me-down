@@ -96,11 +96,19 @@ struct LookRenderer: Sendable {
         // the underlying detail between stops. A real crop still needs it.
         var corrections = (look as? WorkshopLook)?.applyingGate(edits) ?? edits
         if look.handlesEffect && !look.pixelated { corrections?.effect = 0 }
-        let edge = corrections?.isUntouched == false ? nil : look.workingLongEdge
+        let edge = corrections?.isUntouched == false ? nil : (look is WorkshopLook ? Self.outputLongEdge : look.workingLongEdge)
         let developed = try develop(originalAt: url, longEdge: edge, development: request.development(for: look))
         let original = Self.apply(corrections, to: developed, balanceBacklight: request.balanceBacklight)
         var request = request
         request.keepsShape = edits?.aspect != nil
+        if let workshop = look as? WorkshopLook {
+            let print = try workshop.finished(original)
+            guard request.effect != 0 else { return print }
+            let sensor = Self.resize(original, longEdge: Self.outputLongEdge)
+            let result = Self.mix(CIImage(cgImage: print), sensor, look, request)
+            guard let image = Self.context.createCGImage(result, from: result.extent) else { throw RenderError.renderFailed }
+            return image
+        }
         let sensor = Self.resize(original, longEdge: look.pixelated ? (look.workingLongEdge * request.detail).rounded() : look.workingLongEdge)
         let picture = look.frame(Self.treated(sensor, look, request), request)
         let output = Self.resize(picture, longEdge: Self.outputLongEdge, smooth: !look.pixelated)
@@ -128,7 +136,10 @@ struct LookRenderer: Sendable {
 
     /// The camera's treatment, laid on as lightly or heavily as the request asks.
     static func treated(_ sensor: CIImage, _ look: any Look, _ request: RenderRequest) -> CIImage {
-        let full = look.treatment(sensor, request)
+        mix(look.treatment(sensor, request), sensor, look, request)
+    }
+
+    private static func mix(_ full: CIImage, _ sensor: CIImage, _ look: any Look, _ request: RenderRequest) -> CIImage {
         guard !look.handlesEffect, request.effect != 0, full.extent.size == sensor.extent.size else { return full }
         // Less than 1 lets the plain picture show through; more than 1 pushes further the way the look went.
         let amount = request.mix

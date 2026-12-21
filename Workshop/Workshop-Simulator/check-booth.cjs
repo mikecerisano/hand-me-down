@@ -7,12 +7,12 @@ const recovered = fs.readFileSync("../../SnapshotDrawerTests/Fixtures/gumdrop.js
 function editor(){
   const widgets=new Map(), calls=[];
   function $(id){
-    if(!widgets.has(id))widgets.set(id,{prepend(){},before(){},querySelector:$});
+    if(!widgets.has(id))widgets.set(id,{children:[],prepend(){},before(){},querySelector:$});
     return widgets.get(id)
   }
   const env=vm.createContext({
-    $,Recipe,calls,clearTimeout,model:null,recipeTicket:0,blocked:()=>false,
-    document:{addEventListener(){},querySelector:$,fonts:{ready:Promise.resolve()}},
+    $,Recipe,calls,setTimeout,clearTimeout,model:null,recipeTicket:0,blocked:()=>false,
+    document:{createElementNS:()=>({setAttribute(){},append(){}}),addEventListener(){},querySelector:$,fonts:{ready:Promise.resolve()}},
     window:{addEventListener(){},openGallery:async direct=>calls.push("gallery "+direct),webkit:{messageHandlers:{workshop:{
       async postMessage(data){
         calls.push(data.action);

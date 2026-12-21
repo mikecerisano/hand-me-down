@@ -82,7 +82,7 @@
         method:"POST",headers:{"Content-Type":"application/json"},
         body:JSON.stringify(action==="submit"?{action,recipe:JSON.parse(fields.recipe),consent:true,token:fields.token}:{action,...fields})
       };
-      const response=await fetch(action==="community"?"/api/community/?format=6":"/api/community/",{...options,credentials:"omit",signal:AbortSignal.timeout(15000)});
+      const response=await fetch(action==="community"?"/api/community/?format=7":"/api/community/",{...options,credentials:"omit",signal:AbortSignal.timeout(15000)});
       result=await response.json();
       if(!response.ok&&!result?.error)throw Error("Gallery request failed")
     }
@@ -92,10 +92,15 @@
   const reviewsPath=native?"My Cameras → Reviews":"Saved → Reviews";
   const labels={pending:"Submitted for review",approved:"In the gallery",returned:"Changes requested",removed:"Removed from the gallery"};
   function decision(r){return (labels[r.state]||"Check again later")+(r.reason?" · "+r.reason:"")+(r.state==="returned"?" · Edit a copy before submitting again.":"")}
+  let exampleKeys;
+  function isExample(p){
+    exampleKeys??=new Set(approvedSamples.map(row=>Recipe.galleryKey(row.recipe)));
+    return exampleKeys.has(Recipe.galleryKey(p))
+  }
   function published(p){
-    const recipe=canonical(Recipe.withLayout(p));
-    return [...approvedSamples,...community,window.gallerySource].some(row=>
-      row&&canonical(Recipe.withLayout(row.recipe))===recipe)
+    const recipe=Recipe.galleryKey(p);
+    return [...community,window.gallerySource].some(row=>
+      row&&Recipe.galleryKey(row.recipe)===recipe)
   }
   let submitting=false;
   function requestReview(p){
@@ -109,8 +114,9 @@
     if(p.parts.filter(v=>["Flash","Flashbulb"].includes(v.kind)).length>1){
       message("Remove the extra flash before submitting.");return
     }
-    if(published(p)){
-      decide("Already in the gallery","Make a change to this camera before submitting your own variation.","Submit camera",()=>{});
+    const example=isExample(p);
+    if(example||published(p)){
+      decide(example?"Workshop example":"Already in the gallery","Make a change to this camera before submitting your own variation.","Submit camera",()=>{});
       $("okChoice").disabled=true;
       return
     }
@@ -216,10 +222,9 @@
       galleryEmpty=items.length===0;
       // A published recipe is immutable. Keep focused buttons and in-flight
       // taps attached when a background refresh returns the same cards.
-      if(fresh.length===community.length&&fresh.every(({id,adds,downloads},i)=>
+      if(fresh.length&&fresh.length===community.length&&fresh.every(({id,adds,downloads},i)=>
         id===community[i].id&&adds===community[i].adds&&downloads===community[i].downloads)){
         checking=false;
-        if(galleryEmpty)updateHelp();
         if(notice.textContent==="Checking for community cameras…")notice.textContent="";
         return
       }
@@ -235,13 +240,14 @@
     if(blocked())return;
     try{
       // Borrow only the treatment. Never replace the creator, hardware or crop.
-      const next={...Recipe.withLayout(model),palette:p.palette};
+      const next={...Recipe.withLayout(Recipe.withoutDarkroom(model)),palette:p.palette};
       for(const key of Object.keys(Recipe.knobs))next[key]=p[key];
       if(p.streak>0)Object.assign(next,{
         format:"handmedown-workshop-5",flare:p.flare??"Blue",streak:p.streak??0,span:p.span??55
       });
       else if(next.flare)next.streak=0;
-      const recipe=Recipe.check(Recipe.withGrain(next,p.grainStyle,p.grainSize,p.roughness));
+      const base=Recipe.withGrain(next,p.grainStyle,p.grainSize,p.roughness);
+      const recipe=Recipe.check(p.format===Recipe.darkFormat?Recipe.withDarkroom(base,p):base);
       dialog.close("edit");panel="Film";proof=true;set(recipe);
       say("Applied the look from "+p.name+".")
     }catch(e){message(e.message)}
@@ -260,6 +266,23 @@
       "This bag lasts until you reload the page. Save a recipe file to keep it.")+
       (skipped?" "+skipped+" unreadable file(s) left untouched.":"");
   }
+  // Scrolling WebKit dialogs can leave a clipped live canvas on screen.
+  // Keep the painted fallback until the complete still has decoded.
+  function freezeCover(canvas){
+    canvas.toBlob(blob=>{
+      if(!blob||!canvas.isConnected)return;
+      const url=URL.createObjectURL(blob),still=new Image();
+      still.alt="";
+      still.onload=()=>{
+        URL.revokeObjectURL(url);
+        if(!canvas.isConnected)return;
+        still.dataset.ready="true";
+        canvas.replaceWith(still);canvas.width=canvas.height=1
+      };
+      still.onerror=()=>URL.revokeObjectURL(url);
+      still.src=url
+    })
+  }
   function draw(){
     reviewing=false;notice.textContent="";
     $("bagTitle").textContent=browsing?"Community cameras":"My Cameras";
@@ -273,16 +296,21 @@
       });
       $("bagHelp").after(picker.bar)
     }
-    if(picker)picker.bar.hidden=!browsing;
+    if(picker)picker.bar.hidden=!browsing||!community.length;
     let entries=saved;
     if(browsing){
-      picker.options(community.length?"community":"starters");
-      entries=picker.filter([...CameraGallery.sorted(community,picker.order),
-        ...CameraGallery.sorted(approvedSamples,picker.order==="name"?"name":"new")]);
+      picker.options("community");
+      entries=picker.filter(CameraGallery.sorted(community,picker.order));
       if(checking)notice.textContent="Checking for community cameras…";
       if(offline)message(community.length?
         "Offline. Showing the last cameras loaded. Tap Gallery to retry.":
-        "Gallery offline. Tap Gallery to retry or try a starter.");
+        "Gallery offline. Check your connection and try again.");
+      if(!community.length){
+        if(checking||galleryEmpty)return;
+        if(!offline)notice.textContent="These cameras need a newer version of HandMeDown.";
+        button(shelf,"Try again",browse);
+        return
+      }
       if(!entries.length){
         const empty=item("div",shelf,undefined,"empty");
         item("h3",empty,"No matching cameras");
@@ -317,22 +345,24 @@
       }
       item("h3",card,p.name);if(p.by)item("p",card,"By "+p.by);
       item("p",card,[p.body,p.frame,p.palette,...(p.grainStyle&&p.grain?[p.grainStyle+" grain"]:[]),...(id&&!browsing&&entries.some(e=>e.recipe!==p&&e.recipe.name===p.name)?[id.slice(0,6)]:[])].join(" · "));
-      if(browsing)item("p",card,id.startsWith("c-")?CameraGallery.caption(row):"Workshop starter");
+      if(browsing)item("p",card,CameraGallery.caption(row));
       const actions=item("div",card);
       button(actions,native?"Try":"Use camera",async()=>{if(await use(p)&&native)shootCamera()});
       if(browsing){
         const b=button(actions,contains(p)?"In your bag":"Add to bag",()=>change("add",p));
         b.disabled=contains(p);
         if(!model.format.endsWith("-2"))button(actions,"Use look",()=>applyLook(p));
-        if(id.startsWith("c-"))button(actions,"Report",()=>decide("Report this camera?","Flag it for another review.","Report",async()=>{
+        button(actions,"Report",()=>decide("Report this camera?","Flag it for another review.","Report",async()=>{
           try{await service("report",{id});message("Flagged for review.")}
           catch{message("Couldn’t send the report. Please retry.")}
         }))
       }else{
-        if(published(p))item("p",card,"Already in the gallery. Edit to make a variation.");
+        if(isExample(p))item("p",card,"Edit this example before submitting.");
+        else if(published(p))item("p",card,"Already in the gallery. Edit to make a variation.");
         else button(actions,"Submit for review",()=>requestReview(p));
         button(actions,"Remove",()=>decide("Remove "+p.name+"?","This removes only this copy from your bag. Saved recipes and prints stay on disk.","Remove",()=>change("remove",p)))
       }
+      c.freezeCover=freezeCover;
       thumbnails.add(c,p,c.dataset.print?440:240)
     }
   }
@@ -342,7 +372,7 @@
   };
   window.openGallery=async(fromBag=false)=>{
     // A cold launch from the native bag can beat the initial list response.
-    // Wait for saved IDs, but show bundled starters while the network loads.
+    // Wait for saved IDs before showing whether a camera is already in the bag.
     if(fromBag)await initialList;
     if($("bagOpen").disabled||blocked()||!image)return;
     dialog.returnValue=native&&fromBag?"bag":"";

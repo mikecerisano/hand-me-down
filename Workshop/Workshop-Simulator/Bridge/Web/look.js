@@ -69,12 +69,16 @@ const PrintEngine=(()=>{
   // One curve per active tone setting. Hardware, colour and optics share this table.
   let lastCurve,curveKey;
   function tone(p){
-    const key=[p.exposure,p.shadows,p.highlights,p.contrast,p.fade].join(",");
+    const key=[p.exposure,p.shadows,p.highlights,p.contrast,p.fade,p.paper,p.stock,p.development,p.toe,p.rolloff].join(",");
     if(key===curveKey)return lastCurve;
     const gain=2**(p.exposure/10),k=.62;
     const shoulder=gain>1?(gain-1)/(gain-k):0;
     const shadow=p.shadows*(p.shadows<0?.008:.015);
     const high=p.highlights*(p.highlights>0?.008:.015);
+    const strength=(p.development??0)*.0045
+      +(p.paper==="Gloss"?.30:p.paper==="Newsprint"?.29:p.paper==="Matte"?-.19:0)
+      +(p.stock==="Chrome"?.21:p.stock==="Portrait"?-.14:0);
+    const toe=(p.toe??0)*.008,roll=(p.rolloff??0)*.008+(p.stock==="Portrait"?.12:0);
     const table=new Float32Array(N+1);
     for(let i=0;i<=N;i++){
       let light=i/N*gain;
@@ -86,6 +90,14 @@ const PrintEngine=(()=>{
       x+=x*(1-x)*(shadow*(1-x)**2+high*x*x);
       x+=p.contrast*.009*x*(1-x)*(2*x-1);
       x=x*(1-p.fade*.00165)+p.fade*.0014;
+      if(p.stock){
+        x+=strength*x*(1-x)*(2*x-1);
+        x+=toe*x*(1-x)*(1-x)*(1-x);
+        const t=Math.max(0,x-.58);
+        x-=roll*t*t/.84;
+        if(p.paper==="Matte")x=.042+.92*x;
+        if(p.paper==="Newsprint")x=.09+.77*x
+      }
       table[i]=decode(clamp(x))
     }
     curveKey=key;lastCurve=table;return table
@@ -157,7 +169,14 @@ const PrintEngine=(()=>{
     const d=base.pixels.data,curve=tone(p),mono=p.palette!=="Colour",sepia=p.palette==="Sepia";
     const temp=mono?0:p.warmth*.006,magenta=mono?0:p.tint*.005;
     const rw=2**(temp+magenta*.4),gw=2**(-magenta),bw=2**(-temp+magenta*.4);
-    const sat=mono?0:1+p.saturation*.01;
+    const portrait=p.stock==="Portrait", chrome=p.stock==="Chrome", tungsten=p.stock==="Tungsten";
+    const dye=p.paper==="Newsprint"?.53:portrait?.90:chrome?1.18:1;
+    const sat=mono?0:(1+p.saturation*.01)*dye;
+    const reds=(p.reds??0)*.006+(portrait?.085:0);
+    const leaves=(p.foliage??0)*.007-(portrait?.18:chrome?.08:0);
+    const sky=(p.sky??0)*.006-(chrome?.22:0);
+    const lows=(p.lowTone??0)*.006-(tungsten?.29:0),highs=(p.highTone??0)*.006+(tungsten?.14:0);
+    const grainBias=(p.grainBias??0)*.009;
     // Keep 0–100 bit-identical. Above it add a wider, redder shoulder at bright edges.
     const rays=p.streak>0?(typeof module!=="undefined"?require("./flare.js"):Glass).map(base,p.span):null;
     const [fr,fg,fb]=mono?[.7,.7,.7]:p.flare==="Blue"?[.13,.53,1]:p.flare==="Amber"?[1,.54,.16]:[1,1,1];
@@ -172,10 +191,26 @@ const PrintEngine=(()=>{
       const r=(linear[d[j]]+bloom+halo+redSpill)*rw;
       const g=(linear[d[j+1]]+bloom+.16*halo+.075*redSpill)*gw;
       const b=(linear[d[j+2]]+bloom+.035*halo)*bw;
-      const y=.2126*r+.7152*g+.0722*b;
+      const luma=.2126*r+.7152*g+.0722*b;
+      let y=luma;
+      if(p.stock){
+        if(mono){
+          if(p.filter==="Yellow")y=.42*r+.56*g+.02*b;
+          if(p.filter==="Red")y=.78*r+.19*g+.03*b;
+          if(p.filter==="Green")y=.09*r+.88*g+.03*b
+        }
+        if(tungsten&&mono)y=.86*y+.14*b;
+        const change=reds*Math.max(0,r-Math.max(g,b))+leaves*Math.max(0,g-Math.max(r,b))+sky*Math.max(0,b-Math.max(r,g));
+        y*=1+change/Math.max(.02,r,g,b)
+      }
       let mid=curve[Math.round(Math.min(1,y)*N)]*(1-edge[i]*p.vignette*.01);
-      const scale=y>0?sat*mid/y:0;
-      let u=(r-y)*scale,v=(g-y)*scale,z=(b-y)*scale;
+      const scale=luma>0?sat*mid/luma:0;
+      let u=(r-luma)*scale,v=(g-luma)*scale,z=(b-luma)*scale;
+      if(!mono&&(lows||highs)){
+        const value=srgb[Math.round(clamp(mid)*N)];
+        const split=mid*(1-mid)*(lows*(1-value)*(1-value)+highs*value*value);
+        u+=split;v-=.19630872483221475*split;z-=split
+      }
       if(sepia){u=.225*mid;v=-.027*mid;z=-.395*mid}
       // Keep a single chroma direction when one channel reaches the output boundary.
       const hi=Math.max(u,v,z),lo=Math.min(u,v,z);
@@ -191,7 +226,7 @@ const PrintEngine=(()=>{
       }
       const grey=srgb[Math.round(mid*N)];
       const shadow=pushed?1.55-1.1*grey:digital?1.8-1.6*grey:1;
-      const delta=grain[i]*p.grain*.00128*4*grey*(1-grey)*shadow;
+      const delta=grain[i]*p.grain*.00128*4*grey*(1-grey)*shadow*(1+grainBias*(1-2*grey));
       // Limit the whole grain sample, preserving channel differences at bright edges.
       const R=srgb[Math.round(clamp(mid+amount*u)*N)];
       const G=srgb[Math.round(clamp(mid+amount*v)*N)];

@@ -22,7 +22,9 @@ struct RenderRequest: Sendable {
     var finderLight: FinderLight?
 
     func development(for look: any Look) -> LookRenderer.Development {
-        guard look is PackLook else { return .standard }
+        // Handmade Bayer originals use the same finder-referenced development.
+        // HEIC shots have no Workshop meter reading and keep their own processing.
+        guard look is PackLook || look is WorkshopLook else { return .standard }
         return .pack(flash: flashFired, light: flashFired ? nil : finderLight)
     }
 

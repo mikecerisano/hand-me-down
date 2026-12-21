@@ -181,6 +181,7 @@ nav a[aria-current="page"] { text-decoration: underline; }
 #username { display:block; width:100%; max-width:28em; margin:10px 0 16px; font:inherit; padding:12px; border:1px solid var(--muted); border-radius:8px }
 #entry,#keys { margin:1.25rem 0 }
 #entry #useKey { background:var(--yellow); color:var(--ink) }
+#entry #usePassword { background:transparent; color:var(--mat); text-decoration:underline; text-underline-offset:4px }
 #keys { border-bottom:1px solid #123a3038; padding-bottom:1rem }
 #keyHint,#keyRows { font-size:1rem; color:var(--muted) }
 #keyHint { display:inline-block }

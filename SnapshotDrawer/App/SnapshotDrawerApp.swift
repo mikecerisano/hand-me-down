@@ -23,7 +23,7 @@ struct SnapshotDrawerApp: App {
                 if UserDefaults.standard.bool(forKey: "canvas") {
                     GeometryReader { geometry in
                         let scale = min(geometry.size.width / 951, geometry.size.height / 669)
-                        ScrapbookView(library: services.library, cameras: services.model)
+                        ScrapbookView(library: services.library, cameras: services.model, exports: services.exports)
                             .frame(width: 951, height: 669)
                             .scaleEffect(scale)
                             .frame(width: geometry.size.width, height: geometry.size.height)
@@ -31,10 +31,10 @@ struct SnapshotDrawerApp: App {
                     }
                     .ignoresSafeArea()
                 } else {
-                    ScrapbookView(library: services.library, cameras: services.model)
+                    ScrapbookView(library: services.library, cameras: services.model, exports: services.exports)
                 }
                 #else
-                ScrapbookView(library: services.library, cameras: services.model)
+                ScrapbookView(library: services.library, cameras: services.model, exports: services.exports)
                 #endif
             }
             .task(id: phase) {
@@ -163,6 +163,7 @@ struct TurnReader: UIViewControllerRepresentable {
 
 /// The long-lived pieces of the app.
 @MainActor final class Services {
+    let exports = DrawerExports()
     let library: PhotoLibrary
     let model: CameraModel
     let handoff = CameraReturn()

@@ -1073,3 +1073,35 @@ private func addOne(_ library: PhotoLibrary, bytes: [UInt8] = [1, 2, 3], at date
         #expect(try Data(contentsOf: await after.originalURL(for: last)) == Data([5, 7]))
     }
 }
+
+extension PhotoLibraryTests {
+    @Test(arguments: ["collision", "replacement", "invalid"])
+    func badRowIDRecoversNamedOriginalWithoutClaimingANeighbour(damage: String) async throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let library = PhotoLibrary(directory: dir)
+        let a = try await addOne(library)
+        let b = try await addOne(library, bytes: [9])
+        let unrelated = UUID()
+        try Data([8]).write(to: dir.appending(path: "Originals/\(unrelated).heic"))
+        let index = dir.appending(path: "index.json")
+        var rows = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: index)) as? [[String: Any]])
+        rows[0]["id"] = switch damage {
+        case "collision": b.id.uuidString
+        case "invalid": "bad UUID"
+        default: UUID().uuidString
+        }
+        rows[0]["caption"] = "Untrusted"
+        rows[1]["caption"] = "Keep this"
+        try JSONSerialization.data(withJSONObject: rows).write(to: index)
+        let c = try await addOne(PhotoLibrary(directory: dir))
+        let reopened = PhotoLibrary(directory: dir)
+        let seen = try await reopened.checkedRecords()
+        #expect(Set(seen.map(\.id)) == [a.id, b.id, c.id])
+        #expect(seen.count == 3)
+        #expect(seen.first { $0.id == b.id }?.caption == "Keep this")
+        let recovered = try #require(seen.first { $0.id == a.id })
+        #expect(recovered.caption == nil)
+        #expect(try Data(contentsOf: await reopened.originalURL(for: recovered)) == Data([1, 2, 3]))
+    }
+}

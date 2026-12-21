@@ -125,7 +125,11 @@ struct CameraScreen: View {
                 }
                 // A black curtain that lifts only once the camera is built and drawn, so the first thing
                 // seen is a finished camera, never one being put together.
-                Color.black.ignoresSafeArea().opacity(revealed ? 0 : 1).allowsHitTesting(false).accessibilityHidden(true)
+                Color.black.ignoresSafeArea()
+                    #if LOCKSCREEN
+                    .overlay { LockedCameraPlaceholder() }
+                    #endif
+                    .opacity(revealed ? 0 : 1).allowsHitTesting(false).accessibilityHidden(true)
             }
             .task(id: landscape) {
                 guard landscape else {

@@ -9,10 +9,23 @@ const Parts=(()=>{
   if(!model.flare)model={...model,format:"handmedown-workshop-5",flare:"Blue",streak:0,span:55}
  }
  let index=1,gesture=null,group='All',paint=0;
- const pointers=new Map();
- function credit(){
-  const label=item("label",desk,"Made by (optional)","label");label.htmlFor="by";
-  const name=item("input",desk);name.type="text";name.id="by";name.value=model.by||"";name.maxLength=64;
+ let pointer=null,snap=true;
+ const lines={};
+ function guides(coords={}){
+  for(const axis of ["x","y"]){
+   if(coords[axis]==null){if(lines[axis])lines[axis].hidden=true;continue}
+   if(!lines[axis]){
+    const line=lines[axis]=document.createElement("div");
+    line.className="partGuide "+axis;line.setAttribute("aria-hidden","true");
+    selection.after(line)
+   }
+   const line=lines[axis];line.hidden=false;
+   line.style[axis==="x"?"left":"top"]=coords[axis]/(axis==="x"?12:7.9)+"%"
+  }
+ }
+ function credit(identity){
+  const label=item("label",identity,"Made by (optional)","label");label.htmlFor="by";
+  const name=item("input",identity);name.type="text";name.id="by";name.value=model.by||"";name.maxLength=64;
   name.placeholder="Name or alias";name.autocomplete="off";
   let editing=false;
   name.oninput=()=>{
@@ -28,18 +41,18 @@ const Parts=(()=>{
   selection.hidden=!active();back.classList.toggle("editing",active());
   if(active()){
    $("trigger").hidden=true;back.tabIndex=0;
-   $("hint").textContent="Drag a part to move it. Pinch or pull its corner to resize.";
+   $("hint").textContent="Drag to move. Use Part size to resize.";
    back.setAttribute("aria-label","Camera layout. Use arrow keys to move your selected part and plus or minus to resize.")
   }else{
    back.removeAttribute("tabindex");back.setAttribute("aria-label","Camera body with the selected look");
-   pointers.clear();gesture=null
+   pointer=null;guides();gesture=null
   }
  }
  function outline(){
   if(!active())return;
   index=Math.min(index,parts().length-1);
   const p=parts()[index],{w,h}=Layout.bounds(p);
-  if(!pointers.size)Phone.center(p);
+  if(pointer===null)Phone.center(p);
   Object.assign(selection.style,{left:(p.x-w)/12+"%",top:(p.y-h)/7.9+"%",width:w/6+"%",height:h/3.95+"%"});
   if($("partSize")){
    const slider=$("partSize");
@@ -69,13 +82,16 @@ const Parts=(()=>{
   if(!paint)paint=requestAnimationFrame(()=>{paint=0;if(active())redraw()})
  }
  function select(i){
-   index=i;outline();
+   index=i;showTool("Selected");outline();
    const p=parts()[index];say(p.kind+" · "+p.size+"%")
  }
  function inspector(){
   const list=parts();
   index=Math.min(list.length-1,index);
-  const head=item("div",desk,undefined,"partHead");
+  const selected=toolGroup("Selected");
+  const spares=toolGroup("Add parts");
+  const layouts=toolGroup("Layouts");
+  const head=item("div",selected,undefined,"partHead");
   const chooser=item("select",head);chooser.id="partName";chooser.setAttribute("aria-label","Selected part");
   list.forEach(({kind},i)=>{item("option",chooser,Layout.repeated(kind)?kind+" "+(i+1):kind).value=i});
   chooser.onchange=()=>select(Number(chooser.value));
@@ -84,14 +100,16 @@ const Parts=(()=>{
    snapshot();upgrade();model.parts=parts().filter((_,i)=>i!==index);
    index=Math.max(0,index-1);controls();refresh()
   });remove.id="removePart";
-  const row=item("label",desk,undefined,"row");item("span",row,"Part size");
+  const row=item("label",selected,undefined,"row");item("span",row,"Part size");
   const slider=item("input",row);slider.type="range";slider.id="partSize";item("output",row).id="scaleRead";
   slider.oninput=()=>{
    gesture??={list:parts(),saved:false};
    const p=gesture.list[index];apply(Layout.move(gesture.list,index,p.x,p.y,Number(slider.value)));outline()
   };
-  slider.onblur=slider.onchange=()=>{if(!pointers.size)gesture=null};
-  const groupBox=item("details",desk,undefined,"nudgeBox");
+  slider.onblur=slider.onchange=()=>{if(pointer===null)gesture=null};
+  const toggle=button(selected,"Snap to centers",()=>{snap=!snap;pressed(toggle,snap);guides()});
+  toggle.id="snapParts";pressed(toggle,snap);
+  const groupBox=item("details",selected,undefined,"nudgeBox");
   item("summary",groupBox,"Fine position");
   const rowButtons=item("div",groupBox,undefined,"nudge");
   for(const [title,glyph,dx,dy] of [["left","←",-1,0],["up","↑",0,-1],["down","↓",0,1],["right","→",1,0]]){
@@ -103,7 +121,7 @@ const Parts=(()=>{
     });
     move.setAttribute("aria-label","Move selected part "+title)
   }
-  const shapes=item("div",desk,undefined,"grid");shapes.id="shapes";
+  const shapes=item("div",selected,undefined,"grid");shapes.id="shapes";
   for(const shape of ["Classic","Square","Wide"]){
    const b=button(shapes,shape+" finder",()=>{
     const next=Layout.reshape(parts(),index,shape);
@@ -111,10 +129,9 @@ const Parts=(()=>{
     else say("Make room for this finder first.")
    });b.dataset.shape=shape
   }
-  button(desk,"Match print to finder",()=>{}).id="match";
-  const library=item("div",desk,undefined,"librarySwitch");
-  const add=button(library,"Spare parts",()=>show(true)),templates=button(library,"Layouts",()=>show(false));
-  const presets=item("div",desk,undefined,"grid presets");
+  button(selected,"Match print to finder",()=>{}).id="match";
+  item("p",selected,"Drag to move. Use Part size to resize.","note");
+  const presets=item("div",layouts,undefined,"grid presets");
   for(const key of Object.keys(Layout.presets)){
    const arr=Layout.preset(key);
    const b=button(presets,key,()=>{
@@ -123,9 +140,9 @@ const Parts=(()=>{
    const c=document.createElement("canvas");c.width=300;c.height=198;c.className="mini";b.prepend(c);
    swatchCanvas.push({canvas:c,key:"parts",v:arr})
   }
-  const explain=item("p",desk,"Layouts replace the parts. Your colours and film stay put.","note");
+  item("p",layouts,"Layouts replace the parts. Your colours and film stay put.","note");
 
-  const filters=item("div",desk,undefined,"filters");
+  const filters=item("div",spares,undefined,"filters");
   filters.setAttribute("role","group");filters.setAttribute("aria-label","Filter spare parts");
   const groups={Controls:"Zoom Flash Flashbulb Timer Flip Play Grid Record Focus",Film:"Rewind Wheel Meter Lever Counter Cassette ISO Date Tally Slot",Body:""};
   function filter(value){
@@ -134,90 +151,60 @@ const Parts=(()=>{
     for(const b of drawer.children)b.hidden=group!=="All"&&b.dataset.group!==group
   }
   for(const name of ["All",...Object.keys(groups)])button(filters,name,()=>filter(name));
-  const drawer=item("div",desk,undefined,"grid drawer");
+  const drawer=item("div",spares,undefined,"grid drawer");
   for(const kind of Object.keys(Layout.specs)){
    if(!Layout.available(list,kind))continue;
    const b=button(drawer,"+ "+kind,()=>{
     const next=Layout.add(parts(),kind);
     if(!next){say(parts().length===24?"Remove a part first. A camera can have up to 24 pieces.":"Make space by shrinking or removing a part first.");$("room").textContent=$("msg").textContent;return}
-    snapshot();latest();model.parts=next;index=next.length-1;proof=false;controls();refresh()
+    snapshot();latest();model.parts=next;index=next.length-1;proof=false;activeTools.set("Parts","Selected");controls();refresh();Phone.top()
    });
    b.dataset.group=Object.keys(groups).find(g=>groups[g].split(" ").includes(kind))||"Body";
    const c=document.createElement("canvas");c.width=210;c.height=114;c.previewPart=kind;b.prepend(c);
-   Surface(c,model,$("photo"))
+   swatchCanvas.push({canvas:c,key:"part"})
   }
   for(const b of filters.children)if(b.textContent!=="All")b.disabled=![...drawer.children].some(c=>c.dataset.group===b.textContent);
   filter([...filters.children].some(b=>b.textContent===group&&!b.disabled)?group:"All");
-  function show(spares){
-    pressed(add,spares);pressed(templates,!spares);
-    presets.hidden=explain.hidden=spares;drawer.hidden=filters.hidden=!spares;
-    if(image)paintSwatches()
-  }
-  show(true);
-  item("p",desk,"","note").id="room";
-  item("p",desk,"Tap Try to take photos with your camera. W zooms out and T zooms in. Choose one flash switch or bulb. The mode dial and REC are decorative.","note");
+  item("p",spares,"","note").id="room";
+  item("p",spares,"W zooms out and T zooms in. Choose one flash switch or bulb. The mode dial and REC are decorative.","note");
   outline()
  }
  function position(e){
   const rect=back.getBoundingClientRect();
   return {x:1200*(e.clientX-rect.left)/rect.width,y:790*(e.clientY-rect.top)/rect.height}
  }
- const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
- function begin(handle,saved=false){
-  const [a,b]=pointers.values(),p=parts()[index];
-  gesture={list:parts(),a,saved,handle,distance:b?distance(a,b):distance(a,p)}
- }
+ // One finger moves, including on the corner of the smallest part.
+ // Resizing belongs to Part size and the keyboard. Print gestures are separate.
  back.addEventListener("pointerdown",e=>{
-  if(!active()||e.button!==0||pointers.size>=2)return;
+  if(!active()||e.button!==0||pointer!==null||gesture)return;
   const pt=position(e);
-  let handle=false;
-  if(!pointers.size){
-   const p=parts()[index],box=Layout.bounds(p);
-   const reach=1200*22/back.getBoundingClientRect().width;
-   const corner=distance(pt,{x:p.x+box.w,y:p.y+box.h});
-   // Keep a small part movable from its centre even with an enlarged handle.
-   handle=corner<reach&&corner<distance(pt,p);
-   if(!handle){
-    const hit=parts().findIndex(v=>{
-     const b=Layout.bounds(v);
-     return Math.abs(pt.x-v.x)<=b.w+6&&Math.abs(pt.y-v.y)<=b.h+6
-    });
-    if(hit<0)return;
-    select(hit)
-   }
-  }
+  const hit=parts().findIndex(v=>{
+   const b=Layout.bounds(v);
+   return Math.abs(pt.x-v.x)<=b.w+6&&Math.abs(pt.y-v.y)<=b.h+6
+  });
+  if(hit<0)return;
   e.preventDefault();back.focus({preventScroll:true});
-  back.setPointerCapture(e.pointerId);pointers.set(e.pointerId,pt);
-  begin(handle,!!gesture?.saved)
+  back.setPointerCapture(e.pointerId);pointer=e.pointerId;
+  select(hit);
+  gesture={list:parts(),start:pt,saved:false}
  });
  back.addEventListener("pointermove",e=>{
-  if(!gesture||!pointers.has(e.pointerId)||!active())return;
-  pointers.set(e.pointerId,position(e));
-  const [a,b]=pointers.values(),{list,handle,distance:d,a:start}=gesture;
-  const p=list[index];
-  const resize=b||handle;
-  const ratio=resize?distance(a,b||p)/Math.max(1,d):1;
-  const x=resize?p.x:p.x+a.x-start.x,y=resize?p.y:p.y+a.y-start.y;
-  apply(Layout.move(list,index,x,y,p.size*ratio))
+  if(e.pointerId!==pointer||!active()||!gesture)return;
+  const {list,start}=gesture,pt=position(e),p=list[index];
+  const dx=pt.x-start.x,dy=pt.y-start.y;
+  const units=1200/back.getBoundingClientRect().width;
+  if(!gesture.dragging&&Math.hypot(dx,dy)<2*units)return;
+  gesture.dragging=true;
+  const tolerance=snap&&!e.altKey?Math.min(14,5*units):0;
+  const result=Layout.align(list,index,p.x+dx,p.y+dy,tolerance,gesture.guides);
+  guides(gesture.guides=result.guides);
+  apply(result.next)
  });
  function end(e){
-  if(!pointers.delete(e.pointerId))return;
-  if(pointers.size===1)begin(false,gesture.saved);
-  else {gesture=null;Phone.center(parts()[index])}
+  if(e.pointerId!==pointer)return;
+  pointer=null;gesture=null;guides();Phone.center(parts()[index])
  }
  for(const type of ["pointerup","pointercancel","lostpointercapture"])back.addEventListener(type,end);
- // WebKit trackpad magnification events. Touch screens already have pointer capture.
- let magnify;
- back.addEventListener("gesturestart",e=>{
-  if(!active()||pointers.size)return;
-  e.preventDefault();magnify=gesture={list:parts(),saved:false}
- },{passive:false});
- back.addEventListener("gesturechange",e=>{
-  if(!active()||!magnify||gesture!==magnify||pointers.size||!Number.isFinite(e.scale))return;
-  e.preventDefault();const p=gesture.list[index];
-  apply(Layout.move(gesture.list,index,p.x,p.y,p.size*e.scale))
- },{passive:false});
- back.addEventListener("gestureend",()=>{if(gesture===magnify)gesture=null;magnify=null});
  back.addEventListener("keydown",e=>{
   if(!active()||e.metaKey||e.ctrlKey||gesture)return;
   const d=e.shiftKey?20:5,p=parts()[index];
@@ -228,19 +215,17 @@ const Parts=(()=>{
  });
  // Compare a crop of the full-size print, with matching grain, exposure and bloom.
  let cache=null;
- function comparison(){
-  item("h2",desk,"Halation close-up");
-  const pair=item("div",desk,undefined,"halves");
+ function comparison(parent){
+  item("h2",parent,"Halation close-up");
+  const pair=item("div",parent,undefined,"halves");
   for(const [key,title] of [["without","Off"],["with","Your setting"]]){
    const cell=item("div",pair);item("canvas",cell).id=key;item("span",cell,title)
   }
-  const tip=item("p",desk,"","note");tip.id="lensTip";
+  const tip=item("p",parent,"","note");tip.id="lensTip";
   $("photo").onclick=e=>{
    if(panel!=="Lens"||!source)return;
    const r=$("photo").getBoundingClientRect();
-   // The print sits at a small angle. Undo its rotation around the photo centre.
-   const x=e.clientX-r.left-r.width/2,y=e.clientY-r.top-r.height/2,t=getComputedStyle($("print")).transform==="none"?0:Math.PI/60;
-   source.focus=[.5+(x*Math.cos(t)-y*Math.sin(t))/$("photo").clientWidth,.5+(x*Math.sin(t)+y*Math.cos(t))/$("photo").clientHeight];
+   source.focus=[(e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height];
    loupe()
   }
  }
@@ -285,5 +270,5 @@ const Parts=(()=>{
   }
   $("lensTip").textContent="Same spot, same settings. Only halation changes.";
  }
- return {upgrade,latest,mode,outline,inspector,credit,comparison,loupe,clear(){cache=null;gesture=null;pointers.clear()}}
+ return {upgrade,latest,mode,outline,inspector,credit,comparison,loupe,clear(){cache=null;gesture=null;pointer=null;guides()}}
 })();

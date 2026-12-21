@@ -857,3 +857,95 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
         #expect(asked < started)
     }
 }
+
+extension CameraModelTests {
+    private func startClip(from source: CameraModel.ShutterSource = .touch) async throws {
+        await model.appear()
+        model.shutterDown(from: source)
+        for _ in 0..<200 where model.status != .recording { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(model.status == .recording)
+    }
+
+    @Test func leavingDuringFailedRecordingPreservesNoticeUntilAcknowledged() async throws {
+        await recorder.set(failOnFinish: true)
+        try await startClip()
+        try await sendRecordedFrame()
+        await model.disappear()
+        #expect(await library.all().isEmpty)
+        #expect(model.status == .starting)
+        await model.appear()
+        #expect(model.status == .ready)
+        #expect(model.captureNotice == "Video lost")
+        model.acknowledgeCaptureNotice()
+        await model.disappear()
+        #expect(model.captureNotice == nil)
+    }
+
+    @Test func firstSilentMovieWarnsAcrossFoldExactlyOnce() async throws {
+        await camera.denyMicrophone()
+        try await startClip()
+        try await sendRecordedFrame()
+        await model.disappear()
+        #expect(model.captureNotice == "No sound: mic is off")
+        model.acknowledgeCaptureNotice()
+        try await startClip()
+        try await sendRecordedFrame()
+        await model.shutterUp()
+        #expect(model.status == .ready)
+        #expect(model.captureNotice == nil)
+        #expect(await library.all().count == 2)
+    }
+
+    @Test func leavingDuringUncommittedRecordingReportsPendingInsteadOfLost() async throws {
+        // Simulate a clip whose bytes are on disk but whose duration cannot be indexed yet.
+        await recorder.simulateDuration(0)
+        try await startClip()
+        try await sendRecordedFrame()
+        await model.disappear()
+        #expect(await library.all().isEmpty)
+        #expect(model.captureNotice == "Video pending. Reopen to retry.")
+    }
+
+    @Test func interruptedMovieEndsWithoutTakingAStillOnRelease() async throws {
+        try await startClip()
+        try await sendRecordedFrame()
+        await model.recordingInterrupted()
+        #expect(model.status == .failed("Interrupted. Shorter clip saved."))
+        #expect(model.recordingSince == nil)
+        #expect(model.shutterPressIsBeingHandled)
+        await model.shutterUp()
+        #expect(model.shutterPressIsBeingHandled)
+        #expect(!model.captureInProgress)
+        #expect(await library.all().count == 1)
+        #expect(await library.all().first?.isVideo == true)
+        #expect(await camera.events.contains("audio off"))
+        #expect(await !camera.events.contains("capture"))
+        try await startClip()
+        try await sendRecordedFrame()
+        await model.shutterUp()
+        #expect(await library.all().count == 2)
+    }
+
+    @Test func interruptedEmptyRecordingCannotFallBackToAPhoto() async throws {
+        try await startClip(from: .hardware)
+        await model.recordingInterrupted()
+        #expect(!model.captureInProgress)
+        await model.shutterUp(from: .hardware)
+        #expect(model.status == .failed("Video lost"))
+        #expect(await library.all().isEmpty)
+    }
+
+    @Test func startErrorSurvivesTheFinderMessageTimeoutAndFold() async throws {
+        await model.appear()
+        await recorder.set(failOnStart: true)
+        model.shutterDown()
+        for _ in 0..<200 where model.status != .failed("Recording error") { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(model.status == .failed("Recording error"))
+        await model.shutterUp()
+        for _ in 0..<200 where model.status != .ready { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(model.status == .ready)
+        await model.disappear()
+        #expect(model.captureNotice == "Recording error")
+        #expect(await library.all().isEmpty)
+    }
+}

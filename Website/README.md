@@ -26,7 +26,7 @@ kill "$server"
 
 Use the shared CPU slot for the browser jobs on a shared machine. If the local server is slow under parallel requests, use a larger connection backlog. The local server binds to loopback and substitutes a disposable in-memory store. Restart it before repeating the community test. The checks cover phone, tablet and desktop layouts and the submit, return, approve, report and remove cycle. They never require production credentials. Generate a clean stage before deploying so local dependencies stay behind.
 
-The build reuses the original camera gallery, styles, fonts and screenshots from `docs`, the Workshop workbench assets, the standalone browser editor and the app’s part geometry. The eight original Workshop examples are starter cameras. Add new designs only after manual review following `Workshop/README.md`. The build validates the approved manifest and hashes using the repository’s existing reviewer. Only approved designs appear in the static gallery. The render step uses the editor’s own sample scene and renderer for each camera and print. Rebuild and render together for every release.
+The build reuses the original camera gallery, styles, fonts and screenshots from `docs`, the Workshop workbench assets, the standalone browser editor and the app’s part geometry. The public gallery and both Workshop pickers show only approved community submissions. The build keeps the eight original example pages, preview images and recipe files available for old links. It validates their manifest and hashes with the repository’s reviewer. The render step uses the editor’s own sample scene and renderer for each camera and print. Rebuild and render together for every release.
 
 ## Publishing
 
@@ -34,13 +34,15 @@ When authorized to release, link the clean staging directory to `handmedown` und
 
 ## Recipe compatibility
 
-The app and web Workshop request `/api/community/?format=6` to include cameras with custom grain. The unversioned feed omits them because build 1265 cannot decode a mixed catalogue. Keep the query string in the CDN cache key. The moderation queue includes every supported format. Publish server support before distributing a client that submits v6 designs. Exercise both feeds with `check-community.cjs` on the local in-memory server.
+The app and web Workshop request `/api/community/?format=7` for Darkroom recipes. The version 6 feed still includes custom grain and excludes Darkroom. The unversioned feed serves through version 5, since older builds cannot decode a mixed catalogue. Keep the query string in the CDN cache key. The moderation queue includes every supported format. Publish server support before distributing a client that submits version 7 designs. Exercise all three feeds with `check-community.cjs` on the local in-memory server.
 
 ## Community operations
 
 The private Blob store requires BLOB_READ_WRITE_TOKEN. Set WORKSHOP_ADMIN_HASH in production to the lowercase SHA-256 hex digest of a random 256-bit password, with no trailing newline in the input. Store the password outside the checkout. Protect the hash as a server secret too. Rotating it and redeploying starts a fresh passkey store and invalidates existing grants on the new deployment.
 
-At https://handmedown.camera/admin/ sign in as `admin` with the password and choose **Set up a passkey**. Confirm on the device, sign out and try **Sign in with a passkey**. Keep the password for recovery. Only a password session can add or remove passkeys. Removing a key also signs out every other session. It does not delete a saved entry from a device’s password manager.
+At https://handmedown.camera/admin/ the desk asks for a passkey once when opened in a supported browser. If you dismiss the prompt or your browser requires a tap, choose **Sign in with a passkey**. Signing out leaves the prompt closed.
+
+For setup or recovery, choose **Use password instead**, sign in as `admin` and choose **Set up a passkey**. Keep the password for recovery. Only a password session can add or remove passkeys. Removing a key also signs out every other session. It does not delete a saved entry from a device’s password manager.
 
 The desk uses a one-hour token in page memory. The private desk object holds public credentials, session digests and short-lived challenge data, separate from the public gallery. No admin cookies are set. Sign out when finished. Production passkeys are scoped to handmedown.camera. Preview deployment URLs can only use the password. The local passkey check uses a virtual authenticator on localhost and the disposable store. Do not use a personal passkey for tests.
 

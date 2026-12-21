@@ -747,20 +747,20 @@ actor PhotoLibrary {
     private struct RecoverableEntry: Decodable {
         let record: PhotoRecord?
         let id: UUID?
+        let filenameID: UUID?
 
         private enum CodingKeys: String, CodingKey { case id, originalFilename }
 
         init(from decoder: Decoder) throws {
             record = (try? PhotoRecord(from: decoder)).flatMap { PhotoLibrary.ownsFilename($0) ? $0 : nil }
-            if let record { id = record.id; return }
+            if let record { id = record.id; filenameID = nil; return }
             let row = try? decoder.container(keyedBy: CodingKeys.self)
-            if let known = try? row?.decode(UUID.self, forKey: .id) {
-                id = known
-            } else if let filename = try? row?.decode(String.self, forKey: .originalFilename) {
-                id = UUID(uuidString: (filename as NSString).deletingPathExtension)
+            if let filename = try? row?.decode(String.self, forKey: .originalFilename) {
+                filenameID = UUID(uuidString: (filename as NSString).deletingPathExtension)
             } else {
-                id = nil
+                filenameID = nil
             }
+            id = (try? row?.decode(UUID.self, forKey: .id)) ?? filenameID
         }
     }
 
@@ -832,8 +832,12 @@ actor PhotoLibrary {
             guard let id = entry.id, ids.insert(id).inserted else { return nil }
             return healthy[id]
         }
-        if entries.contains(where: { $0.id == nil }) {
-            recovered += originals.filter { !ids.contains($0.id) }
+        if !originals.isEmpty {
+            // Either side of a UUID/filename mismatch may be damaged. Only recover
+            // original bytes under their own identity, never the conflicting edits.
+            let unidentifiable = entries.contains { $0.id == nil }
+            let named = Set(entries.compactMap(\.filenameID))
+            recovered += originals.filter { !ids.contains($0.id) && (unidentifiable || named.contains($0.id)) }
         }
         return (recovered, committed)
     }
