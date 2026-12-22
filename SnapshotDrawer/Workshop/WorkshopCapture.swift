@@ -521,7 +521,7 @@ private extension WorkshopCapture {
             timer.toggle()
             status = timer ? "3 second timer" : "Timer off"
         case "Record":
-            status = "Workshop cameras take still photos. Use the shutter."
+            status = "Add this camera to your bag to record video."
         default:
             switching = true
             flipping = name == "Flip"
@@ -622,6 +622,11 @@ struct WorkshopFace<Finder: View>: View {
     let pressShutter: () -> Void
     let activate: (String) -> Void
     let controlsDisabled: (Bool) -> Bool
+    var recording = false
+    /// REC has to stay usable while everything else is locked during a video.
+    var canRecord: Bool? = nil
+    /// The shutter going down and coming up, for a camera that records while it is held.
+    var holdShutter: ((Bool) -> Void)? = nil
     @ViewBuilder let finder: () -> Finder
 
     var body: some View {
@@ -649,7 +654,7 @@ struct WorkshopFace<Finder: View>: View {
             Button(action:pressShutter) {
                 Color.clear.frame(width:max(44,shell.shutter.width*scale),height:max(44,shell.shutter.height*scale))
                     .contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityLabel("Take photo").accessibilityIdentifier("workshop-shutter")
+            }.buttonStyle(PressReporting { holdShutter?($0) }).accessibilityLabel("Take photo").accessibilityIdentifier("workshop-shutter")
                 .accessibilityValue(shutterValue)
                 .disabled(!canShoot)
                 .position(x:shell.shutter.midX*scale,y:shell.shutter.midY*scale)
@@ -665,6 +670,7 @@ struct WorkshopFace<Finder: View>: View {
         case "Timer": timer
         case "Flip": front
         case "Focus": focusLocked
+        case "Record": recording
         default: false
         }
         let label = switch name {
@@ -673,7 +679,7 @@ struct WorkshopFace<Finder: View>: View {
         case "Tele": "Zoom in"
         case "Flashbulb": "Flash"
         case "Focus": "Focus lock"
-        case "Record": "Video unavailable"
+        case "Record": recording ? "Stop video" : "Record video"
         default: name
         }
         let rocker = name == "Wide" || name == "Tele"
@@ -709,7 +715,7 @@ struct WorkshopFace<Finder: View>: View {
         .accessibilityLabel(label)
         .accessibilityIdentifier("workshop-" + name.lowercased())
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .disabled(controlsDisabled(rocker))
+        .disabled(name == "Record" ? !(canRecord ?? !controlsDisabled(false)) : controlsDisabled(rocker))
         .position(x: control.bounds.midX * scale, y: control.bounds.midY * scale)
     }
 }

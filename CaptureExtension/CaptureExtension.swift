@@ -27,6 +27,29 @@ struct LockedCameraPlaceholder: View {
 private struct LockScreenCamera: View {
     let session: LockedCameraCaptureSession
     @State private var model: CameraModel?
+    @Environment(\.scenePhase) private var phase
+    @State private var drawer = LockScreenDrawer()
+    @State private var opening = false
+
+    private var canOpen: Bool {
+        guard drawer.inside, phase == .active, !opening, let model else { return false }
+        return !model.captureInProgress
+    }
+
+    @MainActor private func openDrawer() {
+        guard canOpen else { return }
+        _ = drawer.consumeRequest()
+        opening = true
+        Task {
+            defer { opening = false }
+            do {
+                let request = NSUserActivity(activityType: NSUserActivityTypeLockedCameraCapture)
+                try await session.openApplication(for: request)
+            } catch {
+                // The phone can stay locked. Keep the camera and manual retry available.
+            }
+        }
+    }
     /// Whether this phone has a hinge, once known. The camera is laid out differently on one that has.
     @State private var hingeKnown = false
     /// A picture of this camera's body kept from the last time it was up, shown at once so the wait for
@@ -42,20 +65,21 @@ private struct LockScreenCamera: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let upright = geometry.size.height > geometry.size.width
+            let layout = LockedCameraLayout(in: geometry.size)
+            let upright = layout.upright
             ZStack {
                 Color.black
                 if let model, hingeKnown {
-                    // A locked phone's screen is upright; a camera is held on its side. Drawn turned, the
-                    // same way round as the app holds it, so Camera Control is under the right forefinger.
-                    // The long side across, whichever way up the screen is.
-                    let long = max(geometry.size.width, geometry.size.height), short = min(geometry.size.width, geometry.size.height)
-                    // A Duo's cover is the camera's own shape and is filled; any other phone shows the
-                    // camera at that shape in the middle. (Asking for "no particular shape" here made the
-                    // camera square, and a square camera waits for ever for the screen to turn: black.)
-                    let width = Device.hasHinge ? long : min(long, short * 678 / 466)
                     CameraScreen(model: model)
-                        .frame(width: width, height: Device.hasHinge ? short : width * 466 / 678)
+                        .frame(width: layout.size.width, height: layout.size.height)
+                        .overlay(alignment: .top) {
+                            if Bundle.main.bundleIdentifier?.hasSuffix(".workshop.capture") == true {
+                                Text("HMD WORKSHOP").font(.caption2.bold()).foregroundStyle(.white)
+                                    .padding(5).background(.black.opacity(0.8), in: Capsule())
+                                    .padding(.top, 4).allowsHitTesting(false)
+                            }
+                        }
+                        .clipped()
                         .rotationEffect(.degrees(upright ? 90 : 0))
                 } else if still == nil {
                     LockedCameraPlaceholder().rotationEffect(.degrees(upright ? 90 : 0))
@@ -74,10 +98,29 @@ private struct LockScreenCamera: View {
             .frame(width: geometry.size.width, height: geometry.size.height)
         }
         .ignoresSafeArea()
+        .overlay(alignment: .top) {
+            if drawer.inside, let model {
+                Button(model.captureInProgress ? "Finish capture to unlock" : "Unlock for drawer") {
+                    openDrawer()
+                }
+                .buttonStyle(LabelTape(tape: .red, size: 14, minimumHitHeight: 44))
+                .disabled(!canOpen)
+                .padding(.top, 6)
+            }
+        }
+        // Changing screens can coincide with a hardware shutter release.
+        // Wait for the file write or movie finalization before leaving.
+        .task(id: drawer.pending && canOpen) {
+            guard drawer.pending, canOpen else { return }
+            do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+            guard !Task.isCancelled, drawer.pending else { return }
+            openDrawer()
+        }
         .background {
             if #available(iOS 27.1, *) {
                 HingeReader { reading in
-                    Device.hasHinge = reading != .absent
+                    drawer.observe(reading)
+                    if reading != .absent || !hingeKnown { Device.hasHinge = reading != .absent }
                     hingeKnown = true
                 }
             }
@@ -143,7 +186,7 @@ private struct LockScreenCamera: View {
             else { Finds.shared.reload() }
             CameraDefaults.shared.reload()
             let library = PhotoLibrary(directory: session.sessionContentURL.appending(path: "Library"))
-            model = CameraModel(camera: DeviceCamera(), library: library)
+            model = CameraModel(camera: DeviceCamera(), library: library, lockedCapture: true)
             showHandedStill()
         }
     }

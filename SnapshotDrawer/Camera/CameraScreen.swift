@@ -40,9 +40,28 @@ struct CameraScreen: View {
     @AppStorage("printsSeen") private var printsSeen = false
     @State private var pointing = false
 
+    #if LOCKSCREEN
+    @State private var savedCount = 0
+
+    private var lockedHint: String? {
+        if model.needsStartRetry { return "Press shutter to restart" }
+        if model.status == .ready && model.needsFreshPress { return "Ready · Press again to shoot" }
+        if model.status == .saving { return "Saving…" }
+        if savedCount > 0 && (model.status == .reviewing || model.status == .ready) {
+            return "Saved · Unlock for drawer"
+        }
+        return nil
+    }
+    #endif
+
     var body: some View {
         GeometryReader { geometry in
+            #if LOCKSCREEN
+            // Already sized edge-to-edge before rotation by the extension.
+            let width = geometry.size.width
+            #else
             let width = geometry.size.width + geometry.safeAreaInsets.leading + geometry.safeAreaInsets.trailing
+            #endif
             // Measured here, where the view really is on screen, and handed to every body.
             // A phone with no hinge has no camera hole inside the body: each camera draws a stand-in eyepiece.
             let cutout = Device.hasHinge ? geometry.cameraHole : nil
@@ -90,6 +109,17 @@ struct CameraScreen: View {
                         .accessibilityHidden(!isCurrent)
                 }
                 }
+                #if LOCKSCREEN
+                if let lockedHint {
+                    Text(lockedHint.uppercased())
+                        .modifier(Taped(tape: .red, size: 12, lean: 0.7))
+                        .frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, 12)
+                        .allowsHitTesting(false)
+                        .onChange(of: lockedHint, initial: true) { _, text in
+                            UIAccessibility.post(notification: .announcement, argument: text)
+                        }
+                }
+                #else
                 if pointing, !printsSeen, landscape {
                     Text(Device.say(duo: "IT'S IN THE DRAWER  ·  OPEN THE PHONE", phone: "IT'S IN THE DRAWER", pad: "IT'S IN THE DRAWER"))
                         .modifier(Taped(tape: .red, size: 12, lean: 0.7))
@@ -102,6 +132,7 @@ struct CameraScreen: View {
                         .frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, 12)
                         .allowsHitTesting(false)
                 }
+                #endif
                 // Place the two sides independently. A bag with two cameras has the same neighbour on both sides.
                 if sliding || dissolving {
                     ZStack {
@@ -149,11 +180,21 @@ struct CameraScreen: View {
                 withAnimation(.easeOut(duration: 0.35)) { revealed = true }
                 #endif
             }
+            #if LOCKSCREEN
+            // frameCount advances only once the library owns the original.
+            .task(id: model.frameCount) {
+                guard model.frameCount > 0 else { return }
+                savedCount = model.frameCount
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                savedCount = 0
+            }
+            #else
             .task(id: landscape && revealed && (scenePhase == .active)) {
                 hinting = false
                 guard landscape, revealed, (scenePhase == .active) else { return }
                 await hintIfNew()
             }
+            #endif
             .task(id: missing) {
                 guard let missing else { return }
                 // A fast second swipe can beat the normal background preparation below.
@@ -228,6 +269,11 @@ struct CameraScreen: View {
         .persistentSystemOverlays(.hidden)
         .task {
             if Device.hasHinge { OrientationLock.set(OrientationLock.camera) }
+            #if LOCKSCREEN
+            // Never depend on an inactive lock-screen host becoming active
+            // before its first frame. A backgrounded camera waits for activation.
+            guard scenePhase != .background else { return }
+            #endif
             await model.appear()
             #if DEBUG
             // `-swapAfter 3` swaps to the next camera after that many seconds, for checking a swap in the simulator.
@@ -289,6 +335,10 @@ struct CameraScreen: View {
             switch (old, status) {
             case (.recording, _): Feedback.recordStop()
             case (_, .recording): Feedback.recordStart()
+            #if LOCKSCREEN
+            case (_, .saving): savedCount = 0
+            case (.saving, .reviewing): Feedback.shutter()
+            #else
             case (_, .saving): Feedback.shutter()
             case (.saving, .reviewing) where !printsSeen:
                 // Never in the way: it shows after the picture is taken, and takes no touches.
@@ -297,6 +347,7 @@ struct CameraScreen: View {
                     try? await Task.sleep(for: .seconds(4))
                     withAnimation(.easeOut(duration: 0.4)) { pointing = false }
                 }
+            #endif
             case (_, .failed): Feedback.error()
             default: break
             }

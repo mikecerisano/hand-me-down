@@ -10,7 +10,14 @@ struct PhotoRecord: Codable, Identifiable, Equatable, Sendable {
     var lookID: String
     let flashFired: Bool
     var dateStampOn: Bool
-    let originalFilename: String
+    private(set) var originalFilename: String
+
+    func restored(filename: String, arrived: Date? = nil) -> Self {
+        var copy = self
+        copy.originalFilename = filename
+        copy.arrivedAt = arrived
+        return copy
+    }
     /// A recording can start before the drawer opens and finish saving afterwards.
     /// The original capture date still controls sorting, captions and exports.
     var arrivedAt: Date? = nil

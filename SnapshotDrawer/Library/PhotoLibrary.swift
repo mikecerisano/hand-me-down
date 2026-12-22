@@ -10,6 +10,7 @@ enum LibraryError: Error, Equatable { case writeFailed, keeperUnavailable, expor
 actor PhotoLibrary {
 
     private let directory: URL
+    private let personalDrawer: Bool
     private var records: [PhotoRecord]
     private var indexAvailable: Bool
     /// Captures with their own durable record awaiting the next successful index write.
@@ -21,7 +22,8 @@ actor PhotoLibrary {
     private var originals: URL { directory.appending(path: "Originals") }
     private var indexURL: URL { directory.appending(path: "index.json") }
 
-    init(directory: URL) {
+    init(directory: URL, personalDrawer: Bool = false) {
+        self.personalDrawer = personalDrawer
         self.directory = directory
         let loaded = try? Self.load(from: directory)
         self.records = loaded?.records ?? []
@@ -30,7 +32,7 @@ actor PhotoLibrary {
     }
 
     static func shared() -> PhotoLibrary {
-        PhotoLibrary(directory: URL.applicationSupportDirectory.appending(path: "Library"))
+        PhotoLibrary(directory: URL.applicationSupportDirectory.appending(path: "Library"), personalDrawer: true)
     }
 
     /// Debug launches with -library get a private drawer and thumbnail cache.
@@ -245,6 +247,12 @@ actor PhotoLibrary {
         for id in ids { try? files.removeItem(at: handoffURL(id)) }
     }
 
+    /// A large movie can take seconds to read. Do it away from this actor, which
+    /// the next shot needs in order to be saved.
+    private static func digestAway(_ url: URL) async throws -> Data {
+        try await Task.detached(priority: .userInitiated) { try digest(url) }.value
+    }
+
     private static func digest(_ url: URL) throws -> Data {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
@@ -261,6 +269,8 @@ actor PhotoLibrary {
         let id: UUID
         let capturedAt: Date
         let cameraID: String
+        /// A handmade camera's recipe, so that its clip still knows it if the camera is thrown away.
+        var workshopData: Data? = nil
 
         func file(in folder: URL) -> URL { folder.appending(path: "\(id).mov") }
         func ticket(in folder: URL) -> URL { folder.appending(path: "\(id).json") }
@@ -269,6 +279,7 @@ actor PhotoLibrary {
             var record = PhotoRecord(id: id, capturedAt: capturedAt, cameraID: cameraID, lookID: cameraID,
                                      flashFired: false, dateStampOn: false, originalFilename: "\(id).mov")
             record.duration = duration
+            record.workshopData = workshopData
             record.arrivedAt = .now
             return record
         }
@@ -291,14 +302,47 @@ actor PhotoLibrary {
                   try await !asset.loadTracks(withMediaType: .video).isEmpty else { throw LibraryError.writeFailed }
             return record(duration: duration.seconds)
         }
+
+        /// No movie header anywhere in a file nobody has written to for a day: it can
+        /// never be opened. Judge the bytes themselves, never one failed attempt to
+        /// play them, which can just mean the phone was busy or locked.
+        func isDead(in folder: URL) -> Bool {
+            let url = file(in: folder)
+            guard capturedAt < Date.now.addingTimeInterval(-86_400), let size = PhotoLibrary.regularFileSize(at: url),
+                  let handle = try? FileHandle(forReadingFrom: url) else { return false }
+            defer { try? handle.close() }
+            var offset: UInt64 = 0
+            do {
+                while offset + 8 <= UInt64(size) {
+                    try handle.seek(toOffset: offset)
+                    guard let head = try handle.read(upToCount: 16), head.count >= 8 else { return false }
+                    let bytes = [UInt8](head)
+                    if bytes[4..<8].elementsEqual("moov".utf8) { return false }
+                    var length = bytes[0..<4].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+                    if length == 1 {
+                        guard bytes.count == 16 else { return true }
+                        length = bytes[8..<16].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+                    }
+                    // Zero means "to the end of the file"; anything under eight is not a box.
+                    guard length >= 8, length <= UInt64(size) - offset else { return true }
+                    offset += length
+                }
+            } catch { return false }
+            return true
+        }
     }
 
     private var recordings: URL { directory.appending(path: "Recordings") }
     private var activeMovies: [URL: Recording] = [:]
 
-    func reserveMovie(cameraID: String, capturedAt: Date) throws -> URL {
+    func reserveMovie(cameraID: String, capturedAt: Date, workshopData: Data? = nil) throws -> URL {
         try ensureIndexAvailable()
-        let ticket = Recording(id: UUID(), capturedAt: capturedAt, cameraID: cameraID)
+        var ticket = Recording(id: UUID(), capturedAt: capturedAt, cameraID: cameraID)
+        if let workshopData {
+            let revision = try RecipeRevision(workshopData)
+            guard cameraID == "workshop." + revision.id else { throw LibraryError.writeFailed }
+            ticket.workshopData = revision.data
+        }
         try files.createDirectory(at: recordings, withIntermediateDirectories: true)
         try JSONEncoder().encode(ticket).write(to: ticket.ticket(in: recordings), options: .atomic)
         let url = ticket.file(in: recordings)
@@ -347,8 +391,14 @@ actor PhotoLibrary {
                 try? files.removeItem(at: marker)
                 continue
             } catch { continue }
-            guard let record = try? await ticket.recovered(in: recordings),
-                  !records.contains(where: { $0.id == ticket.id }), Self.hasOriginal(at: file) else { continue }
+            guard let record = try? await ticket.recovered(in: recordings) else {
+                if ticket.isDead(in: recordings) {
+                    try? files.removeItem(at: file)
+                    try? files.removeItem(at: marker)
+                }
+                continue
+            }
+            guard !records.contains(where: { $0.id == ticket.id }), Self.hasOriginal(at: file) else { continue }
             try? commitMovie(record, ticket: ticket)
         }
     }
@@ -365,6 +415,178 @@ actor PhotoLibrary {
         directory.appending(path: "Pending/\(id.uuidString).json")
     }
 
+    #if !LOCKSCREEN
+    /// Called on foreground, on the expiry timer, and before a snapshot. A
+    /// committed journal is retried before examining either side of a move.
+    /// One damaged entry is counted and left alone. It never hides the others.
+    func binSnapshot(now: Date = .now) throws -> (prints: [DeletedPrint], changes: [DrawerChange], unreadable: Int) {
+        try ensureIndexAvailable()
+        let blocked = try Self.retryRemovals(in: directory)
+        var unreadable = blocked.filter { files.fileExists(atPath: originals.appending(component: $0).path) }.count
+        let urls: [URL]
+        do { urls = try files.contentsOfDirectory(at: BinReceipt.folder(directory), includingPropertiesForKeys: nil) }
+        catch CocoaError.fileReadNoSuchFile { return ([], [], unreadable) }
+        var prints = [DeletedPrint]()
+        var changes = [DrawerChange]()
+        let live = Set(records.map(\.id))
+        for url in urls where url.pathExtension == "json" {
+            guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent),
+                  url.lastPathComponent == id.uuidString + ".json" else { continue }
+            let found: BinReceipt?
+            do { found = try BinReceipt.read(directory, id: id) } catch { unreadable += 1; continue }
+            guard let receipt = found else { continue }
+            let media = receipt.media(directory)
+            var change = receipt.change
+            // A recovery can commit the active index just before interruption.
+            // An active record always wins over a stale deletion receipt.
+            if live.contains(id), change.action != .recovered {
+                change = change.changing(to: .recovered, at: now)
+            } else if change.action == .deleted, now >= change.expiry {
+                change = change.purging
+            }
+            if change != receipt.change {
+                try BinReceipt(change: change, record: nil).write(directory)
+            }
+            if change.action == .deleted {
+                if let record = receipt.record, record.id == id, Self.ownsFilename(record), Self.hasOriginal(at: media) {
+                    prints.append(DeletedPrint(record: record, change: change, url: media))
+                } else { unreadable += 1 }
+            } else if Self.regularFileSize(at: media) != nil {
+                try files.removeItem(at: media)
+            }
+            changes.append(change)
+        }
+        return (prints.sorted { $0.change.time > $1.change.time }, changes.sorted { $0.asset < $1.asset }, unreadable)
+    }
+
+    private var lostFolder: URL { directory.appending(path: "RecentlyDeleted/Lost") }
+
+    /// Prints deleted after their original had already gone. There are no bytes
+    /// to name a deletion with, so the backup matches these against its own copies.
+    func lostDeletions() throws -> [UUID: Date] {
+        try ensureIndexAvailable()
+        let urls: [URL]
+        do { urls = try files.contentsOfDirectory(at: lostFolder, includingPropertiesForKeys: nil) }
+        catch CocoaError.fileReadNoSuchFile { return [:] }
+        let live = Set(records.map(\.id))
+        var lost = [UUID: Date]()
+        for url in urls {
+            guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent),
+                  let when = try? JSONDecoder().decode(Date.self, from: Data(contentsOf: url)) else { continue }
+            // The deletion never finished, or the photo has since been restored.
+            if live.contains(id) { try? files.removeItem(at: url) } else { lost[id] = when }
+        }
+        return lost
+    }
+
+    func recentlyDeleted(now: Date = .now) throws -> [DeletedPrint] {
+        try binSnapshot(now: now).prints
+    }
+
+    /// Use deletion generations so an old selection cannot purge a print that
+    /// was recovered and deleted again while the sheet was open.
+    func resolveDeleted(_ selected: [DrawerChange], permanently: Bool, now: Date = .now) async throws {
+        let pending = try recentlyDeleted(now: now).filter { selected.contains($0.change) }
+        guard pending.count == selected.count else { throw LibraryError.writeFailed }
+        defer { notifyListeners() }
+        for item in pending {
+            if permanently {
+                // Another choice may have been made while an earlier item was being read.
+                guard try BinReceipt.read(directory, id: item.id)?.change == item.change else { throw LibraryError.writeFailed }
+                let receipt = BinReceipt(change: item.change.purging, record: nil)
+                try receipt.write(directory)
+                try files.removeItem(at: item.url)
+            } else {
+                guard try await Self.hex(Self.digestAway(item.url)) == item.change.digest,
+                      try BinReceipt.read(directory, id: item.id)?.change == item.change,
+                      try await restoreMissing(item.record, from: item.url, recovering: true)
+                else { throw LibraryError.writeFailed }
+                try BinReceipt(change: item.change.changing(to: .recovered, at: now), record: nil).write(directory)
+            }
+        }
+    }
+
+    private static func hex(_ digest: Data) -> String {
+        digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Restoring a backup never makes a previously deleted item active.
+    func restoreDeleted(_ record: PhotoRecord, change: DrawerChange, from source: URL) async throws -> Bool {
+        try ensureIndexAvailable()
+        let kept = BinReceipt.folder(directory).appending(component: change.asset)
+        let earlier = files.fileExists(atPath: kept.path) ? try await Self.hex(Self.digestAway(kept)) : nil
+        guard change.action == .deleted, change.valid, change.id == record.id, change.expiry > Date(),
+              !records.contains(where: { $0.id == record.id }), try BinReceipt.read(directory, id: record.id) == nil
+        else { return false }
+        let receipt = BinReceipt(change: change, record: record.restored(filename: record.id.uuidString + "." + change.ext))
+        try files.createDirectory(at: BinReceipt.folder(directory), withIntermediateDirectories: true)
+        let target = receipt.media(directory)
+        if files.fileExists(atPath: target.path) {
+            guard earlier == change.digest else { throw LibraryError.writeFailed }
+        } else {
+            try files.moveItem(at: source, to: target)
+        }
+        try receipt.write(directory)
+        notifyListeners()
+        return true
+    }
+
+    /// What was last decided here about a deleted print, unless it was recovered.
+    func deletion(of id: UUID) throws -> DrawerChange? {
+        guard let change = try BinReceipt.read(directory, id: id)?.change, change.action != .recovered else { return nil }
+        return change
+    }
+
+    /// Merge a verified file into a missing slot only. Never replace a local edit,
+    /// reuse a path from the manifest, or export a restore as a new capture.
+    /// A print still in the bin stays there. The caller decides about one deleted for good.
+    func restoreMissing(_ record: PhotoRecord, from source: URL, recovering: Bool = false, known: Bool = false) async throws -> Bool {
+        try ensureIndexAvailable()
+        if !recovering, try deletion(of: record.id)?.action == .deleted { return false }
+        if let existing = records.first(where: { $0.id == record.id }) {
+            return try await repair(existing, from: source, known: known)
+        }
+        let name = record.id.uuidString + "." + source.pathExtension.lowercased()
+        let url = originals.appending(component: name)
+        guard !files.fileExists(atPath: url.path), Self.hasOriginal(at: source) else { throw LibraryError.writeFailed }
+        let restored = record.restored(filename: name)
+        _ = try storeCapture(restored) { target in
+            try files.moveItem(at: source, to: target)
+        }
+        return true
+    }
+
+    /// Put verified bytes back under a print whose own original is missing, empty
+    /// or cut short. Its caption and edits stay. Different bytes are replaced only when
+    /// `known`: this device recorded the backup's contents as this print's own original.
+    private func repair(_ existing: PhotoRecord, from source: URL, known: Bool) async throws -> Bool {
+        let url = originalURL(for: existing)
+        guard Self.ownsFilename(existing), url.pathExtension.lowercased() == source.pathExtension.lowercased(),
+              Self.hasOriginal(at: source) else { throw LibraryError.writeFailed }
+        let present = files.fileExists(atPath: url.path)
+        if present {
+            guard let size = Self.regularFileSize(at: url) else { throw LibraryError.writeFailed }
+            if size > 0 {
+                let same = try await Task.detached(priority: .utility) {
+                    if try Self.isPartialCopy(url, of: source) { return false }
+                    if try Self.digest(url) == Self.digest(source) { return true }
+                    guard known else { throw LibraryError.writeFailed }
+                    return false
+                }.value
+                if same { return false }
+            }
+        }
+        // It may have been deleted while the files were being compared.
+        guard records.contains(where: { $0.id == existing.id }), !exporting.contains(existing.id),
+              files.fileExists(atPath: url.path) == present else { throw LibraryError.writeFailed }
+        try files.createDirectory(at: originals, withIntermediateDirectories: true)
+        if present { _ = try files.replaceItemAt(url, withItemAt: source) }
+        else { try files.moveItem(at: source, to: url) }
+        notifyListeners()
+        return true
+    }
+    #endif
+
     /// Write the small record first. A crash before the atomic write or move leaves no
     /// original to recover. Afterwards both the bytes and their settings are on disk.
     private func storeCapture(_ record: PhotoRecord, write: (URL) throws -> Void) throws -> PhotoRecord {
@@ -373,6 +595,12 @@ actor PhotoLibrary {
             try files.createDirectory(at: originals, withIntermediateDirectories: true)
             try files.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(record).write(to: marker, options: .atomic)
+            #if !LOCKSCREEN
+            if personalDrawer, let consent = CopyChoice.consent {
+                do { try PhotoCopies(in: directory).enqueue(record, consent: consent) }
+                catch { UserDefaults.standard.set(true, forKey: "drawer.photos.queueError") }
+            }
+            #endif
             try write(originalURL(for: record))
         } catch {
             try? files.removeItem(at: marker)
@@ -523,23 +751,56 @@ actor PhotoLibrary {
         return await perform(originalURL(for: record))
     }
 
-    func delete(_ id: UUID) throws {
-        _ = try delete([id])
+    func delete(_ id: UUID) async throws {
+        _ = try await delete([id])
     }
 
-    func delete(_ ids: Set<UUID>) throws -> Set<UUID> {
+    func delete(_ ids: Set<UUID>) async throws -> Set<UUID> {
         try ensureIndexAvailable()
-        return try commitRemoval(records.filter { ids.contains($0.id) }, keeping: [])
+        let prints = await fingerprints(records.filter { ids.contains($0.id) })
+        return try commitRemoval(records.filter { ids.contains($0.id) }, keeping: [], fingerprints: prints)
+    }
+
+    private struct Fingerprint: Sendable {
+        let inode: UInt64
+        let size: Int
+        let digest: Data
+
+        /// The digest, if that file is still the one it was read from.
+        func matching(_ url: URL) -> Data? {
+            guard let info = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  info[.systemFileNumber] as? UInt64 == inode, info[.size] as? Int == size else { return nil }
+            return digest
+        }
+    }
+
+    /// Read every original before the removal starts, so that shots can still be
+    /// saved meanwhile. The removal itself then only moves files.
+    private func fingerprints(_ removed: [PhotoRecord]) async -> [UUID: Fingerprint] {
+        let files = removed.map { ($0.id, originalURL(for: $0)) }
+        return await Task.detached(priority: .userInitiated) {
+            var found = [UUID: Fingerprint]()
+            for (id, url) in files {
+                guard let info = try? FileManager.default.attributesOfItem(atPath: url.path),
+                      info[.type] as? FileAttributeType == .typeRegular,
+                      let inode = info[.systemFileNumber] as? UInt64, let size = info[.size] as? Int,
+                      let digest = try? Self.digest(url) else { continue }
+                found[id] = Fingerprint(inode: inode, size: size, digest: digest)
+            }
+            return found
+        }.value
     }
 
     /// Only remove prints still eligible when the user confirms, even with an old suggestion.
-    func resolveTidy(removing ids: Set<UUID>, keeping keepers: Set<UUID>) throws -> Set<UUID> {
+    func resolveTidy(removing ids: Set<UUID>, keeping keepers: Set<UUID>) async throws -> Set<UUID> {
         try ensureIndexAvailable()
+        let prints = await fingerprints(records.filter { ids.contains($0.id) && !keepers.contains($0.id) && $0.canTidy })
         let removed = records.filter { ids.contains($0.id) && !keepers.contains($0.id) && $0.canTidy }
-        return try commitRemoval(removed, keeping: keepers)
+        return try commitRemoval(removed, keeping: keepers, fingerprints: prints)
     }
 
-    private func commitRemoval(_ removed: [PhotoRecord], keeping keepers: Set<UUID>) throws -> Set<UUID> {
+    private func commitRemoval(_ removed: [PhotoRecord], keeping keepers: Set<UUID>,
+                               fingerprints: [UUID: Fingerprint]) throws -> Set<UUID> {
         guard !removed.isEmpty || !keepers.isEmpty else { return [] }
         let removedIDs = Set(removed.map(\.id))
         guard exporting.isDisjoint(with: removedIDs) else { throw LibraryError.exportInProgress }
@@ -570,10 +831,10 @@ actor PhotoLibrary {
                 let receipt = handoffURL(record.id)
                 let original = originalURL(for: record)
                 if files.fileExists(atPath: receipt.path), Self.hasOriginal(at: original) {
-                    try Self.digest(original).write(to: receipt, options: .atomic)
+                    try (fingerprints[record.id]?.matching(original) ?? Self.digest(original)).write(to: receipt, options: .atomic)
                 }
             }
-            try commitIndex(remaining, removing: removed)
+            try commitIndex(remaining, removing: removed, fingerprints: fingerprints)
         } catch {
             throw LibraryError.writeFailed
         }
@@ -602,8 +863,11 @@ actor PhotoLibrary {
         let id: UUID
         let filename: String
         let inode: UInt64
+        #if !LOCKSCREEN
+        let receipt: BinReceipt?
+        #endif
 
-        init?(_ record: PhotoRecord, url: URL) throws {
+        init?(_ record: PhotoRecord, url: URL, known: Fingerprint?) throws {
             guard PhotoLibrary.ownsFilename(record) else { throw LibraryError.writeFailed }
             let info: [FileAttributeKey: Any]
             do { info = try FileManager.default.attributesOfItem(atPath: url.path) }
@@ -613,6 +877,14 @@ actor PhotoLibrary {
             id = record.id
             filename = record.originalFilename
             inode = number
+            #if !LOCKSCREEN
+            // Only trust the earlier reading if this is still the same file.
+            let digest = known.flatMap { $0.inode == number && $0.size == info[.size] as? Int ? $0.digest : nil }
+            let change = DrawerChange(id: id, digest: PhotoLibrary.hex(try digest ?? PhotoLibrary.digest(url)),
+                                      ext: url.pathExtension.lowercased(), date: .now, action: .deleted)
+            guard change.valid else { throw LibraryError.writeFailed }
+            receipt = BinReceipt(change: change, record: record)
+            #endif
         }
 
         func clean(in directory: URL) throws {
@@ -624,12 +896,31 @@ actor PhotoLibrary {
             // A subsequent import may have installed a different file here.
             guard info[.type] as? FileAttributeType == .typeRegular,
                   info[.systemFileNumber] as? UInt64 == inode else { return }
+            #if !LOCKSCREEN
+            if let receipt {
+                guard receipt.change.id == id, receipt.record?.id == id, receipt.record?.originalFilename == filename
+                else { throw LibraryError.writeFailed }
+                try receipt.write(directory)
+                try FileManager.default.moveItem(at: url, to: receipt.media(directory))
+                return
+            }
+            #endif
+            // Legacy journals predate Recently Deleted.
             try FileManager.default.removeItem(at: url)
         }
     }
 
-    private func commitIndex(_ remaining: [PhotoRecord], removing removed: [PhotoRecord]) throws {
-        let removals = try removed.compactMap { try Removal($0, url: originalURL(for: $0)) }
+    private func commitIndex(_ remaining: [PhotoRecord], removing removed: [PhotoRecord],
+                             fingerprints: [UUID: Fingerprint]) throws {
+        let removals = try removed.compactMap { try Removal($0, url: originalURL(for: $0), known: fingerprints[$0.id]) }
+        #if !LOCKSCREEN
+        // A backup may still hold a print whose original is gone from here. Note the
+        // deletion first; it only counts once the print has really left the index.
+        for record in removed where !removals.contains(where: { $0.id == record.id }) {
+            try files.createDirectory(at: lostFolder, withIntermediateDirectories: true)
+            try JSONEncoder().encode(Date.now).write(to: lostFolder.appending(component: record.id.uuidString + ".json"), options: .atomic)
+        }
+        #endif
         guard !removals.isEmpty else { return try saveIndex(remaining) }
         let folder = directory.appending(path: "Removals")
         try files.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -679,7 +970,13 @@ actor PhotoLibrary {
             if entry.pathExtension == "index" {
                 discardPreparation(entry, folder.appending(path: key + ".json"))
             } else if entry.pathExtension == "json", !names.contains(key + ".index") {
-                let removals = try JSONDecoder().decode([Removal].self, from: Data(contentsOf: entry))
+                let data = try Data(contentsOf: entry)
+                guard let removals = try? JSONDecoder().decode([Removal].self, from: data) else {
+                    // The index was already replaced, so the drawer itself is intact.
+                    // Set the damaged log aside instead of refusing to open anything.
+                    try? FileManager.default.moveItem(at: entry, to: entry.appendingPathExtension("damaged"))
+                    continue
+                }
                 for removal in removals where ownsFilename(removal.filename, id: removal.id) {
                     deleted.insert(removal.filename)
                 }

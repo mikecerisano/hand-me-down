@@ -154,7 +154,7 @@ async function stats(){
   };
 }
 const receipt = r=>({id:r.id,state:r.state,reason:r.reason || '',name:r.recipe.name});
-const desk=require('../desk-auth.cjs')({read,change,sha,error});
+const desk=require('../desk-auth.cjs')({read,change,sha,error,address});
 async function moderate(b,req) {
   await desk.authorize(req);
   if(b.action==='stats')return stats();

@@ -1,4 +1,5 @@
 import AppIntents
+import LockedCameraCapture
 import SwiftUI
 
 @main
@@ -37,6 +38,18 @@ struct SnapshotDrawerApp: App {
                 ScrapbookView(library: services.library, cameras: services.model, exports: services.exports)
                 #endif
             }
+            .task {
+                guard PhotoLibrary.scratchDirectory == nil else { return }
+                await DrawerProtection.shared.observe(services.library)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .NSUbiquityIdentityDidChange)) { _ in
+                guard PhotoLibrary.scratchDirectory == nil else { return }
+                DrawerProtection.shared.identityChanged(services.library)
+            }
+            .onChange(of: phase, initial: true) { _, next in
+                guard PhotoLibrary.scratchDirectory == nil else { return }
+                DrawerProtection.shared.foreground(next == .active, library: services.library)
+            }
             .task(id: phase) {
                 guard phase == .active, PhotoLibrary.scratchDirectory == nil else { return }
                 // Read before writing. A cold launch must not overwrite the last
@@ -55,12 +68,19 @@ struct SnapshotDrawerApp: App {
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
                 unlockCount &+= 1
             }
+            .onContinueUserActivity(NSUserActivityTypeLockedCameraCapture) { _ in
+                // The cover can hand off to an already running app. The hinge
+                // routes the drawer, and iOS owns the capture URLs.
+                unlockCount &+= 1
+            }
             // A trip to Settings to free space need not require a force quit.
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
                 Task { await services.library.recoverMovies() }
             }
-            .task(id: unlockCount) {
-                guard PhotoLibrary.scratchDirectory == nil else { return }
+            .task(id: phase == .active ? unlockCount : nil) {
+                // Re-entering during the protected-data grace period doesn't
+                // necessarily produce another unlock notification.
+                guard phase == .active, PhotoLibrary.scratchDirectory == nil else { return }
                 try? await services.library.finishPendingSaves()
                 await LockScreenShots.collect(into: services.library)
             }
@@ -170,7 +190,7 @@ struct TurnReader: UIViewControllerRepresentable {
     let camera: any CameraCapturing
 
     init() {
-        library = PhotoLibrary.scratchDirectory.map(PhotoLibrary.init(directory:)) ?? PhotoLibrary.shared()
+        library = PhotoLibrary.scratchDirectory.map { PhotoLibrary(directory: $0) } ?? PhotoLibrary.shared()
         camera = Self.makeCamera()
         model = CameraModel(camera: camera, library: library)
         guard PhotoLibrary.scratchDirectory == nil else { return }

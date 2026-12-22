@@ -1048,7 +1048,7 @@ private struct Turner: View {
 }
 
 /// A button style with no look of its own that reports when the finger goes down and comes up.
-private struct PressReporting: ButtonStyle {
+struct PressReporting: ButtonStyle {
     var onChange: (Bool) -> Void
 
     func makeBody(configuration: Configuration) -> some View {

@@ -250,9 +250,10 @@ struct WorkshopPrint: Sendable {
         return table
     }
 
-    func render(_ p: WorkshopRecipe, preparedCurve: [Float]? = nil) -> [UInt8] {
+    /// `drift` slides the grain, so a video's frames don't share one fixed pattern.
+    func render(_ p: WorkshopRecipe, preparedCurve: [Float]? = nil, drift: Int = 0) -> [UInt8] {
         var output = [UInt8](repeating: 255, count: pixels.count)
-        shade(p, preparedCurve: preparedCurve, buffer: &output, w: width, h: height, full: false)
+        shade(p, preparedCurve: preparedCurve, buffer: &output, w: width, h: height, full: false, drift: drift)
         return output
     }
 
@@ -276,7 +277,7 @@ struct WorkshopPrint: Sendable {
     }
 
     private func shade(_ p: WorkshopRecipe, preparedCurve: [Float]?, buffer output: inout [UInt8],
-                       w: Int, h: Int, full: Bool) {
+                       w: Int, h: Int, full: Bool, drift: Int = 0) {
         let curve = preparedCurve ?? Self.tone(p), colour = p.palette == "Colour"
         let temp = colour ? p.warmth*0.006 : 0
         let magenta = colour ? p.tint*0.005 : 0
@@ -307,85 +308,97 @@ struct WorkshopPrint: Sendable {
         let pushed = p.grainStyle == .pushed, digital = p.grainStyle == .digital
         let sepia = p.palette == "Sepia"
         let columns = full ? (0..<w).map { Axis($0, from: width, to: w) } : []
-        for row in 0..<h {
-            let vCoord = Axis(row, from: height, to: h)
-            for x in 0..<w {
-                let i = row*w+x
-                @inline(__always) func sample(_ map: [Float]) -> Double {
-                    if !full { return Double(map[i]) }
-                    let col = columns[x]
-                    let a = vCoord.a*width, b = vCoord.b*width
-                    let top = Double(map[a+col.a])*(1-col.t) + Double(map[a+col.b])*col.t
-                    let bottom = Double(map[b+col.a])*(1-col.t) + Double(map[b+col.b])*col.t
-                    return top*(1-vCoord.t) + bottom*vCoord.t
-                }
-                let j = 4*i
-                let bloom = sample(wide)*p.bloom*0.0022
-                let halo = sample(tight)*p.halation*0.0032
-                let redSpill = spill*(sample(tight)*0.42+sample(wide)*0.48)
-                let r = (Self.linear[Int(full ? output[j] : pixels[j])] + bloom + halo + redSpill)*rw
-                let g = (Self.linear[Int(full ? output[j+1] : pixels[j+1])] + bloom + 0.16*halo + 0.075*redSpill)*gw
-                let b = (Self.linear[Int(full ? output[j+2] : pixels[j+2])] + bloom + 0.035*halo)*bw
-                let luma = 0.2126*r + 0.7152*g + 0.0722*b
-                var y = luma
-                if let dark {
-                    if !colour {
-                        switch dark.filter {
-                        case .clear: break
-                        case .yellow: y = 0.42*r + 0.56*g + 0.02*b
-                        case .red: y = 0.78*r + 0.19*g + 0.03*b
-                        case .green: y = 0.09*r + 0.88*g + 0.03*b
-                        }
+        func develop(_ rows: Range<Int>, _ output: UnsafeMutablePointer<UInt8>) {
+            for row in rows {
+                let vCoord = Axis(row, from: height, to: h)
+                for x in 0..<w {
+                    let i = row*w+x
+                    @inline(__always) func sample(_ map: [Float]) -> Double {
+                        if !full { return Double(map[i]) }
+                        let col = columns[x]
+                        let a = vCoord.a*width, b = vCoord.b*width
+                        let top = Double(map[a+col.a])*(1-col.t) + Double(map[a+col.b])*col.t
+                        let bottom = Double(map[b+col.a])*(1-col.t) + Double(map[b+col.b])*col.t
+                        return top*(1-vCoord.t) + bottom*vCoord.t
                     }
-                    // Under monochrome printing a tungsten stock still
-                    // rates blue light faster than red light.
-                    if tungsten && !colour { y = 0.86*y + 0.14*b }
-                    // Positive channel dominance gives soft boundaries and zero
-                    // selection on a neutral. No face detection or image masks.
-                    let change = reds*max(0,r-max(g,b)) + leaves*max(0,g-max(r,b)) + sky*max(0,b-max(r,g))
-                    y *= 1 + change/max(0.02,max(r,g,b))
+                    @inline(__always) func speck(_ map: [Float]) -> Double {
+                        drift == 0 || full ? sample(map) : Double(map[(i+drift) % map.count])
+                    }
+                    let j = 4*i
+                    let bloom = sample(wide)*p.bloom*0.0022
+                    let halo = sample(tight)*p.halation*0.0032
+                    let redSpill = spill*(sample(tight)*0.42+sample(wide)*0.48)
+                    let r = (Self.linear[Int(full ? output[j] : pixels[j])] + bloom + halo + redSpill)*rw
+                    let g = (Self.linear[Int(full ? output[j+1] : pixels[j+1])] + bloom + 0.16*halo + 0.075*redSpill)*gw
+                    let b = (Self.linear[Int(full ? output[j+2] : pixels[j+2])] + bloom + 0.035*halo)*bw
+                    let luma = 0.2126*r + 0.7152*g + 0.0722*b
+                    var y = luma
+                    if let dark {
+                        if !colour {
+                            switch dark.filter {
+                            case .clear: break
+                            case .yellow: y = 0.42*r + 0.56*g + 0.02*b
+                            case .red: y = 0.78*r + 0.19*g + 0.03*b
+                            case .green: y = 0.09*r + 0.88*g + 0.03*b
+                            }
+                        }
+                        // Under monochrome printing a tungsten stock still
+                        // rates blue light faster than red light.
+                        if tungsten && !colour { y = 0.86*y + 0.14*b }
+                        // Positive channel dominance gives soft boundaries and zero
+                        // selection on a neutral. No face detection or image masks.
+                        let change = reds*max(0,r-max(g,b)) + leaves*max(0,g-max(r,b)) + sky*max(0,b-max(r,g))
+                        y *= 1 + change/max(0.02,max(r,g,b))
+                    }
+                    var mid = Double(curve[Self.index(y)]) * (1-sample(edge)*p.vignette*0.01)
+                    let scale = luma > 0 ? sat*mid/luma : 0
+                    var u = (r-luma)*scale, v = (g-luma)*scale, z = (b-luma)*scale
+                    if colour && (lows != 0 || highs != 0) {
+                        let value = Self.display(mid)
+                        let split = mid*(1-mid)*(lows*(1-value)*(1-value) + highs*value*value)
+                        u += split
+                        v -= 0.19630872483221475*split
+                        z -= split
+                    }
+                    if sepia { u = 0.225*mid; v = -0.027*mid; z = -0.395*mid }
+                    let hi = max(u,v,z), lo = min(u,v,z)
+                    var amount = mid+lo < 0 ? -mid/lo : 1
+                    let peak = mid+hi*amount
+                    if peak > 1 && hi > 0 {
+                        let spread = (hi-lo)*amount/peak
+                        mid *= 1-0.72*spread*spread*(1-1/peak)
+                        amount = min(amount,(1-mid)/hi)
+                    }
+                    let grey = Self.display(mid)
+                    let shadow = pushed ? 1.55-1.1*grey : digital ? 1.8-1.6*grey : 1
+                    let delta = speck(grain)*p.grain*0.00128*4*grey*(1-grey)*shadow*(1+grainBias*(1-2*grey))
+                    let red = Self.display(mid+amount*u), green = Self.display(mid+amount*v), blue = Self.display(mid+amount*z)
+                    let room = min(red,green,blue,1-red,1-green,1-blue)
+                    let change = max(-room, min(delta, room))
+                    let power = rays.isEmpty ? 0 : sample(rays)*p.streak*0.011
+                    let flare = power/(1+power)
+                    if !redNoise.isEmpty {
+                        let s = colourNoise*(1-grey)*min(1,grey*8)
+                        let r = speck(redNoise)*s, b = speck(blueNoise)*s
+                        let rr = Self.unit(red+change+r), gg = Self.unit(green+change-0.30*r-0.10*b)
+                        let bb = Self.unit(blue+change+b)
+                        output[j] = Self.byte(rr+(1-rr)*flare*fr)
+                        output[j+1] = Self.byte(gg+(1-gg)*flare*fg)
+                        output[j+2] = Self.byte(bb+(1-bb)*flare*fb)
+                        continue
+                    }
+                    output[j] = Self.byte(red+change+(1-red-change)*flare*fr)
+                    output[j+1] = Self.byte(green+change+(1-green-change)*flare*fg)
+                    output[j+2] = Self.byte(blue+change+(1-blue-change)*flare*fb)
                 }
-                var mid = Double(curve[Self.index(y)]) * (1-sample(edge)*p.vignette*0.01)
-                let scale = luma > 0 ? sat*mid/luma : 0
-                var u = (r-luma)*scale, v = (g-luma)*scale, z = (b-luma)*scale
-                if colour && (lows != 0 || highs != 0) {
-                    let value = Self.display(mid)
-                    let split = mid*(1-mid)*(lows*(1-value)*(1-value) + highs*value*value)
-                    u += split
-                    v -= 0.19630872483221475*split
-                    z -= split
-                }
-                if sepia { u = 0.225*mid; v = -0.027*mid; z = -0.395*mid }
-                let hi = max(u,v,z), lo = min(u,v,z)
-                var amount = mid+lo < 0 ? -mid/lo : 1
-                let peak = mid+hi*amount
-                if peak > 1 && hi > 0 {
-                    let spread = (hi-lo)*amount/peak
-                    mid *= 1-0.72*spread*spread*(1-1/peak)
-                    amount = min(amount,(1-mid)/hi)
-                }
-                let grey = Self.display(mid)
-                let shadow = pushed ? 1.55-1.1*grey : digital ? 1.8-1.6*grey : 1
-                let delta = sample(grain)*p.grain*0.00128*4*grey*(1-grey)*shadow*(1+grainBias*(1-2*grey))
-                let red = Self.display(mid+amount*u), green = Self.display(mid+amount*v), blue = Self.display(mid+amount*z)
-                let room = min(red,green,blue,1-red,1-green,1-blue)
-                let change = max(-room, min(delta, room))
-                let power = rays.isEmpty ? 0 : sample(rays)*p.streak*0.011
-                let flare = power/(1+power)
-                if !redNoise.isEmpty {
-                    let s = colourNoise*(1-grey)*min(1,grey*8)
-                    let r = sample(redNoise)*s, b = sample(blueNoise)*s
-                    let rr = Self.unit(red+change+r), gg = Self.unit(green+change-0.30*r-0.10*b)
-                    let bb = Self.unit(blue+change+b)
-                    output[j] = Self.byte(rr+(1-rr)*flare*fr)
-                    output[j+1] = Self.byte(gg+(1-gg)*flare*fg)
-                    output[j+2] = Self.byte(bb+(1-bb)*flare*fb)
-                    continue
-                }
-                output[j] = Self.byte(red+change+(1-red-change)*flare*fr)
-                output[j+1] = Self.byte(green+change+(1-green-change)*flare*fg)
-                output[j+2] = Self.byte(blue+change+(1-blue-change)*flare*fb)
             }
+        }
+        // Every pixel stands alone here, so a large frame is shared between cores.
+        let bands = w*h > 100_000 ? min(h, 24) : 1
+        output.withUnsafeMutableBufferPointer { buffer in
+            guard let base = buffer.baseAddress else { return }
+            if bands == 1 { develop(0..<h, base) }
+            else { DispatchQueue.concurrentPerform(iterations: bands) { develop(h*$0/bands..<h*($0+1)/bands, base) } }
         }
     }
 }

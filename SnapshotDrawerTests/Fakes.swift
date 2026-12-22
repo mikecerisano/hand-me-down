@@ -15,6 +15,9 @@ actor FakeCamera: CameraCapturing {
     var captureDelay: Duration = .zero
     var captureError: (any Error)?
     var startError: (any Error)?
+    private(set) var starts = 0
+    private var failNextStart = false
+    func interruptNextStart() { failNextStart = true }
     var onStop: (@Sendable () async -> Void)?
     private(set) var events: [String] = []
     private(set) var front = false
@@ -47,6 +50,8 @@ actor FakeCamera: CameraCapturing {
     func access() -> CameraAccess { accessValue }
     func requestAccess() -> CameraAccess { events.append("request"); return accessValue }
     func start() throws {
+        starts += 1
+        if failNextStart { failNextStart = false; throw FakeCaptureError() }
         if let startError { throw startError }
         events.append("start")
     }
@@ -116,6 +121,7 @@ actor FakeRecorder: MovieRecording {
     private(set) var silent = false
     func omitAudio(for url: URL) { if url == self.url { silent = true } }
     private(set) var frames = 0
+    private(set) var size = CGSize.zero
     private(set) var started = false
     private(set) var finished = false
     var failOnStart = false
@@ -151,7 +157,7 @@ actor FakeRecorder: MovieRecording {
             writingFrame = false
             frameGate = nil
         }
-        if url == self.url, !finished { frames += 1 }
+        if url == self.url, !finished { frames += 1; size = CGSize(width: image.width, height: image.height) }
     }
     func appendAudio(_ chunk: AudioChunk, to url: URL) {}
     func finish() throws -> RecordedMovie? {

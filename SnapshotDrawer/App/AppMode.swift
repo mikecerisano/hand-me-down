@@ -5,6 +5,50 @@ enum AppMode: Equatable { case camera, scrapbook }
 
 enum HingeReading: Equatable { case closed, partiallyOpen, fullyOpen, absent }
 
+/// Keep a single landscape canvas even while the host passes through a square
+/// shape during a rotation. Only the outer view turns with the lock screen.
+struct LockedCameraLayout {
+    let size: CGSize
+    let upright: Bool
+
+    init(in bounds: CGSize) {
+        upright = bounds.height > bounds.width
+        let long = max(bounds.width, bounds.height)
+        let short = min(bounds.width, bounds.height)
+        let width = max(1, min(long, short * 678 / 466))
+        size = CGSize(width: width, height: width * 466 / 678)
+    }
+}
+
+/// Only a real fold transition can trigger authentication. A camera launched
+/// already open stays usable, and cancelling authentication requires a new
+/// tap or fold. UIKit can briefly lose the hinge while changing screens.
+struct LockScreenDrawer {
+    private var wasClosed = false
+    private(set) var inside = false
+    private(set) var pending = false
+
+    mutating func observe(_ reading: HingeReading) {
+        switch reading {
+        case .absent: return
+        case .closed:
+            wasClosed = true
+            inside = false
+            pending = false
+        case .partiallyOpen, .fullyOpen:
+            inside = true
+            if wasClosed { pending = true }
+            wasClosed = false
+        }
+    }
+
+    mutating func consumeRequest() -> Bool {
+        guard pending else { return false }
+        pending = false
+        return true
+    }
+}
+
 /// On a Duo, closing the phone makes it a camera and opening it shows the drawer. A phone with no hinge
 /// does the same thing by turning: sideways is the camera, upright is the drawer.
 func appMode(for reading: HingeReading, sideways: Bool) -> AppMode {

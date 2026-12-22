@@ -1,13 +1,22 @@
 import CryptoKit
 import Foundation
+import os
 import LockedCameraCapture
-import UniformTypeIdentifiers
+
 
 /// Each lock-screen session has its own little library. Keep the session until every
 /// original has a durable copy in the drawer. A retry can encounter an earlier copy.
 enum LockScreenShots {
+    private static let log = Logger(subsystem: "app.snapshotdrawer", category: "Import")
+
     static func collect(into library: PhotoLibrary) async {
         let manager = LockedCameraCaptureManager.shared
+        // Read existing sessions even if the update stream is slow to start or
+        // delivers only new arrivals. Its initial snapshot also closes the gap.
+        let existing = manager.sessionContentURLs
+        await importBatch(existing, into: library) { folder in
+            try await manager.invalidateSessionContent(at: folder)
+        }
         for await update in manager.sessionContentUpdates {
             let folders: [URL]
             switch update {
@@ -16,18 +25,45 @@ enum LockScreenShots {
             case .removed: folders = []
             @unknown default: folders = []
             }
-            for folder in folders {
-                guard !Task.isCancelled else { return }
-                await take(from: folder, into: library) {
-                    try await manager.invalidateSessionContent(at: folder)
-                }
+            await importBatch(folders, into: library) { folder in
+                try await manager.invalidateSessionContent(at: folder)
+            }
+        }
+    }
+
+    /// A folder notification can precede its last write. Retry only unfinished
+    /// folders, after importing all readable sessions. Leave persistent failures
+    /// for the next activation instead of spinning on a corrupt file.
+    static func importBatch(_ folders: [URL], into library: PhotoLibrary,
+                            pause: () async throws -> Void = { try await Task.sleep(for: .milliseconds(600)) },
+                            invalidate: @escaping (URL) async throws -> Void) async {
+        var retry = [URL]()
+        for folder in folders {
+            guard !Task.isCancelled else { return }
+            if await !take(from: folder, into: library, invalidate: { try await invalidate(folder) }) {
+                retry.append(folder)
+            }
+        }
+        guard !retry.isEmpty, !Task.isCancelled else { return }
+        do { try await pause() } catch { return }
+        for folder in retry {
+            guard !Task.isCancelled else { return }
+            let finished = await take(from: folder, into: library) { try await invalidate(folder) }
+            if !finished && !Task.isCancelled {
+                log.notice("Session retained for next unlock")
             }
         }
     }
 
     @discardableResult static func take(from folder: URL, into library: PhotoLibrary,
                                         invalidate: (() async throws -> Void)? = nil) async -> Bool {
-        guard !Task.isCancelled, let session = try? Session(folder) else { return false }
+        guard !Task.isCancelled else { return false }
+        let session: Session
+        do { session = try Session(folder) }
+        catch {
+            log.error("Session listing failed, code \((error as NSError).code)")
+            return false
+        }
         if await session.transfer(into: library, invalidate: invalidate) { return true }
         // The manager reports folders, not individual files. A last capture that
         // became readable during transfer may never get another notification.
@@ -73,13 +109,8 @@ enum LockScreenShots {
             let found = try contents(of: folder)
             pocket = found.first { $0.lastPathComponent == "Library" }
             loose = found.filter { $0.pathExtension.lowercased() == "heic" }.sorted { $0.path < $1.path }
-            // Only loose HEICs have a known legacy format. Don't release a folder
-            // containing other photos or videos whose ownership we can't establish.
-            hasOtherMedia = found.contains { url in
-                guard !url.pathExtension.isEmpty, url.pathExtension.lowercased() != "heic",
-                      let type = UTType(filenameExtension: url.pathExtension) else { return false }
-                return type.conforms(to: .image) || type.conforms(to: .movie)
-            }
+            // Even an old folder must be retained if it contains unknown data.
+            var unknown = found.contains { $0.lastPathComponent != "Library" && $0.pathExtension.lowercased() != "heic" }
             var tracked = loose
             var names = Set<String>()
             if let pocket {
@@ -92,13 +123,20 @@ enum LockScreenShots {
                     case "Recordings":
                         recordings = try contents(of: entry)
                         tracked += recordings
-                    case "Pending": tracked += try contents(of: entry)
-                    case "index.json": tracked.append(entry)
-                    default: break
+                    case "Pending":
+                        let markers = try contents(of: entry)
+                        if markers.contains(where: { $0.pathExtension != "json" }) { unknown = true }
+                        tracked += markers
+                    case "index.json", "camera-counts.json": tracked.append(entry)
+                    default: unknown = true
                     }
                 }
             }
+            hasOtherMedia = unknown
             originals = names
+            // An empty set would pass allSatisfy immediately. Don't invalidate
+            // a newly visible session before its first marker or original.
+            if tracked.isEmpty { tracked = [folder] + (pocket.map { [$0] } ?? []) }
             for url in tracked {
                 let info = try files.attributesOfItem(atPath: url.path)
                 guard let file = info[.systemFileNumber] as? UInt64, let size = info[.size] as? UInt64,
@@ -114,7 +152,10 @@ enum LockScreenShots {
             let canReleaseEmpty = invalidate != nil && settled
             if let pocket {
                 let theirs = PhotoLibrary(directory: pocket)
-                guard let roll = try? await theirs.lockScreenRoll() else { return false }
+                guard let roll = try? await theirs.lockScreenRoll() else {
+                    log.error("Session index unavailable")
+                    return false
+                }
                 // Read staged movies in place. The extension may still be finishing
                 // a move. A changed session must pass another snapshot before release.
                 let staging = pocket.appending(path: "Recordings")
@@ -136,8 +177,12 @@ enum LockScreenShots {
                         unmatched.remove(marker.lastPathComponent)
                         unmatched.remove(file.lastPathComponent)
                     } catch {
-                        // Retain all unreadable or unfinished bytes at the source.
-                        allKept = false
+                        // Retain all unreadable or unfinished bytes at the source, except
+                        // a day-old recording that has no movie in it to recover.
+                        if canReleaseEmpty, ticket.isDead(in: staging) {
+                            unmatched.remove(marker.lastPathComponent)
+                            unmatched.remove(file.lastPathComponent)
+                        } else { allKept = false }
                     }
                 }
                 if !unmatched.isEmpty { allKept = false }
@@ -149,6 +194,7 @@ enum LockScreenShots {
                         transferred.insert(record.id)
                         unaccounted.remove(record.originalFilename)
                     } catch {
+                        log.error("Could not adopt original, code \((error as NSError).code)")
                         allKept = false
                     }
                 }
@@ -185,11 +231,15 @@ enum LockScreenShots {
             if !transferred.isEmpty { try? await library.finishPendingSaves() }
             guard allKept, !Task.isCancelled else { return false }
             if let invalidate {
+                guard !transferred.isEmpty || settled else { return false }
                 do {
                     try await library.confirmHandoff(transferred)
                     guard !Task.isCancelled, try Session(folder) == self else { return false }
                     try await invalidate()
-                } catch { return false }
+                } catch {
+                    log.error("Session release deferred, code \((error as NSError).code)")
+                    return false
+                }
                 await library.finishHandoff(transferred)
             }
             return true

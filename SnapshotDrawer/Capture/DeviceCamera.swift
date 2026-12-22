@@ -188,6 +188,14 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
             .sink { _ in handler() }
     }
 
+    func observeResumption(_ handler: @escaping @Sendable () -> Void) -> AnyCancellable {
+        let center = NotificationCenter.default
+        // A media services reset stops the session without ever "ending" an interruption.
+        return center.publisher(for: AVCaptureSession.interruptionEndedNotification, object: session)
+            .merge(with: center.publisher(for: AVCaptureSession.runtimeErrorNotification, object: session))
+            .sink { _ in handler() }
+    }
+
     func prepareForMovie() async throws {
         try await onQueue {
             guard self.sessionRequested, !self.session.isInterrupted else { throw DeviceCameraError.cannotConfigure }

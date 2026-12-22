@@ -92,14 +92,14 @@ struct WorkshopLook: Look {
     }
 
     // The finder already consumes CGImage. Avoid a second Core Image round trip per frame.
-    func processed(_ image: CIImage, texture: WorkshopPrint.Texture? = nil) -> CGImage? {
+    func processed(_ image: CIImage, texture: WorkshopPrint.Texture? = nil, drift: Int = 0) -> CGImage? {
         let box = image.extent.integral
         guard max(box.width,box.height) <= workingLongEdge,
               let space = CGColorSpace(name: CGColorSpace.sRGB),
               let raw = Self.bytes(image, space: space) else { return nil }
         let w = Int(box.width), h = Int(box.height)
         guard let engine = try? WorkshopPrint(rgba:raw,width:w,height:h,texture:texture) else { return nil }
-        return Self.bitmap(engine.render(recipe, preparedCurve:liveCurve),w,h,space)
+        return Self.bitmap(engine.render(recipe, preparedCurve:liveCurve, drift:drift),w,h,space)
     }
 
     private static func bytes(_ image: CIImage, space: CGColorSpace) -> [UInt8]? {
@@ -155,18 +155,33 @@ actor WorkshopFinder {
     let edits: Edits
     init(_ look: WorkshopLook, edits: Edits) { self.look = look; self.edits = edits }
 
-    func render(_ frame: CameraFrame) -> CGImage? {
+    /// A frame for a video is drawn larger, at an even size the movie encoder accepts,
+    /// and its grain moves. Pass its number in the clip as `movieFrame`.
+    func render(_ frame: CameraFrame, movieFrame: UInt64? = nil) -> CGImage? {
         guard !Task.isCancelled else {return nil}
         // The recipe is fixed for this session. Calculate 65,537 entries only once.
         if look.liveCurve == nil {look.liveCurve = WorkshopPrint.tone(look.recipe)}
         let crop = LookRenderer.apply(edits, to:frame.image)
-        let small = LookRenderer.resize(crop, longEdge: 300)
+        var small = LookRenderer.resize(crop, longEdge: movieFrame == nil ? 300 : Self.movieEdge(crop.extent.size))
+        if movieFrame != nil {
+            let box = small.extent.integral
+            small = small.cropped(to: CGRect(x: box.minX, y: box.minY, width: CGFloat(Int(box.width) & ~1),
+                                             height: CGFloat(Int(box.height) & ~1)))
+        }
         let size = small.extent.integral.size
         guard (1...1000).contains(size.width), (1...1000).contains(size.height) else { return nil }
         let w = Int(size.width), h = Int(size.height)
         if texture?.matches(width: w, height: h, recipe: look.recipe) != true {
             texture = WorkshopPrint.Texture(width: w, height: h, recipe: look.recipe)
         }
-        return look.processed(small, texture: texture)
+        // Any large step between frames will do. The grain has no visible seam.
+        let drift = movieFrame.map { Int(($0 &* 48_271) % UInt64(w*h)) } ?? 0
+        return look.processed(small, texture: texture, drift: drift)
+    }
+
+    /// About the same number of pixels whatever the frame's shape, so that every camera keeps up.
+    static func movieEdge(_ size: CGSize) -> CGFloat {
+        let long = max(size.width, size.height), short = max(1, min(size.width, size.height))
+        return min(960, (400_000 * long / short).squareRoot().rounded(.down))
     }
 }

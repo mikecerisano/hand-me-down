@@ -22,6 +22,58 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
                             defaults: UserDefaults(suiteName: "camera-model-tests-\(UUID().uuidString)")!)
     }
 
+    @Test func lockedGeometryStaysLandscapeThroughRotation() {
+        let cover = LockedCameraLayout(in: CGSize(width: 466, height: 678))
+        #expect(cover.upright)
+        #expect(cover.size == CGSize(width: 678, height: 466))
+        for bounds in [CGSize(width: 678, height: 466), CGSize(width: 333, height: 333),
+                       CGSize(width: 951, height: 669), CGSize(width: 390, height: 844), .zero] {
+            let layout = LockedCameraLayout(in: bounds)
+            #expect(layout.size.width > layout.size.height)
+            #expect(abs(layout.size.width / layout.size.height - 678.0 / 466) < 0.0001)
+            if bounds != .zero {
+                #expect(layout.size.width <= max(bounds.width, bounds.height) + 0.001)
+                #expect(layout.size.height <= min(bounds.width, bounds.height) + 0.001)
+            }
+        }
+    }
+
+    private func lockedModel() -> CameraModel {
+        CameraModel(camera: camera, library: library, reviewDuration: .milliseconds(10),
+                    defaults: UserDefaults(suiteName: "locked-camera-tests-\(UUID())")!, lockedCapture: true)
+    }
+
+    @Test func lockedStartRecoversFromTransientInterruptionWithoutShooting() async {
+        let locked = lockedModel()
+        await camera.interruptNextStart()
+        await locked.appear()
+        #expect(locked.status == .ready)
+        #expect(await camera.starts == 2)
+        #expect(locked.frameCount == 0)
+        #expect(await library.all().isEmpty)
+        await locked.disappear()
+    }
+
+    @Test func lockedRestartIsDistinctFromTakingAPicture() async {
+        let locked = lockedModel()
+        await camera.set(startError: FakeCaptureError())
+        await locked.appear()
+        #expect(await camera.starts == 3)
+        #expect(locked.needsStartRetry)
+        await camera.set(startError: nil)
+        locked.shutterDown(from: .hardware)
+        await locked.shutterUp(from: .hardware)
+        #expect(locked.needsFreshPress)
+        #expect(!locked.needsStartRetry)
+        #expect(await library.all().isEmpty)
+        locked.shutterDown(from: .hardware)
+        await locked.shutterUp(from: .hardware)
+        #expect(!locked.needsFreshPress)
+        #expect(locked.frameCount == 1)
+        #expect(await library.all().count == 1)
+        await locked.disappear()
+    }
+
     @Test func shutterSavesOneRecord() async throws {
         await model.appear()
         model.flashOn = true
@@ -257,6 +309,37 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
         await model.shutter()
         #expect(model.status == .failed("Card error"))
         #expect(await library.all().isEmpty)
+    }
+
+    @Test func theFinderComesBackByItselfWithoutTakingAPicture() async throws {
+        await model.appear()
+        #expect(await camera.starts == 1)
+        await model.cameraCameBack()
+        #expect(await camera.starts == 2 && model.status == .ready)
+        await camera.set(startError: FakeCaptureError())
+        await model.cameraCameBack()
+        #expect(model.status == .failed("Camera error") && model.needsStartRetry)
+        await camera.set(startError: nil)
+        await model.cameraCameBack()
+        #expect(model.status == .ready)
+        #expect(await library.all().isEmpty)
+        await model.disappear()
+        let starts = await camera.starts
+        await model.cameraCameBack()
+        #expect(await camera.starts == starts)
+    }
+
+    @Test func aPhotoThatCouldNotBeSavedIsKeptAndSavedLater() async throws {
+        await model.appear()
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory.path)
+        await model.shutter()
+        #expect(model.status == .failed("Card error"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
+        await model.shutter()
+        for _ in 0..<40 where await library.all().count < 2 { try await Task.sleep(for: .milliseconds(50)) }
+        let saved = await library.all()
+        #expect(saved.count == 2)
+        #expect(Set(saved.map(\.capturedAt)).count == 2)
     }
 
     @Test func liveFramesReachTheScreenWearingTheLook() async throws {
@@ -646,6 +729,55 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
         #expect(events.contains("audio on") && events.contains("audio off"))
         #expect(statuses.seen.contains(.recording))
         #expect(model.status == .ready)
+    }
+
+    private func pickUpHandmade() throws -> RecipeRevision {
+        let revision = try RecipeRevision(Data(contentsOf: fixture("gumdrop.json")))
+        let made = HandmadeCamera(id: revision.id, json: String(decoding: revision.data, as: UTF8.self), name: "Gumdrop", illustration: nil)
+        model.installHandmade([try made.spec()], pickingUp: "workshop." + revision.id)
+        try #require(model.camera.workshopRevision?.id == revision.id)
+        return revision
+    }
+
+    @Test func holdingAHandmadeShutterRecordsAVideoThatKeepsItsCamera() async throws {
+        let revision = try pickUpHandmade()
+        await model.appear()
+        model.shutterDown()
+        for _ in 0..<200 where model.status != .recording { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(model.status == .recording)
+        try await sendRecordedFrame()
+        await model.shutterUp()
+        let clip = try #require(await library.all().first)
+        #expect(clip.isVideo)
+        #expect(clip.handmade?.name == (try WorkshopRecipe(json: revision.data).name))
+        let size = await recorder.size
+        #expect(max(size.width, size.height) > 600)
+        #expect(Int(size.width) % 2 == 0 && Int(size.height) % 2 == 0)
+        // And it survives a relaunch, and goes into a backup like any other clip.
+        #expect(await PhotoLibrary(directory: directory).all().first?.workshopData == revision.data)
+    }
+
+    @Test(arguments: [false, true])
+    func recStartsAVideoAndEitherControlEndsIt(withShutter: Bool) async throws {
+        _ = try pickUpHandmade()
+        await model.appear()
+        await model.toggleRecording()
+        try #require(model.status == .recording)
+        try await sendRecordedFrame()
+        #expect(model.status == .recording)
+        if withShutter {
+            model.shutterDown()
+            await model.shutterUp()
+        } else { await model.toggleRecording() }
+        for _ in 0..<200 where model.status != .ready { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(await recorder.finished)
+        let all = await library.all()
+        #expect(all.count == 1 && all.first?.isVideo == true)
+        // The next press is an ordinary photo again.
+        model.shutterDown()
+        await model.shutterUp()
+        #expect(await library.all().count == 2)
+        #expect(await library.all().filter(\.isVideo).count == 1)
     }
 
     @Test func aDelayedFlipErrorCannotStrandAnOpenRecording() async throws {

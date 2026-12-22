@@ -101,6 +101,8 @@ struct TidyView: View {
                 save(removing: pending, keeping: keeperToSave)
             }
             Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("You can recover these items in Recently Deleted for 30 days.")
         }
     }
 

@@ -40,7 +40,7 @@
 	<key>NSMotionUsageDescription</key>
 	<string>HandMeDown tilts the camera in your hand as you move the phone.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>HandMeDown saves finished pictures and videos to your library.</string>
+	<string>HandMeDown adds the originals, finished prints and videos you choose to Photos.</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UIRequiresFullScreen</key>

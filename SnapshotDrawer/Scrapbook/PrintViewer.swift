@@ -255,6 +255,8 @@ struct PrintViewer: View {
                 }
             }
             Button("Cancel", role: .cancel) { }
+        } message: { _ in
+            Text("You can recover these items in Recently Deleted for 30 days.")
         }
     }
 

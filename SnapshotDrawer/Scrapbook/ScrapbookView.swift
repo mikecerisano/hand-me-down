@@ -41,6 +41,9 @@ struct ScrapbookView: View {
     @State private var showingTidy = false
     /// The camera bag and shelf: which cameras are carried, and how each is set up.
     @State private var showingBag = false
+    @AppStorage("drawer.protectionOffered.v1") private var protectionOffered = false
+    @State private var showingProtection = false
+    @State private var welcomeProtection = false
     @State private var showingCredits = UserDefaults.standard.bool(forKey: "aboutFirst")
     @State private var solo: PhotoRecord?
     @State private var presentedSolo: Set<UUID> = []
@@ -119,8 +122,26 @@ struct ScrapbookView: View {
         }
     }
 
+    private var canOfferProtection: Bool {
+        !protectionOffered && PhotoLibrary.scratchDirectory == nil && model.loadState == .ready &&
+        solo == nil && selected == nil && !selecting && !showingBag && !showingPicker && !showingTidy &&
+        !showingCredits && !showingProtection && turnedUp == nil && !confirmingBin && held == nil &&
+        model.storageError == nil && trial.workshop.session == nil
+    }
+
     var body: some View {
         desk
+        .task(id: canOfferProtection) {
+            guard canOfferProtection else { return }
+            do { try await Task.sleep(for: .milliseconds(700)) } catch { return }
+            guard !Task.isCancelled, canOfferProtection else { return }
+            welcomeProtection = true
+            showingProtection = true
+        }
+        .sheet(isPresented: $showingProtection) {
+            DrawerProtectionSheet(library: model.library, count: model.records.count, welcome: welcomeProtection)
+                .onAppear { protectionOffered = true }
+        }
         .alert(binQuestion, isPresented: $confirmingBin) {
             Button(binAnswer, role: .destructive) {
                 let chosen = binning
@@ -139,6 +160,8 @@ struct ScrapbookView: View {
                 }
             }
             Button("Cancel", role: .cancel) { binOne = nil }
+        } message: {
+            Text("You can recover these items in Recently Deleted for 30 days.")
         }
         .task(id: model.tidyCandidates, priority: .background) {
             await model.tidy()
@@ -397,7 +420,7 @@ struct ScrapbookView: View {
         .onChange(of: model.soloArrival?.id) { _, id in
             // Decided once per look at the desk: later arrivals while one is being shown join the grid as usual.
             guard let id else { return }
-            if selecting || selected != nil || showingBag || showingTidy || showingCredits || showingPicker ||
+            if selecting || selected != nil || showingBag || showingTidy || showingCredits || showingPicker || showingProtection ||
                 turnedUp != nil || held != nil || confirmingBin || model.storageError != nil || trial.workshop.session != nil {
                 // Never start a player underneath another print, sheet or camera bag.
                 model.settled(id)
@@ -669,9 +692,17 @@ struct ScrapbookView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Print pictures from Photos")
-        Button("ABOUT") { showingCredits = true }
-            .buttonStyle(LabelTape(size: 11, lean: -1))
-            .accessibilityLabel("About and credits")
+        Menu {
+            Button("Backups & Photos", systemImage: "icloud") {
+                welcomeProtection = false
+                showingProtection = true
+            }
+            Button("About and credits", systemImage: "info.circle") { showingCredits = true }
+        } label: {
+            Text(DrawerProtection.shared.needsAttention ? "MORE !" : "MORE")
+                .modifier(Taped(tape: DrawerProtection.shared.needsAttention ? .red : .blue, size: 11, lean: -1))
+        }
+        .accessibilityLabel("More, backups, Photos and credits")
     }
 
     /// The name, the count, and a strip of labels for looking at one camera's pictures at a time.
@@ -951,7 +982,7 @@ struct PrintCard: View {
                 if showsLookBadge {
                     // Let the badge straddle the photo and its paper margin.
                     if record.lookID == record.cameraID, let custom = record.handmade {
-                        Text(custom.name).modifier(Taped(tape: .blue,size:11,lean:-1)).offset(x:-3,y:11)
+                        HandmadeLookBadge(record: record, name: custom.name).offset(x:-3,y:11)
                     } else {
                         CameraLookBadge(camera: CameraCatalog.camera(id: record.lookID)).offset(x:-3,y:11)
                     }

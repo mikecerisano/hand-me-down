@@ -36,7 +36,11 @@ actor MovieWriter: MovieRecording {
         guard writer == nil, !FileManager.default.fileExists(atPath: url.path) else {
             throw MovieError.cannotWrite
         }
-        writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        // Finish the file in short pieces. If the app is killed mid-recording,
+        // everything up to the last piece still opens.
+        writer.movieFragmentInterval = CMTime(seconds: 2, preferredTimescale: 600)
+        self.writer = writer
         first = nil
         last = nil
         lastAudio = nil

@@ -209,6 +209,31 @@ import Testing
         #expect(throws: WorkshopRecipe.Failure.self) { try revision() }
     }
 
+    @Test func videoGrainMovesButThePictureDoesNot() throws {
+        var row = try #require(JSONSerialization.jsonObject(with: gumdrop().data) as? [String:Any])
+        row["grain"] = 80
+        let grainy = try WorkshopRecipe(json: JSONSerialization.data(withJSONObject: row))
+        row["grain"] = 0
+        let clean = try WorkshopRecipe(json: JSONSerialization.data(withJSONObject: row))
+        let w = 640, h = 480
+        var pixels = [UInt8](repeating: 120, count: 4*w*h)
+        for i in 0..<w*h { pixels[i*4] = UInt8(i % w * 255 / w); pixels[i*4+3] = 255 }
+        let print = try WorkshopPrint(rgba: pixels, width: w, height: h)
+        #expect(print.render(grainy, drift: 48_271) != print.render(grainy))
+        #expect(print.render(clean, drift: 48_271) == print.render(clean))
+    }
+
+    @MainActor @Test func aPrintShowsItsHandmadeCameraEvenAfterItLeavesTheBag() async throws {
+        let revision = try gumdrop()
+        var record = PhotoRecord(id: UUID(), capturedAt: .now, cameraID: "workshop." + revision.id, lookID: "workshop." + revision.id,
+                                 flashFired: false, dateStampOn: false, originalFilename: "a.heic")
+        #expect(await HandmadeThumbnails.load(record) == nil)
+        record.workshopData = revision.data
+        let picture = try #require(await HandmadeThumbnails.load(record))
+        #expect(abs(picture.size.width / picture.size.height - 1200.0 / 790) < 0.03)
+        #expect(HandmadeThumbnails.cached(record.cameraID) === picture)
+    }
+
     @Test func finderGrainDoesNotLeakBetweenRecipes() throws {
         let source = try gumdrop()
         var row = try #require(JSONSerialization.jsonObject(with: source.data) as? [String:Any])

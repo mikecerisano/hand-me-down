@@ -319,7 +319,8 @@ import Testing
         try Data("not a picture".utf8).write(to: folder.appending(path: "notes.txt"))
 
         let library = PhotoLibrary(directory: tempDirectory())
-        #expect(await LockScreenShots.take(from: folder, into: library))
+        // Both pictures come in, but an unknown file means the folder is never reported as finished.
+        #expect(await !LockScreenShots.take(from: folder, into: library))
         let kept = await library.all()
         #expect(kept.count == 2)
         #expect(kept.allSatisfy { $0.cameraID == "pink-compact" })

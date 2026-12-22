@@ -68,6 +68,55 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: file.path))
     }
 
+    /// The app can be killed at any moment. Whatever was on disk then must still open.
+    @Test func aRecordingCutOffPartwayIsRecovered() async throws {
+        let dir = tempDirectory(), later = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir); try? FileManager.default.removeItem(at: later) }
+        let library = PhotoLibrary(directory: dir)
+        let file = try await library.reserveMovie(cameraID: "camcorder", capturedAt: .now)
+        let writer = MovieWriter()
+        try await writer.start(url: file)
+        let picture = frame(0.4)
+        for i in 0..<240 {
+            let time = CMTime(value: Int64(i), timescale: 30)
+            await writer.append(picture, at: time, to: file)
+            await writer.appendAudio(try tone(at: time), to: file)
+        }
+        try await Task.sleep(for: .seconds(1))
+        // Copy the unfinished file and its ticket: this is what a killed app leaves behind.
+        try FileManager.default.createDirectory(at: later, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: dir.appending(path: "Recordings"), to: later.appending(path: "Recordings"))
+        _ = try await writer.finish()
+        let relaunched = PhotoLibrary(directory: later)
+        try await relaunched.finishPendingSaves()
+        let record = try #require(await relaunched.all().first)
+        #expect((record.duration ?? 0) > 2)
+    }
+
+    @Test func onlyOldRecordingsWithNoMovieInThemAreCleared() async throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let folder = dir.appending(path: "Recordings")
+        for age in [0.0, 200_000] {
+            let file = try await PhotoLibrary(directory: dir).reserveMovie(cameraID: "camcorder", capturedAt: .now - age)
+            try Data([1, 2]).write(to: file)
+        }
+        try await PhotoLibrary(directory: dir).finishPendingSaves()
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 2)
+    }
+
+    @Test func aDeadRecordingEventuallyReleasesItsLockScreenSession() async throws {
+        let session = tempDirectory(), dest = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: session); try? FileManager.default.removeItem(at: dest) }
+        let theirs = PhotoLibrary(directory: session.appending(path: "Library"))
+        let file = try await theirs.reserveMovie(cameraID: "camcorder", capturedAt: .now - 200_000)
+        try Data([1, 2]).write(to: file)
+        for url in [file, file.deletingPathExtension().appendingPathExtension("json")] {
+            try FileManager.default.setAttributes([.modificationDate: Date.now - 200_000], ofItemAtPath: url.path)
+        }
+        #expect(await LockScreenShots.take(from: session, into: PhotoLibrary(directory: dest), invalidate: {}))
+    }
+
     private func frame(_ level: CGFloat, width: Int = 320, height: Int = 240) -> CGImage {
         let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                 space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!

@@ -54,7 +54,6 @@ struct CarriedWorkshopBody: View {
     @State private var shell: WorkshopShell?
     @State private var failed = false
     @State private var attempt = 0
-    @State private var videoNotice = false
 
     var body: some View {
         GeometryReader { box in
@@ -63,10 +62,20 @@ struct CarriedWorkshopBody: View {
                 WorkshopFace(shell: shell, scale: scale, flash: current && model.flashOn,
                              grid: current && model.showsGrid, timer: model.timerRemaining != nil,
                              front: model.isFront, focusLocked: model.focusLocked,
-                             canShoot: current && (!model.captureInProgress || model.timerRemaining != nil),
+                             // The finger is still on the shutter while a video starts and runs.
+                             canShoot: current && model.status != .saving,
                              playLabel: "Review last picture", shutterValue: shell.recipe.name,
-                             pressShutter: { Task { await model.shutter() } }, activate: activate,
-                             controlsDisabled: { _ in !current || !model.canSwipeCamera }) {
+                             pressShutter: {
+                                 // A very quick tap can finish without ever reporting "down".
+                                 if !model.shutterPressIsBeingHandled { Task { await model.shutter() } }
+                             }, activate: activate,
+                             controlsDisabled: { _ in !current || !model.canSwipeCamera },
+                             recording: current && model.status == .recording,
+                             canRecord: current && (model.canSwipeCamera || model.status == .recording),
+                             holdShutter: { down in
+                                 guard current else { return }
+                                 if down { model.shutterDown() } else { Task { await model.shutterUp() } }
+                             }) {
                     LiveScreen(model: model, unit: 6 * scale,
                                style: ScreenStyle(logo: shell.recipe.name, tagline: "", badge: ""), bare: true)
                 }
@@ -94,9 +103,6 @@ struct CarriedWorkshopBody: View {
             }
             catch { if !Task.isCancelled { failed = true } }
         }
-        .alert("Workshop cameras take still photos", isPresented: $videoNotice) {
-            Button("OK", role: .cancel) {}
-        }
     }
 
     private func activate(_ name: String) {
@@ -111,7 +117,7 @@ struct CarriedWorkshopBody: View {
         case "Play": Task { await model.reviewLast() }
         case "Wide": model.zoom = max(1, model.zoom - 0.5)
         case "Tele": model.zoom = min(4, model.zoom + 0.5)
-        case "Record": videoNotice = true
+        case "Record": Task { await model.toggleRecording() }
         default: break
         }
     }

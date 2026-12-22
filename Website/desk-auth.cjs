@@ -8,7 +8,7 @@ const rpID=local?'localhost':'handmedown.camera';
 const origin=local?'http://localhost:18746':'https://handmedown.camera';
 const equal=(a,b)=>a.length===b.length&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
 
-module.exports=({read,change,sha,error})=>{
+module.exports=({read,change,sha,error,address})=>{
   const denied=()=>error(401,'Sign in again to open the review desk.');
   const failed=()=>error(400,'Couldn’t verify this passkey. Try again or use the password.');
   const hash=()=>{
@@ -21,6 +21,25 @@ module.exports=({read,change,sha,error})=>{
   const file=()=>'desk/keys-v1-'+sign('desk-store')+'.json';
   const bearer=req=>/^Bearer ([^\s]+)$/.exec(req.headers.authorization||'')?.[1]||'';
   const password=req=>equal(sha(bearer(req)),hash())&&!!bearer(req);
+  // Count the attempt before checking it, so a burst of parallel guesses can't
+  // get ahead of the limit. Passkeys don't come through here and keep working.
+  const attempts='desk/attempts-v1.json',span=900000;
+  async function passwordAllowed(req){
+    const bucket=sign('desk-attempt|'+address(req)).slice(0,24),now=Date.now();
+    await change(data=>{
+      data.rates=data.rates.filter(r=>r.at>now-span);
+      if(data.rates.length>=60||data.rates.filter(r=>r.bucket===bucket).length>=8)
+        error(429,'Too many tries. Wait 15 minutes or use a passkey.');
+      data.rates.push({at:now,bucket});
+      return {value:true};
+    },attempts);
+    if(!password(req))return false;
+    await change(data=>{
+      data.rates=data.rates.filter(r=>r.bucket!==bucket);
+      return {value:true};
+    },attempts);
+    return true;
+  }
   const active=(data,req)=>data.sessions?.find(s=>s.digest===sha(bearer(req))&&s.until>Date.now());
   const describe=data=>data.items.map(({id,created})=>({id,created}));
   function grant(data,method){
@@ -30,8 +49,13 @@ module.exports=({read,change,sha,error})=>{
     return {value:{access,until:session.until,method,keys:method==='password'?describe(data):[]}};
   }
   async function authorize(req){
-    if(password(req))return; // Preserve old password-only clients.
-    if(!bearer(req).startsWith('desk.')||!active((await read(file())).data,req))denied();
+    const key=bearer(req);
+    if(!key)denied();
+    if(!key.startsWith('desk.')){
+      if(!await passwordAllowed(req))denied(); // Preserve old password-only clients.
+      return;
+    }
+    if(!active((await read(file())).data,req))denied();
   }
   function manager(data,req){
     const session=active(data,req);
@@ -53,7 +77,7 @@ module.exports=({read,change,sha,error})=>{
   }
   async function handle(req,b){
     if(b.action==='deskPassword'){
-      if(!password(req))error(401,'Check your Workshop password and try again.');
+      if(!bearer(req)||!await passwordAllowed(req))error(401,'Check your Workshop password and try again.');
       return change(data=>grant(data,'password'),file());
     }
     if(b.action==='deskLogout'){

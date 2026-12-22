@@ -344,6 +344,52 @@ final class WorkshopUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["PIXIE P80"].waitForExistence(timeout: 10))
     }
 
+    func testHandmadeCameraFilmsAndShowsItselfOnThePrint() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-library", UUID().uuidString, "-camera", "pink-compact",
+                               "-hinge", "absent", "-padDrawer", "YES", "-bagFirst", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        tap(app.buttons["open-workshop"], timeout: 25)
+        tap(control(app, "Parts"), timeout: 30)
+        tap(control(app, "Add parts"))
+        tap(control(app, "+ Record"))
+        tap(app.buttons["Add to bag"].firstMatch, timeout: 30)
+        tap(control(app, "‹ Bag"))
+        tap(app.buttons["Shelve Rink Rat 98"])
+        tap(app.buttons["Use Rink Rat 98"])
+        expectLive(app)
+        let shutter = app.buttons["workshop-shutter"]
+        shutter.press(forDuration: 5)
+        XCTAssertTrue(shutter.wait(for: \.isEnabled, toEqual: true, timeout: 12))
+        let record = app.buttons["workshop-record"]
+        photo("After holding the shutter")
+        // A message about the microphone gives the finder back after a moment.
+        XCTAssertTrue(record.wait(for: \.isEnabled, toEqual: true, timeout: 12))
+        tap(record)
+        XCTAssertTrue(record.wait(for: \.label, toEqual: "Stop video", timeout: 8))
+        Thread.sleep(forTimeInterval: 3)
+        photo("REC on a handmade camera")
+        tap(record)
+        XCTAssertTrue(record.wait(for: \.label, toEqual: "Record video", timeout: 12))
+        XCTAssertTrue(record.wait(for: \.isEnabled, toEqual: true, timeout: 12))
+        tap(shutter)
+        Thread.sleep(forTimeInterval: 2)
+        tap(app.buttons["Open the drawer"])
+        if app.buttons["DONE"].waitForExistence(timeout: 4) { app.buttons["DONE"].tap() }
+        let videos = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Video taken'"))
+        XCTAssertTrue(videos.firstMatch.waitForExistence(timeout: 15))
+        XCTAssertEqual(videos.count, 2)
+        photo("Handmade clips in the drawer")
+        let still = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Photo taken'")).firstMatch
+        tap(still)
+        let badge = app.images["Camera look: Rink Rat 98"]
+        XCTAssertTrue(badge.waitForExistence(timeout: 15))
+        Thread.sleep(forTimeInterval: 2)
+        photo("Handmade camera on its print")
+    }
+
     func testSavedCameraInClosedDuoRotation() {
         continueAfterFailure = false
         let app = XCUIApplication()

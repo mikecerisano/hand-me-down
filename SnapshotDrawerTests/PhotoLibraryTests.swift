@@ -521,6 +521,41 @@ private func addOne(_ library: PhotoLibrary, bytes: [UInt8] = [1, 2, 3], at date
 }
 
 @Suite struct CaptureRecoveryTests {
+    @Test func aLateFirstShotImportsWithoutAnotherFolderNotification() async throws {
+        let folder = tempDirectory(), destination = tempDirectory(), other = tempDirectory()
+        defer {
+            for url in [folder, destination, other] { try? FileManager.default.removeItem(at: url) }
+        }
+        let drawer = PhotoLibrary(directory: destination)
+        let ready = try await addOne(PhotoLibrary(directory: other.appending(path: "Library")))
+        var released = [URL]()
+        var late: PhotoRecord?
+        await LockScreenShots.importBatch([folder, other], into: drawer, pause: {
+            #expect(released == [other])
+            late = try await addOne(PhotoLibrary(directory: folder.appending(path: "Library")), bytes: [3, 9])
+        }, invalidate: { released.append($0) })
+        #expect(released == [other, folder])
+        let shot = try #require(late)
+        let reopened = PhotoLibrary(directory: destination)
+        let rows = try await reopened.checkedRecords()
+        #expect(rows.count == 2 && Set(rows.map(\.id)) == [ready.id, shot.id])
+        #expect(try Data(contentsOf: await reopened.originalURL(for: shot)) == Data([3, 9]))
+    }
+
+    @Test func anEmptySessionWaitsForAWriteButCanEventuallyRetire() async throws {
+        let folder = tempDirectory(), destination = tempDirectory()
+        defer {
+            for url in [folder, destination] { try? FileManager.default.removeItem(at: url) }
+        }
+        let drawer = PhotoLibrary(directory: destination)
+        var retries = 0
+        await LockScreenShots.importBatch([folder], into: drawer, pause: { retries += 1 },
+                                        invalidate: { _ in Issue.record("Released too early") })
+        #expect(retries == 1)
+        try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(-7200)], ofItemAtPath: folder.path)
+        #expect(await LockScreenShots.take(from: folder, into: drawer, invalidate: {}))
+    }
+
     @Test func delayedCropAndSliderChangesMergeAndUndoIndependently() async throws {
         let folder = tempDirectory()
         defer { try? FileManager.default.removeItem(at: folder) }
