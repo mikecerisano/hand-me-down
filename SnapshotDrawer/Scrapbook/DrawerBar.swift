@@ -42,7 +42,7 @@ struct DrawerBar: View {
             fitted(selecting: false, undoing: false).hidden()
             VStack(spacing: 0) {
                 // UNDO DELETE stays much longer for VoiceOver: too long to take the place of anything.
-                let below = !wide && voiceOver && undo != nil && !selecting && hasPrints
+                let below = !wide && voiceOver && undo != nil && !selecting
                 fitted(selecting: selecting, undoing: undo != nil && !below)
                 if below { HStack { Spacer(minLength: 0); undoLabel } }
             }
@@ -101,10 +101,13 @@ struct DrawerBar: View {
 
     @ViewBuilder private func right(selecting: Bool, undoing: Bool, bag: Bool, clear: Bool = true) -> some View {
         if selecting {
-            if undoing, wide { undoLabel }
-            Button(allPicked ? "PICK NONE" : "PICK ALL") { press(.pickAll) }
-                .buttonStyle(LabelTape(tape: .blue, size: size, lean: -0.6))
-                .accessibilityLabel(allPicked ? "Pick none" : "Pick everything shown")
+            // Deleting what was picked leaves nothing picked, so on a narrow screen the undo can stand in for PICK ALL.
+            if undoing { undoLabel }
+            if wide || !undoing {
+                Button(allPicked ? "PICK NONE" : "PICK ALL") { press(.pickAll) }
+                    .buttonStyle(LabelTape(tape: .blue, size: size, lean: -0.6))
+                    .accessibilityLabel(allPicked ? "Pick none" : "Pick everything shown")
+            }
         } else if wide {
             // What comes and goes is at the inner end, so nothing else moves.
             if undoing { undoLabel } else if hasTidy, hasPrints { tidy }
@@ -125,7 +128,7 @@ struct DrawerBar: View {
             if clears, clear { everything(short: !bag) } else if bag { bagLabel("BAG") }
             more(bag: clears || !bag, clear: clears && !clear)
         }
-        if hasPrints { select(selecting) }
+        if hasPrints || selecting { select(selecting) }
     }
 
     private func select(_ selecting: Bool) -> some View {

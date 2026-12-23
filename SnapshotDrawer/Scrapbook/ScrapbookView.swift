@@ -586,6 +586,8 @@ struct ScrapbookView: View {
             .padding(.leading, 24).padding(.top, 14)
             .transition(.move(edge: .bottom).combined(with: .opacity))
             .accessibilityLabel("Something is lying in the drawer")
+            // Not while prints are in hand.
+            .allowsHitTesting(!trayIsUp).accessibilityHidden(trayIsUp)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -817,6 +819,13 @@ extension ScrapbookView {
             .onChange(of: room.width) {
                 guard ground.rest != nil else { return }
                 withAnimation(shelfMoving && !reduceMotion ? .snappy : nil) { scroller.scrollTo(Self.rest, anchor: .top) }
+            }
+            // A camera found above the newest prints must not move the older ones being looked at.
+            .onChange(of: findSpace) {
+                guard ground.stay() else { return }
+                var still = Transaction()
+                still.disablesAnimations = true
+                withTransaction(still) { scroller.scrollTo(Self.rest, anchor: .top) }
             }
             .scrollDisabled(sweep != nil)
             .task(id: trip) { await go(with: scroller) }

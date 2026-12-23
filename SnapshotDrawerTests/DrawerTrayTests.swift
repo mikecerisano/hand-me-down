@@ -152,6 +152,7 @@ import Testing
                 for (name, changed) in [("picking", bar(width, type: type) { $0.selecting = true }),
                                         ("undoing", bar(width, type: type) { $0.undo = undo }),
                                         ("one camera", bar(width, type: type) { $0.showing?.camera = "toy" }),
+                                        ("picking and undoing", bar(width, type: type) { $0.selecting = true; $0.undo = undo }),
                                         ("tidy", bar(width, type: type) { $0.hasTidy = true })] {
                     #expect(abs(changed.height - still.height) < 0.5, "\(name) \(width) \(type): \(still.height) to \(changed.height)")
                     #expect(changed.width <= width + 0.5, "\(name) \(width) \(type)")

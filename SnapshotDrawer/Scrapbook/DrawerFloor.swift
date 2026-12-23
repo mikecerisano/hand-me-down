@@ -70,6 +70,13 @@ import UIKit
         viewport.origin.y = top
     }
 
+    /// Something above the prints has come or gone. False at the top, where it is meant to be seen.
+    func stay() -> Bool {
+        guard viewport.minY > 1 else { return false }
+        rest = viewport.minY
+        return true
+    }
+
     /// Where on the wood fingers came down.
     func place(ofPinch start: CGPoint) -> CGPoint {
         CGPoint(x: start.x + pinchCorner.x - woodCorner.x, y: start.y + pinchCorner.y - woodCorner.y)
