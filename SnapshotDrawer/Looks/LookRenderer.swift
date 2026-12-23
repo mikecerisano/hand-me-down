@@ -22,20 +22,29 @@ struct LookRenderer: Sendable {
 
     enum Development: Equatable, Sendable {
         case standard
+        /// How the first pack cameras were matched to their finders. Prints made then keep it.
         case pack(flash: Bool, light: FinderLight?)
+        /// Exposed to match what the finder showed. `quiet` takes the sensor's own noise out first.
+        case finder(FinderLight, quiet: Bool)
 
         // A processed photo without a finder reading decodes identically
         // for every camera. Reuse it across the entire look sheet.
         func forSource(_ url: URL) -> Self {
-            if case .pack(_, nil) = self, !LookRenderer.rawExtensions.contains(url.pathExtension.lowercased()) {
-                return .standard
+            guard !LookRenderer.rawExtensions.contains(url.pathExtension.lowercased()) else { return self }
+            switch self {
+            case .pack(_, nil): return .standard
+            case .finder(let light, _): return light.levels.isEmpty ? .standard : .finder(light, quiet: false)
+            default: return self
             }
-            return self
         }
 
         func matchingFinder(_ developed: CIImage) -> CIImage {
-            guard case .pack(false, let reference?) = self,
-                  let light = FinderLight.measure(developed) else { return developed }
+            let reference: FinderLight
+            switch self {
+            case .pack(false, let light?), .finder(let light, _): reference = light
+            default: return developed
+            }
+            guard let light = FinderLight.measure(developed) else { return developed }
             let power = reference.power(matching: light)
             guard abs(power - 1) > 0.015 else { return developed }
             return developed.applyingFilter("CIGammaAdjust", parameters: ["inputPower": power])
@@ -63,6 +72,10 @@ struct LookRenderer: Sendable {
                     raw.exposure -= trim
                     raw.boostShadowAmount *= 1 - 0.42 * trim
                 }
+            case .finder(let light, let quiet):
+                raw.luminanceNoiseReductionAmount = quiet && raw.isLuminanceNoiseReductionSupported ? 0.42 : 0
+                raw.colorNoiseReductionAmount = quiet && raw.isColorNoiseReductionSupported ? 0.75 : 0
+                raw.exposure += Self.stops(for: raw, at: url, matching: light)
             }
             if let longEdge {
                 let native = max(raw.nativeSize.width, raw.nativeSize.height)
@@ -71,6 +84,8 @@ struct LookRenderer: Sendable {
             if let image = raw.outputImage,
                let rendered = Self.developing.createCGImage(image, from: image.extent.integral, format: .RGBA8,
                                                             colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!) {
+                // A photo exposed to match needs no curve on top.
+                if case .finder = development { return CIImage(cgImage: rendered) }
                 return development.matchingFinder(CIImage(cgImage: rendered))
             }
         }
@@ -78,6 +93,40 @@ struct LookRenderer: Sendable {
             throw RenderError.unreadableOriginal
         }
         return development.matchingFinder(image)
+    }
+
+    /// How far a RAW may be moved to meet its finder, in stops. Every photo measured needed between a quarter
+    /// and one and a quarter less, so a scene that changed as the shutter went cannot throw one far out.
+    static let reach: ClosedRange<Float> = -1.5...0.25
+    /// What a photo needs when its finder was not read: the middle of those measured.
+    static let usualStops: Float = -0.85
+    private struct Solved: Hashable { let file: String; let light: FinderLight }
+    private static let solved = OSAllocatedUnfairLock(initialState: [Solved: Float]())
+
+    /// Tries a few exposures on a very small development, until its middle tones are as bright as the finder's.
+    /// Always at one small size, so a thumbnail and the saved print come out alike.
+    private static func stops(for raw: CIRAWFilter, at url: URL, matching light: FinderLight) -> Float {
+        guard light.levels.count == 5 else { return usualStops }
+        let key = Solved(file: url.lastPathComponent, light: light)
+        if let known = solved.withLock({ $0[key] }) { return known }
+        let exposure = raw.exposure, scale = raw.scaleFactor
+        defer { raw.exposure = exposure; raw.scaleFactor = scale }
+        raw.scaleFactor = 0.05
+        func middle(_ levels: [UInt8]) -> Int { levels[1...3].reduce(0) { $0 + Int($1) } }
+        let wanted = middle(light.levels)
+        var low = reach.lowerBound, high = reach.upperBound
+        for _ in 0..<6 {
+            let half = (low + high) / 2
+            raw.exposure = exposure + half
+            guard let image = raw.outputImage,
+                  let drawn = developing.createCGImage(image, from: image.extent.integral, format: .RGBA8,
+                                                       colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!),
+                  let got = FinderLight.measure(CIImage(cgImage: drawn)) else { return usualStops }
+            if middle(got.levels) > wanted { high = half } else { low = half }
+        }
+        let found = (low + high) / 2
+        solved.withLock { if $0.count > 4000 { $0.removeAll() }; $0[key] = found }
+        return found
     }
 
     /// The finished picture of a print, at the size it is saved.
@@ -91,7 +140,8 @@ struct LookRenderer: Sendable {
         let edits = (record.printLook as? WorkshopLook)?.applyingGate(record.edits) ?? record.edits ?? Edits()
         let framing = edits.framing
         let needed = longEdge * CGFloat(framing.zoom) * (framing.aspect == nil ? 1 : 1.4)
-        var picture = Self.apply(framing, to: try develop(originalAt: url, longEdge: needed))
+        var picture = Self.apply(framing, to: try develop(originalAt: url, longEdge: needed,
+                                                                development: record.renderRequest.plainDevelopment.forSource(url)))
         if shape.isFinite, shape > 0 {
             // A camera trims what the crop left about its middle.
             var gate = Edits()
@@ -291,8 +341,23 @@ struct LookRenderer: Sendable {
 
 /// Match the unfiltered sensor feed before the bag's light settings or a crop.
 /// Only five brightness readings survive the shutter. No image or colour data.
-struct FinderLight: Codable, Equatable, Sendable {
+struct FinderLight: Codable, Hashable, Sendable, CustomDebugStringConvertible {
+    /// Empty when the finder could not be read in time.
     let levels: [UInt8]
+    /// Set on photos taken since every camera has been matched by exposure. Without it, a print keeps the
+    /// brightness it was made with.
+    var match: Int? = nil
+
+    var solved: Bool { match != nil }
+    /// This reading, for a photo being taken now.
+    static func forCapture(_ image: CIImage?) -> FinderLight {
+        FinderLight(levels: image.flatMap { measure($0)?.levels } ?? [], match: 1)
+    }
+
+    /// Part of the name a finished print is kept under, so what is written for an old reading must not change.
+    var debugDescription: String {
+        "SnapshotDrawer.FinderLight(levels: \(levels)" + (match.map { ", match: \($0))" } ?? ")")
+    }
 
     static func measure(_ image: CIImage) -> FinderLight? {
         guard !image.extent.isEmpty, !image.extent.isInfinite else { return nil }

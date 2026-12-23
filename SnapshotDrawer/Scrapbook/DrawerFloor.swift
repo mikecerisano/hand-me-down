@@ -9,7 +9,7 @@ import UIKit
     var viewport = CGRect.zero
     /// The print last gone to. Until somebody scrolls, it is the one that stays put when shapes are learned.
     var keeping: UUID?
-    /// Where the top of the view has to be, now that newly learned shapes have moved the prints. Nil when
+    /// Where the top of the view has to be, now that newly learned shapes or a new width have moved the prints. Nil when
     /// nothing in view has moved.
     private(set) var rest: CGFloat?
     /// Corners of the wood and of the view a pinch is measured in, both on the screen.
@@ -28,7 +28,8 @@ import UIKit
         let same = self.layout === layout && revision == shapes.revision && self.scale == scale
         if same, size == dealt { return spread }
         var still: (id: UUID, below: CGFloat)?
-        if revision != shapes.revision {
+        // The cameras coming out, or the phone being turned, deals every row out again too.
+        if revision != shapes.revision || width != dealt.width {
             rest = nil
             if self.layout === layout { still = anchor }
         }

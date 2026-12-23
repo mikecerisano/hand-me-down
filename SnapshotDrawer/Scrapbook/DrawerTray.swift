@@ -136,8 +136,6 @@ struct DrawerTray: View {
     let message: String?
     let needsSettings: Bool
     let wide: Bool
-    /// Kept clear at each end for the phone's camera hole.
-    var ends: (leading: CGFloat, trailing: CGFloat) = (0, 0)
     /// Ends a save under way after the one in hand. Nil when there is nothing to stop.
     var stop: (() -> Void)? = nil
     /// Saves what an earlier save missed, when that was of other prints than these.
@@ -166,7 +164,7 @@ struct DrawerTray: View {
             }
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility3)
-        .padding(.leading, max(wide ? 24 : 10, ends.leading)).padding(.trailing, max(wide ? 24 : 10, ends.trailing))
+        .padding(.horizontal, wide ? 24 : 10)
         .padding(.top, 11).padding(.bottom, 10)
         .frame(maxWidth: .infinity)
         .background { front }

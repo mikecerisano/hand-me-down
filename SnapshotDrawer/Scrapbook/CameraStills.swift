@@ -177,3 +177,56 @@ struct CameraSitting: View {
             }
     }
 }
+
+/// Takes the cameras' pictures, out of sight under the wood, whether or not the cameras are out.
+struct CameraStillsTaker: View {
+    let wanted: [String]
+    let cameras: CameraModel?
+    /// Cameras are only built for their pictures while nothing else is going on.
+    let idle: Bool
+    /// Any print a handmade camera took. Its recipe is on the print.
+    let taken: (String) -> PhotoRecord?
+    /// The camera being built for its picture, one at a time.
+    @State private var sitting: String?
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        ZStack {
+            Color.clear
+            if idle, let sitting, let cameras, let spec = CameraCatalog.all.first(where: { $0.id == sitting }) {
+                CameraSitting(camera: spec, cameras: cameras, width: 80).id(sitting)
+            }
+        }
+        .allowsHitTesting(false).accessibilityHidden(true)
+        .task(id: wanted) { await CameraStills.shared.find(wanted) }
+        .task(id: Turn(idle: idle, cameras: wanted)) { await takePictures() }
+    }
+
+    private struct Turn: Equatable { let idle: Bool; let cameras: [String] }
+
+    /// Builds each camera that still needs its picture, one after another, with a breath between them so that
+    /// a touch or a closing phone is never kept waiting by more than the one in hand. Anything else going on
+    /// stops it, and it starts again once the drawer has lain still for a moment.
+    private func takePictures() async {
+        sitting = nil
+        guard idle else { return }
+        let stills = CameraStills.shared
+        func handmade(_ id: String) -> PhotoRecord? { id.hasPrefix("workshop.") ? taken(id) : nil }
+        let ids = wanted.filter { cameras != nil || $0.hasPrefix("workshop.") }
+        do {
+            try await Task.sleep(for: .seconds(1.5))
+            if !stills.searched { await stills.find(ids) }
+            while let id = stills.next(among: ids, handmade: { handmade($0) != nil }) {
+                try Task.checkCancellation()
+                if let record = handmade(id) {
+                    await stills.draw(record, scale: displayScale, inHand: cameras?.camera.id)
+                } else {
+                    sitting = id
+                    while stills.needs(id) { try await Task.sleep(for: .milliseconds(100)) }
+                    sitting = nil
+                }
+                try await Task.sleep(for: .milliseconds(400))
+            }
+        } catch { sitting = nil }
+    }
+}

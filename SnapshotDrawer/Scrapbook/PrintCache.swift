@@ -49,7 +49,7 @@ import SwiftUI
         let fill = record.shouldBalanceBacklight ? " fill" : ""
         // A local rebuild can change a prototype's treatment without
         // advancing the build number. Refresh the flash, grain and optics.
-        let recipe = PackCamera(rawValue: record.lookID) != nil ? " pack-6 \(String(describing: record.finderLight))" : (record.flashFired ? " flash-2" : "")
+        let recipe = PackCamera(rawValue: record.lookID) != nil || record.finderLight?.solved == true ? " pack-6 \(String(describing: record.finderLight))" : (record.flashFired ? " flash-2" : "")
         return "\(record.id.uuidString) \(record.lookID) \(String(describing: record.edits)) \(stamp) \(record.flashFired)\(fill)\(recipe)"
     }
 

@@ -22,10 +22,20 @@ struct RenderRequest: Sendable {
     var finderLight: FinderLight?
 
     func development(for look: any Look) -> LookRenderer.Development {
+        // A photo that carries its finder's brightness is made to match it, whichever camera prints it.
+        if !flashFired, let finderLight, finderLight.solved {
+            return .finder(finderLight, quiet: look is PackLook || look is WorkshopLook)
+        }
         // Handmade Bayer originals use the same finder-referenced development.
         // HEIC shots have no Workshop meter reading and keep their own processing.
         guard look is PackLook || look is WorkshopLook else { return .standard }
         return .pack(flash: flashFired, light: flashFired ? nil : finderLight)
+    }
+
+    /// The photo with no look on it, as bright as its finder was.
+    var plainDevelopment: LookRenderer.Development {
+        guard !flashFired, let finderLight, finderLight.solved else { return .standard }
+        return .finder(finderLight, quiet: false)
     }
 
     /// For cameras made of big square pixels the look is their coarseness: lighter means finer pixels.

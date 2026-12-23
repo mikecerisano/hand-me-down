@@ -515,9 +515,10 @@ struct WorkshopCapture: View {
                         Feedback.released()
                     }
                     var light: FinderLight?
-                    if original.fileExtension == "dng", fresh, let sample {
+                    if original.fileExtension == "dng", !original.flashFired {
+                        let shown = fresh ? sample?.frame : nil
                         light = await Task.detached(priority: .userInitiated) {
-                            FinderLight.measure(sample.frame.image)
+                            FinderLight.forCapture(shown?.image)
                         }.value
                     }
                     pending = (original, when, light)

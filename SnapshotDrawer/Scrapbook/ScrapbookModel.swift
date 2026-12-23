@@ -1048,7 +1048,13 @@ final class PrintPile: Sendable {
         let changes: [DrawerChange]
         /// On their way back now, which takes a while for a drawer full.
         var working = false
-        var label: String { working ? "PUTTING BACK…" : changes.count == 1 ? "UNDO DELETE" : "UNDO DELETE \(changes.count)" }
+        var label: String { label(short: false) }
+        /// An upright phone has no room for the number after both words.
+        func label(short: Bool) -> String {
+            if working { return short ? "UNDOING…" : "PUTTING BACK…" }
+            return changes.count == 1 ? "UNDO DELETE" : short ? "UNDO \(changes.count)" : "UNDO DELETE \(changes.count)"
+        }
+        var spoken: String { working ? "Putting back" : changes.count == 1 ? "Undo delete" : "Undo delete, \(changes.count) prints" }
     }
     private(set) var putBackOffer: PutBackOffer?
     @ObservationIgnored var putBackTime = Duration.seconds(8)

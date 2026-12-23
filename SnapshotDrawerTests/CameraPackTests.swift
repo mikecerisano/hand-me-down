@@ -747,9 +747,9 @@ extension CameraPackTests {
         let records = try await reopened.checkedRecords()
         let saved = try #require(records.first { $0.cameraID == id })
         let light = try #require(saved.renderRequest.finderLight)
-        #expect(light == FinderLight.measure(grey))
+        #expect(light == FinderLight.forCapture(grey))
         #expect(records.count == 2)
-        #expect(records.first { $0.cameraID != id }?.finderLight == nil)
+        #expect(records.first { $0.cameraID != id }?.finderLight?.levels == [], "the last finder's reading is not this one's")
         let original = await reopened.originalURL(for: saved)
         #expect(try Data(contentsOf: original) == Data(contentsOf: fixture("portrait.dng")))
     }

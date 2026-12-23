@@ -9,18 +9,7 @@ struct DrawerRail: View {
     let filter: String?
     let starredOnly: Bool
     let upright: Bool
-    let cameras: CameraModel?
-    /// Cameras are only built for their pictures while nothing else is going on.
-    let idle: Bool
-    /// Put away to a strip with one label on it. Only the one down the side can be.
-    var tucked = false
-    /// Any print a handmade camera took. Its recipe is on the print.
-    let taken: (String) -> PhotoRecord?
     let choose: (_ camera: String?, _ starredOnly: Bool) -> Void
-    var tuck: () -> Void = {}
-    /// The camera being built for its picture, one at a time.
-    @State private var sitting: String?
-    @Environment(\.displayScale) private var displayScale
     static let topRoom: CGFloat = 10, bottomRoom: CGFloat = 22
 
     private var narrowed: Bool { filter != nil || starredOnly }
@@ -29,27 +18,13 @@ struct DrawerRail: View {
     var body: some View {
         Group {
             if upright {
-                GeometryReader { room in
-                    Group {
-                        if tucked { strip } else {
-                            VStack(spacing: 0) {
-                                Button("‹ HIDE", action: tuck).buttonStyle(LabelTape(size: 11, lean: -0.6))
-                                    .accessibilityLabel("Hide the cameras").accessibilityInputLabels(["Hide", "Hide the cameras"])
-                                ScrollView(.vertical, showsIndicators: false) {
-                                    VStack(spacing: 8) { cells }
-                                        .padding(.top, Self.topRoom).padding(.bottom, Self.bottomRoom)
-                                        .frame(maxWidth: .infinity)
-                                }
-                                .mask(RailFade(upright: true))
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                    // Only the Duo has its camera in the glass here. An iPhone's island stays in the margin.
-                    .padding(.top, DrawerRoom.clearance(hole: Device.hasHinge ? room.cameraHole : nil, assumed: Device.hasHinge))
-                    .padding(.bottom, DrawerRoom.rise(hole: Device.hasHinge ? room.cameraHole : nil, height: room.size.height))
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 8) { cells }
+                        .padding(.top, Self.topRoom).padding(.bottom, Self.bottomRoom)
+                        .frame(maxWidth: .infinity)
                 }
-                .frame(width: DrawerRoom.side(tucked: tucked, hinge: Device.hasHinge))
+                .mask(RailFade(upright: true))
+                .frame(width: DrawerRoom.side)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) { cells }
@@ -65,56 +40,6 @@ struct DrawerRail: View {
         .background { trough }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Cameras")
-        .task(id: filters.map(\.id)) { await CameraStills.shared.find(filters.map(\.id)) }
-        .task(id: Turn(idle: idle && !tucked, cameras: filters.map(\.id))) { await takePictures() }
-    }
-
-    /// What is left out when the cameras are put away: the way back to them, and out of whatever was chosen.
-    private var strip: some View {
-        VStack(spacing: 14) {
-            Button(action: tuck) {
-                Text("CAMERAS").modifier(Taped(tape: narrowed ? .green : .black, size: 12))
-                    .fixedSize().rotationEffect(.degrees(-90))
-                    .frame(width: 44, height: 112)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Show the cameras").accessibilityInputLabels(["Cameras", "Show the cameras"])
-            if narrowed {
-                Button("ALL") { choose(nil, false) }.buttonStyle(LabelTape(size: 12))
-                    .accessibilityLabel("Show everything")
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.top, Self.topRoom)
-    }
-
-    private struct Turn: Equatable { let idle: Bool; let cameras: [String] }
-
-    /// Builds each camera that still needs its picture, one after another, with a breath between them so that
-    /// a touch or a closing phone is never kept waiting by more than the one in hand. Anything else going on
-    /// stops it, and it starts again once the drawer has lain still for a moment.
-    private func takePictures() async {
-        sitting = nil
-        guard idle, !tucked else { return }
-        let stills = CameraStills.shared
-        func handmade(_ id: String) -> PhotoRecord? { id.hasPrefix("workshop.") ? taken(id) : nil }
-        let ids = filters.map(\.id).filter { cameras != nil || $0.hasPrefix("workshop.") }
-        do {
-            try await Task.sleep(for: .seconds(1.5))
-            if !stills.searched { await stills.find(ids) }
-            while let id = stills.next(among: ids, handmade: { handmade($0) != nil }) {
-                try Task.checkCancellation()
-                if let record = handmade(id) {
-                    await stills.draw(record, scale: displayScale, inHand: cameras?.camera.id)
-                } else {
-                    sitting = id
-                    while stills.needs(id) { try await Task.sleep(for: .milliseconds(100)) }
-                    sitting = nil
-                }
-                try await Task.sleep(for: .milliseconds(400))
-            }
-        } catch { sitting = nil }
     }
 
     /// The wood behind the title and the compartment under it.
@@ -133,7 +58,7 @@ struct DrawerRail: View {
                 .frame(width: upright ? 6 : nil, height: upright ? nil : 5)
                 .shadow(color: .black.opacity(0.4), radius: 2, x: upright ? 1 : 0, y: upright ? 0 : 1)
         }
-        .ignoresSafeArea(edges: upright ? [.top, .leading, .bottom] : .horizontal)
+        .ignoresSafeArea(edges: upright ? [.leading, .bottom] : .horizontal)
         .accessibilityHidden(true)
     }
 
@@ -162,7 +87,7 @@ struct DrawerRail: View {
             let chosen = filter == camera.id, count = sifting.cameras[camera.id] ?? 0
             Button { choose(chosen ? nil : camera.id, starredOnly) } label: {
                 VStack(spacing: 3) {
-                    picture(camera, sitting: idle && sitting == camera.id)
+                    picture(camera)
                         .frame(width: pictureWidth, height: pictureWidth * 466 / 678)
                         .shadow(color: .black.opacity(0.55), radius: chosen ? 6 : 2.5, y: chosen ? 5 : 2)
                     RailTag(words: chosen ? "\(camera.label) \(count)" : "\(count)", chosen: chosen)
@@ -181,14 +106,10 @@ struct DrawerRail: View {
         }
     }
 
-    @ViewBuilder private func picture(_ camera: DrawerCameraFilter, sitting: Bool) -> some View {
+    @ViewBuilder private func picture(_ camera: DrawerCameraFilter) -> some View {
         let still = CameraStills.shared.picture(of: camera.id)
         ZStack {
-            if sitting, let cameras, let spec = CameraCatalog.all.first(where: { $0.id == camera.id }) {
-                CameraSitting(camera: spec, cameras: cameras, width: pictureWidth).id(camera.id)
-            } else if still == nil {
-                RailName(name: camera.label)
-            }
+            if still == nil { RailName(name: camera.label) }
             // One with new scuffs keeps its old picture until the next is ready.
             if let still { Image(uiImage: still).resizable().scaledToFit() }
         }

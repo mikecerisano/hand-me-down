@@ -156,6 +156,8 @@ struct RootView<Camera: View, Scrapbook: View>: View {
                     }
                 case .scrapbook:
                     scrapbook()
+                        // Opened from the Home Screen with the phone already unfolded, no camera has been up to free the turning.
+                        .onAppear { if !plain { OrientationLock.set(OrientationLock.free) } }
                         .environment(trial)
                         .environment(\.backToCamera, plain ? { withAnimation(.easeInOut(duration: 0.3)) { padDrawer = false } } : nil)
                         .transition(.opacity)

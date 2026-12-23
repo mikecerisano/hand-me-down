@@ -134,34 +134,34 @@ import Testing
         #expect(!SoloLabels.stack(width: 951, scale: 3.1))
     }
 
-    /// Pressing SELECT must not push the prints down.
-    @Test func theHeadingIsAsTallWhilePickingAsBefore() {
-        func height(picking: Bool, tidy: Bool, undoing: Bool = false, width: CGFloat, type: DynamicTypeSize) -> CGFloat {
-            let heading = DrawerHeading(words: "20 pictures", picking: picking, hasTidy: tidy, undoing: undoing) {
-                HStack(spacing: 10) {
-                    if undoing { Button("UNDO DELETE") {}.buttonStyle(LabelTape(size: 12)) }
-                    else if picking || tidy { Button(picking ? "PICK ALL" : "TIDY") {}.buttonStyle(LabelTape(size: 12)) }
-                    Button(picking ? "DONE" : "SELECT") {}.buttonStyle(LabelTape(size: 12))
+    private func bar(_ width: CGFloat, type: DynamicTypeSize = .large, change: (inout DrawerBar) -> Void = { _ in }) -> CGSize {
+        // An iPhone or iPad below 600 points across; a Duo or an iPad above.
+        var bar = DrawerBar(wide: width >= 600, hasBack: true, showing: .init(cameras: ["toy", "tough"])) { _ in }
+        change(&bar)
+        return UIHostingController(rootView: bar.environment(\.dynamicTypeSize, type)).sizeThatFits(in: CGSize(width: width, height: 1000))
+    }
+
+    /// Pressing SELECT, deleting something or choosing a camera must not push the prints down.
+    @Test func theBarIsAsTallWhateverIsGoingOn() {
+        let undo = ScrapbookModel.PutBackOffer(changes: [])
+        // The screen less the margin at each side.
+        for width: CGFloat in [347, 362, 374, 412, 641, 798, 915] {
+            for type: DynamicTypeSize in [.large, .xxxLarge, .accessibility3] {
+                let still = bar(width, type: type)
+                #expect(still.width <= width + 0.5, "\(width) \(type)")
+                for (name, changed) in [("picking", bar(width, type: type) { $0.selecting = true }),
+                                        ("undoing", bar(width, type: type) { $0.undo = undo }),
+                                        ("one camera", bar(width, type: type) { $0.showing?.camera = "toy" }),
+                                        ("tidy", bar(width, type: type) { $0.hasTidy = true })] {
+                    #expect(abs(changed.height - still.height) < 0.5, "\(name) \(width) \(type): \(still.height) to \(changed.height)")
+                    #expect(changed.width <= width + 0.5, "\(name) \(width) \(type)")
                 }
             }
-            .environment(\.dynamicTypeSize, type)
-            return UIHostingController(rootView: heading).sizeThatFits(in: CGSize(width: width, height: 1000)).height
+            #expect(bar(width).height < 50, "one row at the usual text size, \(width)")
         }
-        let types: [DynamicTypeSize] = [.large, .xxxLarge, .accessibility3]
-        for width: CGFloat in [284, 339, 366, 404, 700] {
-            for type in types {
-                for tidy in [false, true] {
-                    let before = height(picking: false, tidy: tidy, width: width, type: type)
-                    let during = height(picking: true, tidy: tidy, width: width, type: type)
-                    #expect(abs(before - during) < 0.5, "\(width) \(type) \(tidy)")
-                    let undoing = height(picking: false, tidy: tidy, undoing: true, width: width, type: type)
-                    #expect(abs(before - undoing) < 0.5, "undo: \(before) to \(undoing), \(width) \(type) \(tidy)")
-                }
-            }
-        }
-        // An ordinary upright phone keeps it all on one line.
-        let ordinary = height(picking: true, tidy: false, width: 366, type: .large)
-        #expect(ordinary < 50)
+        // An iPad upright with everything showing at once.
+        #expect(bar(798) { $0.roomy = true; $0.showing?.camera = "toy"; $0.undo = undo }.height < 50)
+        #expect(bar(347) { $0.showing = nil; $0.hasPrints = false }.height < 50, "an empty drawer")
     }
 
     /// Five places fit across the narrowest phone, each big enough for a finger.

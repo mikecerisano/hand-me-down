@@ -113,30 +113,16 @@ import Testing
         for width: CGFloat in [320, 375, 402, 440] { #expect(!DrawerRoom.besides(width: width)) }
     }
 
-    @Test func nothingInTheCompartmentIsUnderTheCameraHole() {
-        let hole = CGRect(x: 41, y: 41, width: 52, height: 52)
-        #expect(DrawerRoom.clearance(hole: hole, assumed: true) >= hole.maxY)
-        #expect(DrawerRoom.clearance(hole: nil, assumed: true) >= hole.maxY, "a Duo that cannot say still has one")
-        #expect(DrawerRoom.clearance(hole: nil, assumed: false) < 20)
-        #expect(DrawerRoom.clearance(hole: CGRect(x: 850, y: 580, width: 52, height: 52), assumed: true) < 20, "held the other way up")
-        // An iPhone on its side: the island is in the margin, wholly to the left of the compartment.
-        #expect(DrawerRoom.clearance(hole: CGRect(x: -50, y: 138, width: 36, height: 126), assumed: false) == 12)
-    }
-
-    @Test func aPhoneHeldTheOtherWayUpKeepsItsHoleOffTheTray() {
-        let room = CGSize(width: 951, height: 669), hole = CGRect(x: 858, y: 576, width: 52, height: 52)
-        let turned = DrawerRoom.ends(hole: hole, room: room)
-        #expect(turned.leading == 0 && room.width - turned.trailing <= hole.minX - 10)
-        for elsewhere in [CGRect(x: 41, y: 41, width: 52, height: 52), nil] {
-            let ends = DrawerRoom.ends(hole: elsewhere, room: room)
-            #expect(ends.leading == 0 && ends.trailing == 0)
-        }
-        let tall = CGSize(width: 669, height: 951), low = CGRect(x: 41, y: 858, width: 52, height: 52)
-        let stood = DrawerRoom.ends(hole: low, room: tall)
-        #expect(stood.leading == low.maxX + 10 && stood.trailing == 0)
-        #expect(tall.height - DrawerRoom.rise(hole: low, height: tall.height) <= low.minY)
-        #expect(DrawerRoom.rise(hole: hole, height: room.height) == 0, "not in the cameras' compartment")
-        #expect(DrawerRoom.rise(hole: low, height: 800) == 0, "the tray is up, and the hole is over that")
+    @Test func anOpenDuoStandsUprightEitherWay() {
+        #expect(OrientationLock.free(pad: false, hinge: true).contains(.portraitUpsideDown))
+        #expect(OrientationLock.free(pad: true, hinge: false).contains(.portraitUpsideDown))
+        #expect(!OrientationLock.free(pad: false, hinge: false).contains(.portraitUpsideDown), "a plain phone has an island at the top")
+        let allowed = Bundle.main.object(forInfoDictionaryKey: "UISupportedInterfaceOrientations") as? [String]
+        #expect(allowed?.contains("UIInterfaceOrientationPortraitUpsideDown") == true)
+        // The inner screen turns freely only for an app that does not insist on the full screen.
+        let full = NSDictionary(contentsOf: Bundle.main.bundleURL.appending(path: "Info.plist"))
+        #expect(full?["UIRequiresFullScreen"] as? Bool == false)
+        #expect(full?["UIRequiresFullScreen~ipad"] as? Bool == true)
     }
 }
 
@@ -232,6 +218,27 @@ import Testing
             _ = lay()
             #expect(ground.rest == rest)
         }
+    }
+
+    /// The cameras coming out make the prints' room narrower; turning the phone changes it more.
+    @Test func aNewWidthLeavesThePrintsInViewWhereTheyWere() throws {
+        let ground = DrawerFloor(), shapes = PrintShapes(file: nil), records = (0..<200).map { _ in record() }
+        let layout = DrawerLayout(records: records, key: .init(camera: nil, starred: false, calendar: .current, today: .now))
+        func lay(_ width: CGFloat) -> DrawerSpread { ground.lay(layout, width: width, pictureHeight: 120, scale: 1, shapes: shapes) }
+        for next: CGFloat in [799, 629, 911, 370] {
+            let before = lay(911), row = before.rows[before.rows.count / 2]
+            let top = before.ids[row.prints.lowerBound], frame = try #require(ground.frame(of: top))
+            ground.viewport = CGRect(x: 0, y: frame.minY - 6, width: 911, height: 600)
+            guard next != 911 else { continue }
+            _ = lay(next)
+            let rest = try #require(ground.rest), there = try #require(ground.frame(of: top))
+            #expect(abs(there.minY - rest - 6) < 0.5, "\(next)")
+        }
+        // At the top it stays at the top.
+        _ = lay(911)
+        ground.viewport = CGRect(x: 0, y: 0, width: 911, height: 600)
+        _ = lay(799)
+        #expect(ground.rest == nil)
     }
 
     @Test func theTopOfTheDrawerStaysTheTop() {

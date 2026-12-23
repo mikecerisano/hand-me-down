@@ -4,7 +4,9 @@ import UIKit
 @MainActor enum OrientationLock {
     /// The landscape that puts Camera Control at the top right when held like a camera.
     static let camera: UIInterfaceOrientationMask = .landscapeRight
-    static var free: UIInterfaceOrientationMask { Device.isPad ? .all : .allButUpsideDown }
+    static var free: UIInterfaceOrientationMask { free(pad: Device.isPad, hinge: Device.hasHinge) }
+    /// An open Duo has no top or bottom, so its drawer stands upright either way.
+    nonisolated static func free(pad: Bool, hinge: Bool) -> UIInterfaceOrientationMask { pad || hinge ? .all : .allButUpsideDown }
 
     private(set) static var mask: UIInterfaceOrientationMask = .allButUpsideDown
 

@@ -202,31 +202,6 @@ enum DrawerRoom {
     static func besides(width: CGFloat) -> Bool { width >= 600 }
     static let side: CGFloat = 112, along: CGFloat = 78
 
-    /// Put away, the compartment is only a strip. On a Duo it still covers the camera hole, so the title stays clear of it.
-    static func side(tucked: Bool, hinge: Bool) -> CGFloat { tucked ? (hinge ? 64 : 52) : side }
-
-    /// How far down the compartment its contents start, so the phone's camera hole falls on bare wood.
-    /// `assumed` is for a Duo that cannot say where its hole is: near the top left.
-    static func clearance(hole: CGRect?, assumed: Bool, width: CGFloat = side) -> CGFloat {
-        guard let hole else { return assumed ? 104 : 12 }
-        // Held another way up, the hole is somewhere else, or wholly in the margin beside the compartment.
-        guard hole.minX < width, hole.maxX > 0, hole.minY < 160 else { return 12 }
-        return max(12, hole.maxY + 10)
-    }
-
-    /// How far up from the bottom of the compartment its contents stop, when the hole is down there.
-    static func rise(hole: CGRect?, height: CGFloat, width: CGFloat = side) -> CGFloat {
-        guard let hole, hole.minX < width, hole.maxX > 0, hole.minY >= 160, hole.minY < height, hole.maxY > height - 120 else { return 0 }
-        return height - hole.minY + 10
-    }
-
-    /// Room to leave at each end of the tray or the labels along the front, when the phone is held so that
-    /// its camera hole falls there.
-    static func ends(hole: CGRect?, room: CGSize) -> (leading: CGFloat, trailing: CGFloat) {
-        guard let hole, hole.minY < room.height, hole.maxY > room.height - 130 else { return (0, 0) }
-        return hole.midX < room.width / 2 ? (max(0, hole.maxX + 10), 0) : (0, max(0, room.width - hole.minX + 10))
-    }
-
     /// How tall a picture is at the size the prints were last pinched to, which was kept as a width.
     static func pictureHeight(printWidth: CGFloat) -> CGFloat { printWidth * 0.75 }
 }

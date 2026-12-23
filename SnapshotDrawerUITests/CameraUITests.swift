@@ -12,6 +12,14 @@ import XCTest
         return app
     }
 
+    /// Whether the cameras are out is remembered from one launch to the next, and so from one test to the next.
+    private func showCameras(_ out: Bool, in app: XCUIApplication) {
+        let button = app.buttons["drawer-cameras"], all = app.buttons["Show everything"]
+        XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        if all.exists != out { button.tap() }
+        XCTAssertTrue(out ? all.waitForExistence(timeout: 5) : all.waitForNonExistence(timeout: 5))
+    }
+
     /// Saves a screenshot for looking at by eye when TEST_RUNNER_SCREENSHOT_DIR is set; otherwise does nothing.
     private func saveScreenshot(named name: String, settleSeconds: UInt32 = 2) {
         guard let directory = ProcessInfo.processInfo.environment["SCREENSHOT_DIR"] else { return }
@@ -158,6 +166,7 @@ import XCTest
         photos.firstMatch.tap()
         photos.element(boundBy: 1).tap()
         app.buttons["STAR"].tap()
+        showCameras(true, in: app)
         let filter = app.buttons["STARRED 2"]
         XCTAssertTrue(filter.waitForExistence(timeout: 5))
         filter.tap()
@@ -324,16 +333,22 @@ import XCTest
             let shot = XCTAttachment(screenshot: app.screenshot())
             shot.name = name; shot.lifetime = .keepAlways; add(shot)
         }
-        let hide = app.buttons["Hide the cameras"], show = app.buttons["Show the cameras"]
-        guard hide.waitForExistence(timeout: 15) else { throw XCTSkip("the cameras lie along the top here") }
+        let cameras = app.buttons["drawer-cameras"], all = app.buttons["Show everything"]
+        XCTAssertTrue(cameras.waitForExistence(timeout: 15))
+        showCameras(false, in: app)
         let photo = app.buttons.matching(identifier: "photo").firstMatch
         XCTAssertTrue(photo.wait(for: \.isHittable, toEqual: true, timeout: 15))
-        keepPicture("rail-out")
-        let before = photo.frame.minX
-        hide.tap()
-        XCTAssertTrue(show.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertFalse(all.exists, "the cameras are away until asked for")
         keepPicture("rail-away")
-        XCTAssertLessThan(photo.frame.minX, before - 20, "the prints take the room")
+        let before = photo.frame.minX
+        cameras.tap()
+        XCTAssertTrue(all.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        keepPicture("rail-out")
+        XCTAssertGreaterThan(photo.frame.minX, before + 20, "the cameras push the prints over")
+        cameras.tap()
+        XCTAssertTrue(all.waitForNonExistence(timeout: 5))
+        sleep(1)
+        XCTAssertEqual(photo.frame.minX, before, accuracy: 2, "nothing of the cameras is left behind")
         photo.tap()
         app.buttons["Edit this picture"].tap()
         let looks = app.buttons["Print it as"], samples = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Look: '"))
@@ -348,9 +363,49 @@ import XCTest
         XCTAssertTrue(samples.firstMatch.waitForExistence(timeout: 5))
         app.buttons["Done editing"].tap()
         app.buttons["Back to the drawer"].tap()
-        XCTAssertTrue(show.wait(for: \.isHittable, toEqual: true, timeout: 8))
-        show.tap()
-        XCTAssertTrue(hide.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(cameras.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        cameras.tap()
+        XCTAssertTrue(all.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    }
+
+    func testAnOpenDrawerTurnsWithThePhone() throws {
+        // No simulator here can be unfolded or stood on its head, so the fourth way up is checked on a Duo.
+        let device = XCUIDevice.shared, orientation = device.orientation
+        defer { device.orientation = orientation }
+        let app = launch(hinge: "open", library: UUID().uuidString)
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 15))
+        for (turn, tall) in [(UIDeviceOrientation.landscapeLeft, false), (.portrait, true), (.landscapeRight, false), (.portrait, true)] {
+            device.orientation = turn
+            let turned = expectation(for: NSPredicate { _, _ in (window.frame.height > window.frame.width) == tall }, evaluatedWith: nil)
+            wait(for: [turned], timeout: 8)
+        }
+    }
+
+    func testTheCamerasComingOutKeepThePlaceInALongDrawer() throws {
+        guard let folder = ProcessInfo.processInfo.environment["BRING"] else { throw XCTSkip("no test photos") }
+        let app = XCUIApplication()
+        app.launchArguments = ["-hinge", "open", "-library", UUID().uuidString, "-bringIn", folder, "-printWidth", "220"]
+        let device = XCUIDevice.shared, orientation = device.orientation
+        device.orientation = .landscapeLeft
+        defer { device.orientation = orientation }
+        app.launch()
+        let count = try FileManager.default.contentsOfDirectory(atPath: folder).filter { $0.hasSuffix(".jpg") }.count
+        XCTAssertTrue(app.staticTexts["\(count) pictures"].waitForExistence(timeout: 90))
+        func keepPicture(_ name: String) {
+            sleep(2)
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name; shot.lifetime = .keepAlways; add(shot)
+        }
+        sleep(3)
+        showCameras(false, in: app)
+        app.swipeUp(velocity: .slow); app.swipeUp(velocity: .slow)
+        keepPicture("place-before")
+        app.buttons["drawer-cameras"].tap()
+        XCTAssertTrue(app.buttons["Show everything"].waitForExistence(timeout: 5))
+        keepPicture("place-out")
+        app.buttons["drawer-cameras"].tap()
+        keepPicture("place-after")
     }
 
     func testUndoDeleteStaysTopRightAndGoesWhenAnotherPrintIsOpened() throws {

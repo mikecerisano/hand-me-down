@@ -1077,7 +1077,7 @@ extension CameraSpec {
     }
 
     private var metersFinder: Bool {
-        camera.cameraPack != nil || (camera.look is WorkshopLook && defaults.bool(forKey: DeviceCamera.workshopRAWKey))
+        !(camera.look is WorkshopLook) || defaults.bool(forKey: DeviceCamera.workshopRAWKey)
     }
 
     private func liveJob(_ frame: CameraFrame) -> LiveRenderer.Job? {
@@ -1144,9 +1144,10 @@ extension CameraSpec {
 
     private func takeMeterReading(flash: Bool) -> Task<FinderLight?, Never>? {
         defer { finderSample = nil }
-        guard !flash, let sample = finderSample,
-              sample.shown.duration(to: .now) < .milliseconds(400) else { return nil }
-        return Task.detached(priority: .userInitiated) { FinderLight.measure(sample.frame.image) }
+        guard !flash, metersFinder else { return nil }
+        // Too old to go by, and the photo is brought down by the usual amount instead.
+        let sample = finderSample.flatMap { $0.shown.duration(to: .now) < .milliseconds(400) ? $0 : nil }
+        return Task.detached(priority: .userInitiated) { FinderLight.forCapture(sample?.frame.image) }
     }
 
     private func drainMovieFrame() async {
