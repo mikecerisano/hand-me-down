@@ -44,6 +44,9 @@ for(const candidate of cases){
  for(const [kind,[x,y,w,h]] of [['Shutter',sh],['Finder',f]]){
    const part=layout.parts.find(q=>q.kind===kind);
    assert(Math.abs(x+w/2-part.x)<0.001&&Math.abs(y+h/2-part.y)<0.001);
+   // WorkshopShell.places puts the live picture here before the body is painted. Change both together.
+   const half={Wide:[325,135],Square:[227,227]}[part.shape]??[312,227];
+   if(kind==='Finder')assert(Math.abs(w-half[0]*part.size/50)<0.001&&Math.abs(h-half[1]*part.size/50)<0.001);
  }
  assert.deepEqual(JSON.parse(s.recipe),p);
 }

@@ -1,31 +1,140 @@
 (()=>{
   const native=window.webkit?.messageHandlers?.workshop;
   const dialog=$("bag"), shelf=$("shelf"), notice=$("bagStatus");
+  // The app's bag has been read. Until then nobody knows what a camera might replace.
+  let listed=!native;
   let saved=[], community=[], browsing=false, busy=false, skipped=0,page=0;
   let picker, reviewing=false, checking=false, offline=false;
+  // Cameras this person reported. The list stays on this device and never leaves it.
+  const hiddenKey="hmd.workshop.hidden.v1";
+  let hidden=new Set(), hiddenList, hidingTurn=0;
+  async function hiding(action,id){
+    const turn=++hidingTurn;
+    if(native){
+      const list=JSON.parse(await native.postMessage({action,...(id&&{id})}));
+      // An answer that comes late must not hide again what was just brought back.
+      if(turn===hidingTurn)hidden=new Set(list)
+    }else{
+      if(action==="hide")hidden.add(id);
+      if(action==="unhide")hidden.clear();
+      try{
+        if(action!=="hidden")localStorage.setItem(hiddenKey,JSON.stringify([...hidden]));
+        else{
+          const list=JSON.parse(localStorage.getItem(hiddenKey)||"[]");
+          if(Array.isArray(list))hidden=new Set(list)
+        }
+      }catch(e){if(action!=="hidden")throw e} // Without storage it lasts for this visit.
+    }
+  }
+  async function report(id){
+    // Take it away first. A busy or missing connection must not keep it on screen.
+    hidden.add(id);
+    const stored=hiding("hide",id).then(()=>true,()=>false);
+    draw();$("catalog").focus();
+    message("Sending your report…");
+    let sent=true;
+    try{await service("report",{id})}catch{sent=false}
+    const lasts=await stored;
+    // They may have brought it back already.
+    const place=!hidden.has(id)?"":lasts?" It’s hidden on this device.":" It’s hidden for now, but may be back next time.";
+    message(sent?"Thanks. We’ll check it again."+place:
+      hidden.has(id)?"It’s hidden here, but the report didn’t send. Show hidden cameras to try again.":
+      "The report didn’t send. Please try again.")
+  }
   const canonical=p=>JSON.stringify(Recipe.check(p));
   const contains=p=>saved.some(row=>canonical(row.recipe)===canonical(p));
   const message=s=>{if(dialog.open)notice.textContent=s;else say(s)};
-  async function change(action,p){
+  // On the web the bag lives in this browser. If storage is off or full it lasts for this visit.
+  const bagKey="hmd.workshop.bag.v1";
+  let kept=!native, unread=[];
+  function loadBag(){
+    if(!kept)return;
+    let text,rows;
+    try{text=localStorage.getItem(bagKey)}catch{kept=false;return}
+    try{rows=JSON.parse(text)}catch{}
+    saved=[];unread=[];
+    // Hold on to designs from a newer Workshop until this one can read them.
+    for(const row of Array.isArray(rows)?rows:[])
+      try{saved.push({recipe:Recipe.check(row)})}catch{unread.push(row)}
+    skipped=unread.length
+  }
+  function storeBag(){
+    if(!kept)return;
+    try{localStorage.setItem(bagKey,JSON.stringify([...saved.map(row=>row.recipe),...unread]))}
+    catch{kept=false}
+  }
+  // The camera this one was opened from. It settles which to replace when several share a name.
+  let origin="";
+  // Every undo step remembers its own, so going back past a save or another camera never points at the wrong one.
+  const origins=new WeakMap();
+  window.benchStep=step=>{origins.set(step,origin)};
+  window.benchOriginOf=step=>origins.get(step)||"";
+  window.benchOrigin=()=>origin;
+  // `from` is the original of a camera that comes back already changed. One that is in the bag is its own.
+  window.benchOpened=(p,from="")=>{
+    try{origin=from&&!contains(p)?from:canonical(p)}catch{origin=from} // A name can be half typed.
+  };
+  window.benchResumed=async(p,from)=>{
+    try{from=canonical(JSON.parse(from))}catch{from=""}
+    window.benchOpened(p,from);
+    const resumed=origin;
+    await initialList;
+    if(origin===resumed)window.benchOpened(p,from)
+  };
+  // Try can add this camera to the bag itself. Tell it what the editor knows.
+  window.benchSource=p=>{const communityID=galleryID(p);return {origin,...(communityID&&{communityID})}};
+  window.bagChanged=p=>{window.benchOpened(p);return change("list")};
+  function galleryID(p){
+    const recipe=canonical(p);
+    return [...community,window.gallerySource].find(row=>row&&canonical(row.recipe)===recipe)?.id
+  }
+  const sharing=p=>{
+    const name=v=>v.name.trim().toLowerCase();
+    return saved.filter(row=>name(row.recipe)===name(p))
+  };
+  // A new name means a new camera. The same name is most likely a tweak of the one in the bag.
+  // When several have it and none is the one that was opened, never guess: nothing may be lost for a wrong guess.
+  function olderVersion(p){
+    if(contains(p))return;
+    const same=sharing(p);
+    return same.find(row=>canonical(row.recipe)===origin)||(same.length===1?same[0]:undefined)
+  }
+  async function change(action,p,old){
     if(busy){message("Still updating the bag. Please try again in a moment.");return}
     busy=true;
     try{
       if(native){
-        if(action==="add"&&!dialog.open)await keepDesign();
+        if(action!=="list"&&action!=="remove"&&!dialog.open)await keepDesign();
         const recipe=p?canonical(p):"";
-        const payload={action,recipe,tile:action==="add"?tileFor(p):""};
-        if(action==="add"&&!contains(p)){
-          const entry=community.find(r=>canonical(r.recipe)===recipe);
-          if(entry)payload.communityID=entry.id;
-          else if(window.gallerySource&&canonical(window.gallerySource.recipe)===recipe)payload.communityID=window.gallerySource.id
+        const adding=action==="add"||action==="replace";
+        const payload={action,recipe,tile:adding?tileFor(p):""};
+        if(old)payload.replacing=old.id;
+        if(adding&&!contains(p)){
+          const id=galleryID(p);
+          if(id)payload.communityID=id
         }
         const text=await native.postMessage(payload);
         const result=JSON.parse(text);
         saved=result.rows.map(row=>({id:row.id,recipe:Recipe.check(row.recipe)}));
-        skipped=result.skipped
+        skipped=result.skipped;listed=true;
+        if(action==="remove"){
+          // Adding it cleared its draft, so the one still on the bench needs a new one before it can be left.
+          let onBench=false;
+          try{onBench=canonical(p)===canonical(model)}catch{}
+          if(onBench){lastDesign="";await keepDesign(true)}
+        }
       }else{
+        // Another tab may have changed the bag since this one read it.
+        loadBag();
         if(action==="add"&&!contains(p))saved.unshift({recipe:Recipe.check(p)});
-        if(action==="remove")saved=saved.filter(row=>canonical(row.recipe)!==canonical(p))
+        if(action==="replace"){
+          // The new version takes the old one's place in the row.
+          const was=saved.findIndex(row=>canonical(row.recipe)===canonical(old.recipe));
+          if(contains(p)){if(was>=0)saved.splice(was,1)}
+          else saved.splice(Math.max(0,was),was<0?0:1,{recipe:Recipe.check(p)})
+        }
+        if(action==="remove")saved=saved.filter(row=>canonical(row.recipe)!==canonical(p));
+        if(action!=="list")storeBag()
       }
       // A changing count must not push Submit off the phone toolbar.
       if(!native)$("bagOpen").textContent=saved.length?"Saved ("+saved.length+")":"Saved";
@@ -34,16 +143,24 @@
         // The person may be editing another camera by the time the write returns.
         message(p.name+" is in your bag.")
       }
-      if(action==="remove")message("Removed from your bag.")
+      if(action==="replace")message(p.name+" is updated in your bag.");
+      if(action==="remove")message("Removed from your bag.");
+      return true
     }catch{message("Couldn’t update the bag. You can still save your recipe as a file.")}
     finally{busy=false}
   }
-  function decide(title,text,label,next){
+  function decide(title,text,label,next,other){
     $("decisionTitle").textContent=title;
     $("decisionCopy").textContent=text;
     $("okChoice").disabled=false;
     $("okChoice").textContent=label;
     $("okChoice").onclick=()=>{$("decision").close();next()};
+    if(other){
+      const extra=button($("cancelChoice").parentNode,other.label,()=>{$("decision").close();other.next()});
+      extra.id="otherChoice";$("okChoice").before(extra);
+      // Other questions share this dialog.
+      $("decision").addEventListener("close",()=>extra.remove(),{once:true})
+    }
     $("decision").showModal();$("cancelChoice").focus()
   }
   $("cancelChoice").onclick=()=>$("decision").close();
@@ -164,7 +281,7 @@
         const card=item("article",shelf);
         item("h3",card,row.name);
         const note=item("p",card,row.uncertain?"Submission unconfirmed. Check status before retrying.":"");
-        let copy;
+        let copy,again;
         function offerCopy(recipe){
           if(!recipe||copy)return;
           try{
@@ -176,6 +293,7 @@
           check.disabled=true;note.textContent="Checking…";
           try{
             const result=await service("status",{token:row.token});
+            again?.remove();again=null;
             note.textContent=decision(result);
             const recipe=result.recipe?canonical(result.recipe):row.recipe;
             offerCopy(recipe);
@@ -190,7 +308,10 @@
             }
           }
           catch(e){
-            note.textContent=e.notice||"Couldn’t check. Try again.";
+            // The receipt is written before sending, so an offline try leaves one the gallery never saw.
+            const unsent=e.missing&&row.uncertain&&row.recipe;
+            note.textContent=unsent?"This one was never sent.":e.notice||"Couldn’t check. Try again.";
+            if(unsent&&!again)again=button(card,"Submit again",()=>requestReview(JSON.parse(row.recipe)))
           }
           finally{check.disabled=false}
         });
@@ -218,6 +339,9 @@
       const {items}=await loading;
       if(tab!==current||!dialog.open)return;
       const fresh=CameraGallery.readable(items);
+      // Know what to leave out before the first card is drawn.
+      await (hiddenList??=hiding("hidden").catch(()=>{hiddenList=null}));
+      if(tab!==current||!dialog.open)return;
       // An offline, filtered or newer-format catalogue isn't an empty gallery.
       galleryEmpty=items.length===0;
       // A published recipe is immutable. Keep focused buttons and in-flight
@@ -256,13 +380,14 @@
     if(blocked())return false;
     dialog.close("edit");panel="Body";proof=false;
     if(native){if(!await switchDesign(p,preview))return false}
-    else set(Recipe.check(p));
+    else{set(Recipe.check(p));window.benchOpened(p)}
     if(!matchMedia("(max-width:820px)").matches)say("Loaded "+p.name+". Undo restores your previous camera.");
     return true
   }
   function updateHelp(){
     $("bagHelp").textContent=(browsing?galleryHelp():native?
-      "Private on this device. Changes create a new copy when you add them to your bag.":
+      "Private on this device. Change one and add it again to replace it or keep both.":
+      kept?"Kept in this browser. Save a recipe file for a copy that’s yours to keep.":
       "This bag lasts until you reload the page. Save a recipe file to keep it.")+
       (skipped?" "+skipped+" unreadable file(s) left untouched.":"");
   }
@@ -296,11 +421,20 @@
       });
       $("bagHelp").after(picker.bar)
     }
-    if(picker)picker.bar.hidden=!browsing||!community.length;
+    const shown=community.filter(row=>!hidden.has(row.id)), away=community.length-shown.length;
+    if(picker)picker.bar.hidden=!browsing||!shown.length;
+    function offerHidden(){
+      if(!browsing||!away)return;
+      const box=item("div",shelf,undefined,"hiddenCameras");
+      button(box,"Show "+away+(away===1?" hidden camera":" hidden cameras"),async()=>{
+        hidden.clear();draw();$("catalog").focus();
+        try{await hiding("unhide")}catch{message("They may be hidden again next time.")}
+      })
+    }
     let entries=saved;
     if(browsing){
       picker.options("community");
-      entries=picker.filter(CameraGallery.sorted(community,picker.order));
+      entries=picker.filter(CameraGallery.sorted(shown,picker.order));
       if(checking)notice.textContent="Checking for community cameras…";
       if(offline)message(community.length?
         "Offline. Showing the last cameras loaded. Tap Gallery to retry.":
@@ -313,8 +447,9 @@
       }
       if(!entries.length){
         const empty=item("div",shelf,undefined,"empty");
-        item("h3",empty,"No matching cameras");
-        button(empty,"Clear search",picker.clear);
+        item("h3",empty,shown.length?"No matching cameras":"No other cameras here yet");
+        if(shown.length)button(empty,"Clear search",picker.clear);
+        offerHidden();
         return
       }
     }
@@ -352,10 +487,8 @@
         const b=button(actions,contains(p)?"In your bag":"Add to bag",()=>change("add",p));
         b.disabled=contains(p);
         if(!model.format.endsWith("-2"))button(actions,"Use look",()=>applyLook(p));
-        button(actions,"Report",()=>decide("Report this camera?","Flag it for another review.","Report",async()=>{
-          try{await service("report",{id});message("Flagged for review.")}
-          catch{message("Couldn’t send the report. Please retry.")}
-        }))
+        button(actions,"Report",()=>decide("Report this camera?",
+          "We’ll check it again. It disappears from your gallery on this device straight away.","Report",()=>report(id)))
       }else{
         if(isExample(p))item("p",card,"Edit this example before submitting.");
         else if(published(p))item("p",card,"Already in the gallery. Edit to make a variation.");
@@ -365,6 +498,7 @@
       c.freezeCover=freezeCover;
       thumbnails.add(c,p,c.dataset.print?440:240)
     }
+    offerHidden()
   }
   $("bagOpen").onclick=()=>{
     if(blocked()||!image)return;
@@ -389,10 +523,23 @@
   $("reviews").onclick=reviews;
   $("mine").onclick=()=>{tab++;page=0;browsing=false;draw()};
   $("catalog").onclick=browse;
-  $("addBag").onclick=()=>{
+  $("addBag").onclick=async()=>{
     if(blocked())return;
     if(model.format.endsWith("-2")){$("proofs").click();return}
-    try{const p=Recipe.check(model);return change("add",p)}catch(e){say(e.message)}
+    if(!listed&&!await change("list"))return;
+    try{
+      const p=Recipe.check(model),old=olderVersion(p);
+      const save=async(action,row)=>{
+        const from=origin;
+        // A save that failed must still know what to replace on the next try.
+        if(await change(action,p,row)&&origin===from)window.benchOpened(p)
+      };
+      if(!old)return save("add");
+      decide("Replace "+old.recipe.name+"?",
+        (sharing(p).length>1?"More than one camera in your bag has this name. This replaces the one you opened.":
+          "You already have a camera with this name in your bag.")+" Photos you took with it won’t change.",
+        "Replace",()=>save("replace",old),{label:"Keep both",next:()=>save("add")})
+    }catch(e){say(e.message)}
   };
   $("addBag").disabled=$("bagOpen").disabled=true;
   const initialList=change("list").finally(()=>{$("addBag").disabled=$("bagOpen").disabled=false})

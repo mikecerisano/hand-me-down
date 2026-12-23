@@ -1,3 +1,4 @@
+import CoreImage
 import SwiftUI
 
 /// What a camera body needs to lay itself out on the cover screen.
@@ -347,7 +348,7 @@ struct LiveScreen: View {
                         }
                     }
                 } else if isLive, let review = model.movieReview {
-                    FilmPlayback(url: review.url, playing: true, fillsFrame: false,
+                    FilmPlayback(url: review.url, playing: true, fillsFrame: false, turnsBack: review.turns,
                                  ended: { model.finishMovieReview(review) },
                                  failed: { model.finishMovieReview(review, failed: true) })
                         .id(review.id)
@@ -357,7 +358,7 @@ struct LiveScreen: View {
                         .accessibilityHint("Press Play again to return to the camera.")
                 } else {
                     LCDView(image: isLive ? model.lcdImage : nil).opacity(shown ? 1 : 0)
-                    if isLive { overlay.opacity(shown || model.status.showsCameraError ? 1 : 0) }
+                    if isLive { overlay.opacity(shown || showLogo || model.status == .starting || model.status.showsCameraError ? 1 : 0) }
                 }
                 LCDGlass(cornerRadius: unit * style.corner)
                 // The screen sits a little below its bezel, which shades its upper and left edges: without
@@ -389,6 +390,10 @@ struct LiveScreen: View {
             try? await Task.sleep(for: .milliseconds(600))
             showLogo = false
         }
+        // The maker's name fills the wait for a picture. It never covers one that has arrived.
+        .onChange(of: isLive ? model.lcdImage : nil) { _, picture in
+            if picture != nil { showLogo = false }
+        }
         .liveFade(model: model, isLive: isLive, shown: $shown)
         .task(id: metering) {
             guard metering else { dim = false; return }
@@ -400,15 +405,14 @@ struct LiveScreen: View {
         switch model.status {
         case .permissionNeeded:
             message {
-                Text("Camera access is off").font(font(4.2))
+                // The way to put it right is on tape below the camera: a small finder has no room for it.
+                Text(bare ? "Camera is off" : "Camera access is off").font(font(4.2))
+                    .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.5)
                 #if LOCKSCREEN
-                Text("Unlock your phone and allow Camera for HandMeDown in Settings.")
-                    .font(font(3.6)).multilineTextAlignment(.center)
-                #else
-                Button("Open Settings") {
-                    OrientationLock.openSettings()
+                if !bare {
+                    Text("Unlock your phone and allow Camera for HandMeDown in Settings.")
+                        .font(font(3.6)).multilineTextAlignment(.center)
                 }
-                .font(font(3.6)).buttonStyle(.borderedProminent).tint(.orange)
                 #endif
             }
         case .failed(let text):
@@ -570,12 +574,47 @@ extension EnvironmentValues {
     }
 }
 
+/// Tells a picture that has just arrived from one left over from before the camera was last put away,
+/// which would pass for a live view of somewhere else.
+struct FreshPicture {
+    private(set) var isWatching = false
+    private var leftOver: CIImage?
+
+    /// The camera has only now been picked up, so whatever is on its screen is old.
+    mutating func watch(from picture: CIImage?) {
+        isWatching = true
+        leftOver = picture
+    }
+
+    func isFresh(_ picture: CIImage?, status: CameraModel.Status) -> Bool {
+        guard isWatching, status != .starting, let picture else { return false }
+        return picture !== leftOver
+    }
+}
+
+private struct LiveFade: ViewModifier {
+    let model: CameraModel
+    let isLive: Bool
+    @Binding var shown: Bool
+    @State private var fresh = FreshPicture()
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: model.status == .starting, initial: true) { _, starting in
+                guard starting || !fresh.isWatching else { return }
+                // A print being looked back at is meant to stay on the screen.
+                fresh.watch(from: model.status == .reviewing ? nil : model.lcdImage)
+            }
+            .onChange(of: isLive && (model.status.showsCameraError || fresh.isFresh(model.lcdImage, status: model.status)), initial: true) { _, ready in
+                withAnimation(ready ? .easeOut(duration: 0.12) : nil) { shown = ready }
+            }
+    }
+}
+
 extension View {
     /// The body still already covers the handoff. Reveal the finder as soon as its own frame arrives.
     func liveFade(model: CameraModel, isLive: Bool, shown: Binding<Bool>) -> some View {
-        onChange(of: isLive && (model.lcdImage != nil || model.status.showsCameraError), initial: true) { _, ready in
-            withAnimation(ready ? .easeOut(duration: 0.12) : nil) { shown.wrappedValue = ready }
-        }
+        modifier(LiveFade(model: model, isLive: isLive, shown: shown))
     }
 }
 

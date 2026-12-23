@@ -1,6 +1,8 @@
+import CoreTransferable
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// The drawer's hold menu and the viewer both share the same print, or the actual movie.
+/// SHARE in the viewer: the print in hand on its paper, or the actual movie.
 struct SinglePrintShareButton: View {
     let record: PhotoRecord
     let model: ScrapbookModel
@@ -23,10 +25,53 @@ struct SinglePrintShareButton: View {
     }
 }
 
-struct DrawerShareButton: View {
+/// One picked print goes out on its own paper, caption and all, just as it does from the print in hand. It is
+/// developed only when somewhere asks for it, so SHARE never has to wait for the big picture.
+struct PickedPrint: Transferable {
+    let record: PhotoRecord
+    let printer: PhotoStripPrinter
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .heic) { item in try await item.onPaper().small() }
+            .suggestedFileName { "HandMeDown-\($0.record.id.uuidString.prefix(8)).heic" }
+        DataRepresentation(exportedContentType: .png) { item in try await item.lossless() }
+            .suggestedFileName { "HandMeDown-\($0.record.id.uuidString.prefix(8)).png" }
+    }
+
+    func onPaper() async throws -> PrintOnPaper {
+        let url = await printer.library.originalURL(for: record)
+        guard let image = await Thumbnailer().render(record: record, originalAt: url, longEdge: 1800) else {
+            throw RenderError.renderFailed
+        }
+        return PrintOnPaper(record: record, image: image)
+    }
+
+    /// Fails when the paper cannot be drawn. An empty picture would be sent as if nothing were wrong.
+    private func lossless() async throws -> Data {
+        let data = try await onPaper().png()
+        guard !data.isEmpty else { throw RenderError.renderFailed }
+        return data
+    }
+
+    /// Whether there is a picture to send at all. Looking costs nothing; developing it waits until it is asked for.
+    func hasOriginal() async -> Bool {
+        let url = await printer.library.originalURL(for: record)
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+}
+
+/// SHARE for whatever is held or picked. The caller says how it looks and how it is spoken.
+struct DrawerShareButton<Face: View>: View {
     let records: [PhotoRecord]
     let printer: PhotoStripPrinter
+    @ViewBuilder let face: () -> Face
     @State private var choice: ShareChoice?
+    /// The small picture of a single print, to show at the top of the share sheet which one is going.
+    @State private var glimpse: (key: String, image: CGImage)?
+    /// A single print whose original is not here, so there is nothing to send.
+    @State private var missing: UUID?
+
+    private var single: PhotoRecord? { records.count == 1 ? records.first.flatMap { $0.isVideo ? nil : $0 } : nil }
 
     private struct ShareChoice: Identifiable {
         let id = UUID()
@@ -36,22 +81,44 @@ struct DrawerShareButton: View {
     var body: some View {
         Group {
             if records.count >= 2 && records.allSatisfy({ !$0.isVideo }) {
-                Button("SHARE") { choice = ShareChoice(records: records) }
+                Button { choice = ShareChoice(records: records) } label: { face() }
+            } else if let single, single.id == missing {
+                Button {} label: { face() }
+                    .disabled(true).opacity(0.5)
+                    .accessibilityValue("Full-size print unavailable")
+            } else if let single {
+                let print = PickedPrint(record: single, printer: printer)
+                if let glimpse, glimpse.key == PrintCache.key(single) {
+                    ShareLink(item: print, preview: SharePreview("A print from the drawer", image: Image(decorative: glimpse.image, scale: 1))) { face() }
+                } else {
+                    ShareLink(item: print, preview: SharePreview("A print from the drawer")) { face() }
+                }
             } else if !records.isEmpty {
-                Self.separate(records, printer: printer, title: "SHARE")
+                separateLink(records, printer: printer) { face() }
+            } else {
+                Button {} label: { face() }.disabled(true)
             }
         }
-        .buttonStyle(LabelTape(tape: .blue, size: 13, lean: -0.8))
-        .accessibilityLabel("Share selection")
+        .task(id: single.map { PrintCache.key($0) }) {
+            guard let single else { glimpse = nil; missing = nil; return }
+            let here = await PickedPrint(record: single, printer: printer).hasOriginal()
+            guard !Task.isCancelled else { return }
+            missing = here ? nil : single.id
+            var image = await PrintCache.find(single)
+            if image == nil { image = await PrintCache.earlier(single) }
+            guard !Task.isCancelled else { return }
+            glimpse = image.map { (PrintCache.key(single), $0) }
+        }
         .sheet(item: $choice) { choice in
-            PhotoStripSheet(records: choice.records, printer: printer)
+            // The tray's own way of being pressed stays on the tray.
+            PhotoStripSheet(records: choice.records, printer: printer).buttonStyle(.automatic)
         }
     }
+}
 
-    fileprivate static func separate(_ records: [PhotoRecord], printer: PhotoStripPrinter, title: String) -> some View {
-        ShareLink(items: records.map { IndividualPrint(record: $0, printer: printer) },
-                  preview: { SharePreview($0.record.isVideo ? "Video" : "Photo") }) { Text(title) }
-    }
+private func separateLink(_ records: [PhotoRecord], printer: PhotoStripPrinter, @ViewBuilder label: () -> some View) -> some View {
+    ShareLink(items: records.map { IndividualPrint(record: $0, printer: printer) },
+              preview: { SharePreview($0.record.isVideo ? "Video" : "Photo") }) { label() }
 }
 
 private struct PhotoStripSheet: View {
@@ -70,23 +137,32 @@ private struct PhotoStripSheet: View {
     @State private var strip: PhotoStrip?
     @State private var failed = false
     @State private var attempt = 0
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    @ViewBuilder private var choices: some View {
+        Text("Share \(records.count) photos").font(.custom("AvenirNextCondensed-Heavy", size: 26))
+            .multilineTextAlignment(.center)
+        separateLink(records, printer: printer) { Text("SHARE SEPARATELY") }
+            .buttonStyle(LabelTape(tape: .blue, size: 16))
+            .accessibilityLabel("Share photos separately")
+            .frame(minHeight: 44)
+        Button(groups.count == 1 ? "MAKE PHOTO STRIP" : "MAKE \(groups.count) PHOTO STRIPS") { printing = true; attempt += 1 }
+            .buttonStyle(LabelTape(tape: .green, size: 16))
+            .accessibilityLabel("Make photo strip")
+            .frame(minHeight: 44)
+    }
 
     var body: some View {
         ZStack {
             Desk().ignoresSafeArea()
             VStack(spacing: 8) {
                 if !printing {
-                    Spacer()
-                    Text("Share \(records.count) photos").font(.custom("AvenirNextCondensed-Heavy", size: 26))
-                    DrawerShareButton.separate(records, printer: printer, title: "SHARE SEPARATELY")
-                        .buttonStyle(LabelTape(tape: .blue, size: 16))
-                        .accessibilityLabel("Share photos separately")
-                        .frame(minHeight: 44)
-                    Button(groups.count == 1 ? "MAKE PHOTO STRIP" : "MAKE \(groups.count) PHOTO STRIPS") { printing = true; attempt += 1 }
-                        .buttonStyle(LabelTape(tape: .green, size: 16))
-                        .accessibilityLabel("Make photo strip")
-                        .frame(minHeight: 44)
-                    Spacer()
+                    // With large text they may be taller than the sheet.
+                    ViewThatFits(in: .vertical) {
+                        VStack(spacing: 8) { choices }
+                        ScrollView { VStack(spacing: 8) { choices }.frame(maxWidth: .infinity) }
+                    }
+                    .frame(maxHeight: .infinity)
                 } else if let strip {
                     BoothTray(strip: strip, count: groups[page].prints.count)
                         .id(groups[page].id)
@@ -126,8 +202,10 @@ private struct PhotoStripSheet: View {
                 }.frame(minHeight: 44)
             }
             .padding(16)
+            // Any larger and the longest label is wider than a phone.
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         }
-        .presentationDetents(printing ? [.large] : [.height(250)])
+        .presentationDetents(printing ? [.large] : typeSize.isAccessibilitySize ? [.medium, .large] : [.height(250)])
         .preferredColorScheme(.light)
         .task(id: attempt) {
             guard printing else { return }

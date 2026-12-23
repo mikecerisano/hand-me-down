@@ -1,4 +1,5 @@
 import CoreImage
+import CoreMedia
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -17,7 +18,7 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
     init() {
         library = PhotoLibrary(directory: directory)
         model = CameraModel(camera: camera, library: library, reviewDuration: .milliseconds(30), timerTick: .milliseconds(10),
-                            failureDuration: .milliseconds(40), holdDelay: .milliseconds(60), recorder: recorder,
+                            failureDuration: .milliseconds(40), holdDelay: .milliseconds(60), questionPause: .milliseconds(20), recorder: recorder,
                             // Its own settings, so a camera chosen in another test or in the app cannot leak in.
                             defaults: UserDefaults(suiteName: "camera-model-tests-\(UUID().uuidString)")!)
     }
@@ -307,7 +308,7 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path) }
         await model.shutter()
-        #expect(model.status == .failed("Card error"))
+        #expect(model.status == .failed("Photo not saved yet"))
         #expect(await library.all().isEmpty)
     }
 
@@ -333,7 +334,7 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
         await model.appear()
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory.path)
         await model.shutter()
-        #expect(model.status == .failed("Card error"))
+        #expect(model.status == .failed("Photo not saved yet"))
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
         await model.shutter()
         for _ in 0..<40 where await library.all().count < 2 { try await Task.sleep(for: .milliseconds(50)) }
@@ -814,7 +815,7 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
 
     @Test func aDeniedMicrophoneStartsAVideoWithoutAnAudioInput() async throws {
         await camera.denyMicrophone()
-        await model.appear()
+        try await answerQuestions()
         model.shutterDown()
         for _ in 0..<200 where model.status != .recording { try await Task.sleep(for: .milliseconds(5)) }
         #expect(await recorder.silent)
@@ -981,12 +982,122 @@ private actor Counter { var value = -1; func set(_ v: Int) { value = v } }
         #expect(await library.all().isEmpty)
     }
 
-    @Test func everyOtherPermissionIsAskedForBeforeTheCameraStarts() async throws {
+    /// Somebody framing their first picture touches nothing, which used to be taken for a quiet moment.
+    @Test func nothingIsAskedBeforeTheFirstPictureAndOneThingAfterEach() async throws {
         await model.appear()
-        let events = await camera.events
-        let asked = try #require(events.firstIndex(of: "ask the rest"))
-        let started = try #require(events.firstIndex(of: "start"))
-        #expect(asked < started)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(await camera.asked.isEmpty)
+        await model.shutter()
+        try await waitUntilAsked(1)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(await camera.asked == [.microphone])
+        await model.shutter()
+        try await waitUntilAsked(2)
+        #expect(await camera.asked == [.microphone, .location])
+        let before = try #require(await camera.eventsWhenAsked.first)
+        #expect(before.contains("start") && before.contains("capture"))
+        await model.disappear()
+    }
+
+    private func patientModel() -> CameraModel {
+        CameraModel(camera: camera, library: library, reviewDuration: .milliseconds(10), holdDelay: .milliseconds(10),
+                    questionPause: .milliseconds(300), recorder: recorder,
+                    defaults: UserDefaults(suiteName: "reopened-questions-\(UUID())")!)
+    }
+
+    /// The camera is open again and nothing has been taken since: no question comes until something is.
+    private func expectAQuestionOnlyAfterAnotherPicture(_ fresh: CameraModel) async throws {
+        try await Task.sleep(for: .milliseconds(1200))
+        #expect(await camera.asked.isEmpty)
+        await fresh.shutter()
+        try await waitUntilAsked(1)
+        #expect(await camera.asked == [.microphone])
+        await fresh.disappear()
+    }
+
+    @Test func aPictureFromBeforeTheCameraWasPutAwayBringsNoQuestion() async throws {
+        let fresh = patientModel()
+        await fresh.appear()
+        await fresh.shutter()
+        #expect(fresh.frameCount == 1)
+        await fresh.disappear()
+        await fresh.appear()
+        try await expectAQuestionOnlyAfterAnotherPicture(fresh)
+    }
+
+    /// Folded and unfolded so fast that the camera never stopped, with the picture stored only afterwards.
+    @Test func aPictureStoredAfterAQuickFoldBringsNoQuestion() async throws {
+        await camera.set(captureDelay: .milliseconds(400))
+        let fresh = patientModel()
+        await fresh.appear()
+        let shot = Task { await fresh.shutter() }
+        for _ in 0..<200 where fresh.status != .saving { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(fresh.status == .saving)
+        let closing = Task { await fresh.disappear() }
+        try await Task.sleep(for: .milliseconds(20))
+        await fresh.appear()
+        await closing.value
+        await shot.value
+        await camera.set(captureDelay: .zero)
+        #expect(fresh.frameCount == 1)
+        try await expectAQuestionOnlyAfterAnotherPicture(fresh)
+    }
+
+    @Test func aVideoEndedByPuttingTheCameraAwayBringsNoQuestion() async throws {
+        let fresh = patientModel()
+        await fresh.appear()
+        fresh.shutterDown()
+        for _ in 0..<200 where fresh.status != .recording { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(fresh.status == .recording)
+        try await sendRecordedFrame()
+        await fresh.disappear()
+        #expect(fresh.clipsSaved == 1)
+        await fresh.appear()
+        try await expectAQuestionOnlyAfterAnotherPicture(fresh)
+    }
+
+    private func waitUntilAsked(_ count: Int) async throws {
+        for _ in 0..<800 {
+            if await camera.asked.count >= count { return }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(await camera.asked.count >= count)
+    }
+
+    @Test func noQuestionLandsOnAShotOrAFilm() async throws {
+        let fresh = CameraModel(camera: camera, library: library, holdDelay: .milliseconds(10), questionPause: .milliseconds(150),
+                                recorder: recorder, defaults: UserDefaults(suiteName: "questions-\(UUID())")!)
+        await fresh.appear()
+        fresh.shutterDown()
+        for _ in 0..<200 where fresh.status != .recording { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(fresh.status == .recording)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(await camera.asked.isEmpty)
+        try await sendRecordedFrame()
+        await fresh.shutterUp()
+        try await waitUntilAsked(1)
+        #expect(await camera.asked == [.microphone])
+        await fresh.disappear()
+    }
+
+    @Test func theLockScreenCameraAsksNothing() async throws {
+        let locked = CameraModel(camera: camera, library: library, questionPause: .zero,
+                                 defaults: UserDefaults(suiteName: "locked-questions-\(UUID())")!, lockedCapture: true)
+        await locked.appear()
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(await camera.asked.isEmpty)
+        await locked.disappear()
+    }
+
+    @Test func theFinderIsLiveWhileAQuestionIsStillOpen() async throws {
+        let gate = await camera.pauseQuestions()
+        defer { gate.finish() }
+        await model.appear()
+        await model.shutter()
+        try await waitUntilAsked(1)
+        #expect(model.status == .ready)
+        await model.shutter()
+        #expect(await library.all().count == 2)
     }
 }
 
@@ -996,6 +1107,95 @@ extension CameraModelTests {
         model.shutterDown(from: source)
         for _ in 0..<200 where model.status != .recording { try await Task.sleep(for: .milliseconds(5)) }
         try #require(model.status == .recording)
+    }
+
+    /// Opens the camera on a phone where every question was answered long ago, and waits until it knows that.
+    private func answerQuestions() async throws {
+        await camera.answerEverything()
+        await model.appear()
+        for _ in 0..<600 {
+            // The microphone's answer has been taken in by the time the next one is looked up.
+            if await camera.checked.contains(.location) { return }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(await camera.checked.contains(.location))
+    }
+
+    /// The phone fills up part way through a video. Filming stops by itself and what was written is kept.
+    @Test func aVideoTheWriterGivesUpOnKeepsItsFirstPart() async throws {
+        let written = tempDirectory().appending(path: "written.mov")
+        let writer = MovieWriter()
+        try await writer.start(url: written)
+        let context = try #require(CGContext(data: nil, width: 320, height: 240, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let picture = try #require(context.makeImage())
+        for index in 0..<30 {
+            await writer.append(picture, at: CMTime(value: CMTimeValue(index), timescale: 30), to: written)
+        }
+        _ = try await writer.finish()
+
+        await model.appear()
+        model.shutterDown()
+        for _ in 0..<200 where model.status != .recording { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(model.status == .recording)
+        await recorder.fillUp(leaving: written)
+        await camera.send(frame: try LookRenderer().develop(originalAt: fixture("scene.heic")))
+        // Nobody lets go of the shutter.
+        for _ in 0..<800 where model.status != .failed("Shorter clip saved") { try await Task.sleep(for: .milliseconds(5)) }
+        let kept = await library.all()
+        #expect(kept.count == 1 && kept.first?.isVideo == true)
+        #expect((kept.first?.duration ?? 0) > 0.5)
+        #expect(model.clipsSaved == 1)
+        // The finger comes up at last, and no picture is taken.
+        await model.shutterUp()
+        #expect(await !camera.events.contains("capture"))
+        await model.disappear()
+    }
+
+    @Test func onlyAStoredVideoSaysAVideoIsSafe() async throws {
+        await model.appear()
+        await model.shutter()
+        #expect(model.frameCount == 1 && model.clipsSaved == 0)
+        try await startClip()
+        try await sendRecordedFrame()
+        await model.shutterUp()
+        #expect(model.frameCount == 2 && model.clipsSaved == 1)
+        await model.disappear()
+    }
+
+    @Test func aVideoFilmedBeforeTheMicrophoneQuestionDoesNotSayTheMicIsOff() async throws {
+        await camera.denyMicrophone()
+        let fresh = CameraModel(camera: camera, library: library, failureDuration: .milliseconds(300), holdDelay: .milliseconds(10),
+                                questionPause: .milliseconds(500), recorder: recorder,
+                                defaults: UserDefaults(suiteName: "first-video-\(UUID())")!)
+        await fresh.appear()
+        for words in ["Saved without sound this time", "No sound: mic is off"] {
+            fresh.shutterDown()
+            for _ in 0..<200 where fresh.status != .recording { try await Task.sleep(for: .milliseconds(5)) }
+            try #require(fresh.status == .recording)
+            try await sendRecordedFrame()
+            await fresh.shutterUp()
+            #expect(fresh.status == .failed(words))
+            // Then the question is put, and refused.
+            try await waitUntilAsked(1)
+        }
+        await fresh.disappear()
+    }
+
+    @Test func noQuestionLandsOnACameraSwipe() async throws {
+        let fresh = CameraModel(camera: camera, library: library, reviewDuration: .milliseconds(10), questionPause: .milliseconds(150),
+                                recorder: recorder, defaults: UserDefaults(suiteName: "swipe-questions-\(UUID())")!)
+        await fresh.appear()
+        await fresh.shutter()
+        fresh.beganCameraSwipe()
+        // However slowly the finger moves.
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(await camera.asked.isEmpty)
+        fresh.cancelFinderPreparation()
+        try await waitUntilAsked(1)
+        #expect(await camera.asked == [.microphone])
+        await fresh.disappear()
     }
 
     @Test func leavingDuringFailedRecordingPreservesNoticeUntilAcknowledged() async throws {
@@ -1015,6 +1215,7 @@ extension CameraModelTests {
 
     @Test func firstSilentMovieWarnsAcrossFoldExactlyOnce() async throws {
         await camera.denyMicrophone()
+        try await answerQuestions()
         try await startClip()
         try await sendRecordedFrame()
         await model.disappear()
@@ -1035,7 +1236,7 @@ extension CameraModelTests {
         try await sendRecordedFrame()
         await model.disappear()
         #expect(await library.all().isEmpty)
-        #expect(model.captureNotice == "Video pending. Reopen to retry.")
+        #expect(model.captureNotice?.contains("safe") == true)
     }
 
     @Test func interruptedMovieEndsWithoutTakingAStillOnRelease() async throws {
@@ -1079,5 +1280,307 @@ extension CameraModelTests {
         await model.disappear()
         #expect(model.captureNotice == "Recording error")
         #expect(await library.all().isEmpty)
+    }
+
+    /// VoiceOver's double tap and hold puts a real finger on the shutter. Its lift used to take a picture.
+    @Test func aHeldVideoCutShortTakesNoPictureWhenTheFingerLifts() async throws {
+        let shutter = Control.shutter(part: "shutter", at: .zero, radius: 10, model: model)
+        await model.appear()
+        shutter.held?(true)
+        for _ in 0..<200 where model.status != .recording { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(model.status == .recording)
+        try await sendRecordedFrame()
+        await model.recordingInterrupted()
+        for _ in 0..<200 where model.status != .ready { try await Task.sleep(for: .milliseconds(5)) }
+        shutter.held?(false)
+        shutter.action()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await !camera.events.contains("capture"))
+        // Even if the lift had never come, the next tap is a picture.
+        shutter.action()
+        for _ in 0..<400 {
+            if await library.all().count == 2 { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await library.all().filter { !$0.isVideo }.count == 1)
+    }
+
+    /// VoiceOver starts a video by name, so no lift follows, and its double-tap goes through the body's own shutter.
+    @Test func voiceOverCanTakeAPhotoAfterItsVideoIsInterrupted() async throws {
+        let shutter = Control.shutter(part: "shutter", at: .zero, radius: 10, model: model)
+        await model.appear()
+        await model.toggleRecording()
+        try #require(model.status == .recording)
+        try await sendRecordedFrame()
+        await model.recordingInterrupted()
+        #expect(!model.shutterPressIsBeingHandled)
+        for _ in 0..<200 where model.status != .ready { try await Task.sleep(for: .milliseconds(5)) }
+        shutter.action()
+        for _ in 0..<400 {
+            if await library.all().count == 2 { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await library.all().filter { !$0.isVideo }.count == 1)
+    }
+
+    @Test func anInterruptedVideoFreesTheShutterEvenIfTheLiftNeverComes() async throws {
+        try await startClip()
+        try await sendRecordedFrame()
+        await model.recordingInterrupted()
+        #expect(!model.captureInProgress)
+        for _ in 0..<200 where model.status != .ready { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(model.canSwipeCamera)
+        await model.shutter()
+        let all = await library.all()
+        #expect(all.count == 2 && all.filter(\.isVideo).count == 1)
+    }
+
+    /// A VoiceOver double-tap arrives as a plain shutter, with no press before it.
+    @Test func aPlainShutterEndsAVideoStartedWithATap() async throws {
+        await model.appear()
+        await model.toggleRecording()
+        try #require(model.status == .recording)
+        try await sendRecordedFrame()
+        await model.shutter()
+        #expect(model.status == .ready)
+        #expect(await library.all().map(\.isVideo) == [true])
+        await model.disappear()
+    }
+
+    @Test func theNoticeAboutAWaitingPhotoGoesOnceItIsSaved() async throws {
+        await model.appear()
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory.path)
+        await model.shutter()
+        for _ in 0..<200 where model.captureNotice == nil { try await Task.sleep(for: .milliseconds(5)) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
+        try #require(model.captureNotice != nil)
+        await model.shutter()
+        for _ in 0..<400 where model.captureNotice != nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(await library.all().count == 2)
+        #expect(model.captureNotice == nil)
+    }
+
+    /// Films a clip that cannot be filed until the returned file is taken away, then leaves the camera.
+    private func filmWithoutRoom() async throws -> (model: CameraModel, blockage: URL) {
+        let filming = CameraModel(camera: camera, library: library, failureDuration: .milliseconds(20), holdDelay: .milliseconds(10),
+                                  defaults: UserDefaults(suiteName: "waiting-\(UUID())")!)
+        await filming.appear()
+        // A plain file where the Pending folder belongs stops the finished clip from being filed.
+        let pending = directory.appending(path: "Pending")
+        try Data([0]).write(to: pending)
+        try await filmClip(with: filming)
+        #expect(filming.captureNotice?.contains("safe") == true)
+        #expect(await library.all().isEmpty)
+        return (filming, pending)
+    }
+
+    /// Films with a camera already up, then leaves it.
+    private func filmClip(with filming: CameraModel) async throws {
+        filming.shutterDown()
+        for _ in 0..<200 where filming.status != .recording { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(filming.status == .recording)
+        let frame = try LookRenderer().develop(originalAt: fixture("scene.heic"))
+        let before = filming.lcdImage
+        await camera.send(frame: frame)
+        for _ in 0..<400 where filming.lcdImage === before { try await Task.sleep(for: .milliseconds(5)) }
+        for _ in 0..<3 {
+            await camera.send(frame: frame)
+            try await Task.sleep(for: .milliseconds(60))
+        }
+        await filming.shutterUp()
+        await filming.disappear()
+    }
+
+    /// Only the newer clip was watched, so once it was filed the older one was forgotten.
+    @Test func everyWaitingVideoIsFiledBeforeTheNoticeGoes() async throws {
+        let (filming, blockage) = try await filmWithoutRoom()
+        let staged = try FileManager.default.contentsOfDirectory(at: directory.appending(path: "Recordings"), includingPropertiesForKeys: nil)
+        let older = try #require(staged.first { $0.pathExtension == "mov" })
+        await filming.appear()
+        try await filmClip(with: filming)
+        #expect(await library.all().isEmpty)
+        try FileManager.default.removeItem(at: blockage)
+        // A folder where the older clip's own note belongs holds up that clip alone, for one more try.
+        let marker = blockage.appending(path: older.deletingPathExtension().lastPathComponent + ".json")
+        try FileManager.default.createDirectory(at: marker, withIntermediateDirectories: true)
+        for _ in 0..<1200 {
+            if await library.all().count == 2, filming.captureNotice == nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await library.all().map(\.isVideo) == [true, true])
+        #expect(filming.captureNotice == nil)
+    }
+
+    @Test func aWaitingVideoIsFiledWithoutGoingBackToTheCamera() async throws {
+        let (filming, blockage) = try await filmWithoutRoom()
+        try FileManager.default.removeItem(at: blockage)
+        for _ in 0..<1500 where filming.captureNotice != nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(filming.captureNotice == nil)
+        #expect(await library.all().map(\.isVideo) == [true])
+    }
+
+    @Test func theNoticeAboutAWaitingVideoGoesOnceItIsFiled() async throws {
+        let (filming, blockage) = try await filmWithoutRoom()
+        try FileManager.default.removeItem(at: blockage)
+        await filming.appear()
+        for _ in 0..<400 where filming.captureNotice != nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(filming.captureNotice == nil)
+        #expect(await library.all().map(\.isVideo) == [true])
+        await filming.disappear()
+    }
+
+    @Test func theDateStampStaysOffAfterARelaunch() throws {
+        let store = try #require(UserDefaults(suiteName: "date-stamp-\(UUID())"))
+        func launch() -> CameraModel { CameraModel(camera: camera, library: library, recorder: recorder, defaults: store) }
+        let first = launch()
+        #expect(first.dateStampOn)
+        first.dateStampOn = false
+        #expect(!launch().dateStampOn)
+        first.dateStampOn = true
+        #expect(launch().dateStampOn)
+    }
+
+    @Test func aLateHandoffIsTakenWithTheDateStampOffButNotOnceItHasBeenMoved() throws {
+        let store = try #require(UserDefaults(suiteName: "date-handoff-\(UUID())"))
+        store.set(false, forKey: UserDefaults.dateStampKey)
+        var reply = CaptureContext()
+        reply.camera = "instant"
+        let moved = CameraModel(camera: camera, library: library, recorder: recorder, defaults: store)
+        moved.dateStampOn = true
+        #expect(!moved.acceptLateHandoff(reply))
+        store.set(false, forKey: UserDefaults.dateStampKey)
+        let idle = CameraModel(camera: camera, library: library, recorder: recorder, defaults: store)
+        #expect(!idle.dateStampOn)
+        #expect(idle.acceptLateHandoff(reply))
+        #expect(idle.camera.id == "instant" && !idle.dateStampOn)
+    }
+
+    @Test func theRowCanBeBrowsedWithCameraAccessOff() async throws {
+        #expect(!model.canBrowse)
+        await camera.set(access: .denied)
+        await model.appear()
+        #expect(!model.canSwipeCamera && model.canBrowse)
+        model.step(1)
+        #expect(model.camera.id == "disposable" && model.status == .permissionNeeded)
+        await model.disappear()
+        #expect(!model.canBrowse)
+    }
+
+    @Test func theRowHoldsStillWhileShootingOrFilming() async throws {
+        await model.appear()
+        #expect(model.canBrowse)
+        model.shutterDown()
+        #expect(!model.canBrowse)
+        for _ in 0..<200 where model.status != .recording { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(model.status == .recording)
+        #expect(!model.canBrowse)
+        try await sendRecordedFrame()
+        await model.shutterUp()
+        #expect(model.canBrowse)
+        await camera.set(captureDelay: .milliseconds(80))
+        let press = Task { await model.shutter() }
+        for await _ in camera.captureStarted { break }
+        #expect(model.status == .saving && !model.canBrowse)
+        await press.value
+    }
+
+    @Test func besideAnotherAppTheFinderSaysWhatToDoAndComesBackByItself() async throws {
+        await model.appear()
+        await model.cameraInterrupted()
+        #expect(model.status == .ready)
+        await camera.set(crowded: true)
+        await model.cameraInterrupted()
+        #expect(model.status == .failed("Make HandMeDown full screen"))
+        #expect(model.canBrowse)
+        // The message stays, and a press tries again without taking a picture.
+        try await Task.sleep(for: .milliseconds(80))
+        model.shutterDown()
+        await model.shutterUp()
+        #expect(model.status == .failed("Make HandMeDown full screen"))
+        await camera.set(crowded: false)
+        await model.cameraCameBack()
+        #expect(model.status == .ready)
+        #expect(await library.all().isEmpty)
+    }
+
+    @Test func leavingAStrandedCameraStillLetsGoOfIt() async throws {
+        await camera.set(crowded: true)
+        await model.appear()
+        #expect(model.status == .failed("Make HandMeDown full screen"))
+        await model.disappear()
+        #expect(model.status == .starting)
+        #expect(await camera.events.last == "stop")
+    }
+
+    /// Films a frame that is white on its left half and black on its right, and returns the first picture of the clip.
+    /// PLAY on the camera must know how far the clip was turned, to show it as the finder did.
+    private func filmHalves(held finder: FinderPose, turns: Int) async throws -> CGImage {
+        await camera.set(finder: finder)
+        let filming = CameraModel(camera: camera, library: library, holdDelay: .milliseconds(10),
+                                  defaults: UserDefaults(suiteName: "upright-\(UUID())")!)
+        let frame = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 720, height: 1080))
+            .composited(over: CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 1440, height: 1080)))
+        await filming.appear()
+        filming.shutterDown()
+        for _ in 0..<200 where filming.status != .recording { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(filming.status == .recording)
+        await camera.send(frame: frame)
+        for _ in 0..<400 where filming.lcdImage == nil { try await Task.sleep(for: .milliseconds(5)) }
+        for _ in 0..<3 {
+            await camera.send(frame: frame)
+            try await Task.sleep(for: .milliseconds(60))
+        }
+        await filming.shutterUp()
+        await filming.reviewLast()
+        #expect(filming.movieReview?.turns == turns)
+        await filming.disappear()
+        let clip = try #require(await library.all().first)
+        try #require(clip.isVideo)
+        let url = await library.originalURL(for: clip)
+        return try #require(await Thumbnailer().render(record: clip, originalAt: url, longEdge: 240))
+    }
+
+    @Test func aLandscapeVideoIsNotTurned() async throws {
+        let picture = try await filmHalves(held: FinderPose(), turns: 0)
+        #expect(picture.width > picture.height)
+        let pixels = Pixels(picture)
+        let left = pixels.brightness(aroundX: picture.width / 4, y: picture.height / 2)
+        let right = pixels.brightness(aroundX: picture.width * 3 / 4, y: picture.height / 2)
+        #expect(left > right + 50)
+    }
+
+    @Test func turningThePhoneMidwayDoesNotTurnTheClip() async throws {
+        await camera.set(finder: FinderPose(clockwiseTurns: 1))
+        try await startClip()
+        await camera.set(finder: FinderPose())
+        try await sendRecordedFrame()
+        await model.shutterUp()
+        #expect(await recorder.turns == 1)
+        try await startClip()
+        try await sendRecordedFrame()
+        await model.shutterUp()
+        #expect(await recorder.turns == 0)
+    }
+
+    @Test func aHandmadeCameraFilmedUprightIsTurnedToo() async throws {
+        _ = try pickUpHandmade()
+        await camera.set(finder: FinderPose(clockwiseTurns: 1, mirrored: true))
+        try await startClip()
+        try await sendRecordedFrame()
+        await model.shutterUp()
+        #expect(await recorder.turns == -1)
+        let size = await recorder.size
+        #expect(size.width >= size.height)
+    }
+
+    /// The finder is a mirror when the camera faces you, so the same quarter turn goes the other way.
+    @Test(arguments: [false, true])
+    func aVideoFilmedUprightPlaysUpright(front: Bool) async throws {
+        let picture = try await filmHalves(held: FinderPose(clockwiseTurns: 1, mirrored: front), turns: front ? 3 : 1)
+        #expect(picture.height > picture.width)
+        let pixels = Pixels(picture)
+        let top = pixels.brightness(aroundX: picture.width / 2, y: picture.height / 4)
+        let bottom = pixels.brightness(aroundX: picture.width / 2, y: picture.height * 3 / 4)
+        #expect(front ? bottom > top + 50 : top > bottom + 50)
     }
 }

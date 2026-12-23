@@ -17,6 +17,19 @@ function page(id,p){
     .replaceAll('Community camera · HandMeDown Workshop',()=>title)
     .replace('<title>', '<link rel="canonical" href="'+url+'"><title>');
 }
+// The recipe behind an ID never changes, so neither does its picture. Approval is
+// still checked on every request, before a kept picture is handed out.
+const drawn=new Map();
+async function picture(id,p){
+  let png=drawn.get(id);
+  if(!png){
+    if(drawn.size>=12)drawn.delete(drawn.keys().next().value);
+    png=artwork(p);
+    drawn.set(id,png);
+    png.catch(()=>drawn.delete(id));
+  }
+  return png;
+}
 let scene;
 async function artwork(p){
   const {createCanvas,loadImage,GlobalFonts}=require('@napi-rs/canvas');
@@ -60,9 +73,11 @@ module.exports=async(req,res)=>{
       return res.end('<p>Camera unavailable. <a href="/community/">Back to the camera gallery</a></p>');
     }
     const png=image==='1';
-    const body=png?await artwork(p):page(id,p);
+    const body=png?await picture(id,p):page(id,p);
     res.setHeader('Content-Type',png?'image/png':'text/html; charset=utf-8');
-    if(starter)res.setHeader('Vercel-CDN-Cache-Control','public, s-maxage=86400');
+    // A busy chat asks for the same card many times. A camera taken down still
+    // leaves its page and card within a minute.
+    res.setHeader('Vercel-CDN-Cache-Control','public, s-maxage='+(starter?86400:60));
     res.end(body);
   }catch(e){
     console.error('Workshop card unavailable',e.name);

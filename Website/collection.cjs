@@ -15,7 +15,7 @@ const cameras = [
   ['nocturne-500t','Nocturne 500T','cinema-midnight','neon','1998','Tungsten night film',
     'Wait for the streetlights to come on. The shadows go cool and a thin red halo gathers around the hottest lights. Look at the edges of the signs.'],
   ['funsnap-27','FunSnap 27','disposable','cat','1996','Disposable camera',
-    'Wind the wheel between shots, just like the cardboard camera you took on a school trip. The corners go dark and the grain catches the warm light.'],
+    'Flick the wheel for that school-trip click, or just press the shutter and it winds itself. The corners go dark and the grain catches the warm light.'],
   ['storybook-35','Storybook 35','cinema-storybook','dogs','1965','Pastel 35 mm film',
     'Try a portrait beside a window. The blacks soften, colours turn warm and a fine layer of grain stays visible in the quieter parts of the frame.'],
   ['popprint','Popprint','instant','cat','1999','Square instant camera',
@@ -71,8 +71,7 @@ module.exports = function collection({page,copy,join}) {
         <div class="pair"><img width="1100" height="756" src="${c.body}" alt="Back of the ${c.name} camera in HandMeDown">
           <a href="${c.print}" class="proof" aria-label="View larger sample print from ${c.name}"><img src="${c.print}" alt="${c.scene[0]}"></a></div>
         <div><p class="credit">${c.year} · ${c.kind}</p><h1>${c.name}</h1>
-        <p>${c.tip}</p>${join}
-        <p class="instructions">Free beta · iOS 27+ and iPadOS 27+</p></div>
+        <p>${c.tip}</p>${join}</div>
       </article>
       <div class="nextCamera"><small><a href="${c.print}">Full sample</a> · ${c.scene[0]}<br>${c.scene[1]}</small>
       <a href="${next.url}" rel="next">Next up · ${next.name} →</a></div>`,c.body);

@@ -25,11 +25,12 @@ struct PhotoStripSelection: Identifiable, Sendable {
 
     /// Never reconstruct a hidden camera/date caption in the strip footer.
     var footerDate: String {
-        guard prints.allSatisfy(\.showsCaption), let first = prints.first, let last = prints.last else { return "" }
+        let days = prints.map { $0.stampDate() }
+        guard prints.allSatisfy(\.showsCaption), let first = days.min(), let last = days.max() else { return "" }
         let formatter = DateIntervalFormatter()
         formatter.dateStyle = .medium
         formatter.timeStyle = .none
-        return formatter.string(from: first.capturedAt, to: last.capturedAt)
+        return formatter.string(from: first, to: last)
     }
 
     private init(prints: [PhotoRecord]) { self.prints = prints }

@@ -26,7 +26,7 @@ Each camera has its own 3D body, controls, sounds and way of making a picture. W
 [Open Gumdrop in the Workshop](https://handmedown.camera/workshop/#try=gumdrop) and move the shutter to the other side. Change the finish, try Super 8 grain or give the highlights a red glow. You can build in the app or in a browser.
 
 - **Shoot with it.** In the app, tap **Try** for a live viewfinder. Save the camera to your bag to keep it handy.
-- **Take it with you.** Save a recipe file before leaving the web editor. Open it on your phone or send a friend a camera link.
+- **Take it with you.** Save a recipe file from the web editor to keep your camera for good. Open it on your phone or send a friend a camera link.
 - **Share it with everyone.** Submit your design for review. Approved cameras appear in the [community gallery](https://handmedown.camera/community/), where anyone can try them or make a variation. No GitHub account needed.
 
 [Workshop guide and recipe formats](Workshop/README.md)

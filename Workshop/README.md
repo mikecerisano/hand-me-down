@@ -34,7 +34,13 @@ In **Parts**, drag anywhere on a part to move it. Yellow guides show when its ce
 
 Open **Camera Bag → Community** in the app. Try a camera live, add it to your bag, or tap the camera to edit a copy. Closing the gallery takes you back to the bag. While editing, **My Cameras → Gallery** opens the same collection. You can also [browse on the web](https://handmedown.camera/community/).
 
-**Add to bag** puts the saved camera in your hand. Close the Duo or return to the camera and swipe between your designs and the included cameras. Previously saved designs join automatically, with the newest one a swipe right from Pixie when both are carried. Under **Handmade**, tap **Use** to pick one directly, **Shelve** to hide it from swipes, or **Carry** to bring it back. Tapping the artwork opens the Workshop. Drafts and temporary **Try** sessions stay out of the rotation. The separate Lock Screen extension uses a built-in camera.
+**Add to bag** puts the saved camera in your hand. It is also in **Try**, where pressing REC offers to add the camera and pick it up, because only a carried camera films. If the bag already has a camera with the same name, choose **Replace** or **Keep both**. A replacement keeps the old one's place in the row and goes straight in your hand, even if the old one was on the shelf. Prints never change. Close the Duo or return to the camera and swipe between your designs and the included cameras. Previously saved designs join automatically, with the newest one a swipe right from Pixie when both are carried. Under **Handmade**, tap **Use** to pick one directly, **Shelve** to hide it from swipes, or **Carry** to bring it back. Tapping the artwork opens the Workshop. Drafts and temporary **Try** sessions stay out of the rotation. The separate Lock Screen extension uses a built-in camera.
+
+**Report** sends a camera for another check and hides it on that device. **Show hidden cameras** at the end of the gallery brings it back.
+
+## Send a camera to a friend
+
+In the app, choose **Recipe → Share recipe**, or **Files → Transfer → Share camera**. It sends a picture and a link. The design sits after the `#` of the link, so the website never receives it. The page shows the camera, and on an iPhone or iPad offers **Open in HandMeDown**, which uses `handmedown://workshop#camera=…`. Older betas open without the camera. **Save recipe** still makes a file.
 
 ## Send a camera for consideration
 
@@ -54,6 +60,10 @@ Use the [review desk](https://handmedown.camera/admin/) to inspect the body, con
 2. Load that file in the offline reviewer described below. Inspect the name, credit, rights, body, controls and sample prints. Ask for changes on the issue if needed. Only the maintainer approves inclusion.
 3. Follow the [approval steps](Workshop-Desk-Pocket/README.md#sharing-and-review) with the exact reviewed file. Run `node review.cjs` from `Workshop-Desk-Pocket/Source`. From the Workshop directory, copy the resulting `Workshop-Desk-Pocket/Source/Web/catalog.js` to `Workshop-Simulator/Bridge/Web/catalog.js`.
 4. From `Workshop-Simulator`, run `node check-review.cjs` to verify the app catalogue against the approved hashes. Test the example through its existing recipe link. Bundled examples remain available to people with saved copies or links. The community gallery shows only approved submissions from the review desk.
+
+## Check the app editor
+
+From `Workshop-Simulator`, run `python3 Bridge/assemble.py --app` and `python3 ../Workshop-Desk-Pocket/Source/Web/bundle.py`, then `node check-editor.cjs`. It opens the assembled pages in headless Chrome with a stand-in for the app. It uses no network and no simulator. `verify-local.sh` does all of this too when Chrome is installed.
 
 ## Development tools
 

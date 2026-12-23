@@ -27,6 +27,26 @@ import UniformTypeIdentifiers
         }
     }
 
+    /// Picked on its own, a print used to go out as a bare photo while the same print held went out on its paper.
+    @Test func onePickedPrintGoesOutOnItsPaper() async throws {
+        let library = PhotoLibrary(directory: tempDirectory())
+        var record = try await library.add(original: Data(contentsOf: fixture("scene.heic")), fileExtension: "heic", capturedAt: .now,
+                                           cameraID: "instant", flashFired: false, dateStampOn: false)
+        record.caption = "On the dock"
+        let printer = PhotoStripPrinter(library: library)
+        let data = try await PickedPrint(record: record, printer: printer).exported(as: .heic)
+        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+        let sheet = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        // The picture is square. The sheet has a deep margin for the writing under it.
+        #expect(sheet.height > sheet.width)
+        #expect(await PickedPrint(record: record, printer: printer).hasOriginal())
+        try await library.delete(record.id)
+        #expect(await !PickedPrint(record: record, printer: printer).hasOriginal(), "SHARE is not offered for a picture that is not here")
+        await #expect(throws: (any Error).self) {
+            _ = try await PickedPrint(record: record, printer: printer).onPaper()
+        }
+    }
+
     @Test func stripAndSeparatePhotosExportTheEditedPixels() async throws {
         let library = PhotoLibrary(directory: tempDirectory())
         let data = try Data(contentsOf: fixture("scene.heic"))

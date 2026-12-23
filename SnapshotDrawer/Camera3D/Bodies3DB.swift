@@ -175,7 +175,7 @@ struct Rangefinder3DBody: View {
                 return (Studio.leather(), parts)
             }, controls: [
                 .shutter(part: "shutter", at: shutter, radius: 6.6, model: model),
-                Control("Flash", frame: track.insetBy(dx: -5, dy: -4)) { model.flashOn.toggle() },
+                .flashSlide(track: track, touch: track.insetBy(dx: -5, dy: -4), model: model),
                 Control("Self-timer", part: "timer", at: timer, radius: 5.5) { Task { await model.selfTimer(seconds: 10) } },
                 Control("Front camera", part: "flip", at: flip, radius: 5.5) { Task { await model.flipCamera() } },
                 .dial("Shutter speed dial", part: "dial-face", at: dial, radius: 9),
@@ -274,8 +274,8 @@ struct Tough3DBody: View {
                 return (Studio.paint(rgb(0.99, 0.74, 0.04), metalness: 0.25, roughness: 0.42), parts)
             }, controls: [
                 .shutter(part: "shutter", at: shutter, radius: 9, model: model),
-                Control("W", part: "key0", frame: keys[0]) { model.zoom -= 0.5 },
-                Control("T", part: "key1", frame: keys[1]) { model.zoom += 0.5 },
+                Control("W", part: "key0", frame: keys[0]) {}.zooms(.wider, model),
+                Control("T", part: "key1", frame: keys[1]) {}.zooms(.closer, model),
                 Control("Flash", part: "key2", frame: keys[2]) { model.flashOn.toggle() },
                 Control("Self-timer", part: "key3", frame: keys[3]) { Task { await model.selfTimer(seconds: 10) } },
                 Control("Review last picture", part: "key4", frame: keys[4]) { Task { await model.reviewLast() } },

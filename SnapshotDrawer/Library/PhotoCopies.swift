@@ -28,6 +28,17 @@ enum CopyChoice: String, CaseIterable, Codable, Sendable {
     }
 }
 
+/// The kind of copy picked while Photos access was refused. It covers only the trip to
+/// Settings, where a change of access can make iOS close the app. Access granted later for
+/// some other reason must never turn copying on by itself.
+struct PhotosRequest: Codable, Equatable, Sendable {
+    static let key = "drawer.photos.asked.v1"
+    let choice: CopyChoice
+    let asked: Date
+
+    func stands(at now: Date = .now) -> Bool { (0..<600).contains(now.timeIntervalSince(asked)) }
+}
+
 /// Freeze the capture-time look. The queue lives beside the index, never
 /// in a locked extension or in a shared backup. Photos writes are add-only.
 struct PhotoCopies: Sendable {
@@ -82,6 +93,8 @@ struct PhotoCopies: Sendable {
             }
             guard current() == consent.generation else { break }
             guard ids.contains(job.record.id) else {
+                // In the bin it may still be put back, and its copy is still wanted then.
+                if try await library.deletion(of: job.record.id)?.action == .deleted { continue }
                 // The queue can be enumerated between a new marker and its index write.
                 if try await !library.checkedRecords().contains(where: { $0.id == job.record.id }) {
                     try files.removeItem(at: url)

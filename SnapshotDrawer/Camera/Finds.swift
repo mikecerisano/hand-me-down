@@ -1,6 +1,31 @@
 import Foundation
 import Observation
 
+/// The order the owner has put the cameras in, kept as a plain list of ids. An id nobody knows is passed
+/// over, but stays in the list: it may be a handmade camera or a pack that has not come back yet.
+enum CameraOrder {
+    enum Side: Sendable { case before, after }
+
+    /// The cameras there are, in the saved order. Any it does not mention follow at the end, as they were.
+    static func arranged(_ natural: [String], by saved: [String]) -> [String] {
+        let known = Set(natural)
+        var placed = Set<String>()
+        let kept = saved.filter { known.contains($0) && placed.insert($0).inserted }
+        return kept + natural.filter { !placed.contains($0) }
+    }
+
+    /// The list to save once a camera has been put beside another.
+    static func moving(_ id: String, _ side: Side, _ other: String, natural: [String], saved: [String]) -> [String] {
+        var placed = Set<String>()
+        var list = (saved + natural).filter { placed.insert($0).inserted }
+        guard id != other, placed.contains(id), placed.contains(other) else { return saved }
+        list.removeAll { $0 == id }
+        guard let at = list.firstIndex(of: other) else { return saved }
+        list.insert(id, at: side == .before ? at : at + 1)
+        return list
+    }
+}
+
 /// Which cameras have been found. Three are in the drawer from the start, ready to shoot; the other seven
 /// turn up among the prints, one for every few pictures taken. Nothing here ever stands between a person
 /// and a picture: the camera in hand always works.
@@ -10,16 +35,19 @@ import Observation
     static let starting = ["pink-compact", "disposable", "instant"]
     /// The order the rest turn up in: the most different from what is already in hand first.
     static let hidden = ["flip-phone", "bw-rangefinder", "toy", "silver-brick", "camcorder", "tough", "superzoom"]
-    /// How many pictures in the drawer it takes for each next camera to turn up.
+    /// How many pictures have to be taken for each next camera to turn up.
     static let picturesEach = 3
 
     private(set) var found: Set<String> = []
     /// Cameras found but left on the shelf at home: kept, but not carried, so a swipe on the camera passes them by.
     private(set) var shelved: Set<String> = []
+    /// The owner's own order, or empty while nothing has been moved.
+    private(set) var order: [String] = []
     private let defaults: UserDefaults
     private let lineup: CameraLineup
     private static let key = "camerasFound"
     private static let shelfKey = CaptureContext.shelfKey
+    private static let mostPrintsKey = "mostPrintsSeen"
 
     init(defaults: UserDefaults = .shelf, lineup: CameraLineup) {
         self.defaults = defaults
@@ -79,7 +107,7 @@ import Observation
         let id = defaults.string(forKey: lineup.selection.rawValue) ?? defaults.string(forKey: CaptureContext.Selection.camera.rawValue)
         let last = CameraCatalog.camera(id: id ?? "")
         if isCarried(last.id) { return last }
-        let row = CameraCatalog.all
+        let row = arranged(CameraCatalog.all)
         let start = row.firstIndex(of:last) ?? 0
         return (1...row.count).lazy.map { row[(start + $0) % row.count] }
             .first { self.cameras.contains($0) && !self.shelved.contains($0.id) } ?? cameras.first ?? last
@@ -87,10 +115,25 @@ import Observation
 
     private var pickKey: String { "lastPick." + lineup.selection.rawValue }
 
-    func handoff(lockedPick: Date? = nil) -> CaptureContext {
+    /// What was last chosen on the Lock Screen, never set in the app. Each handoff takes the place of the one
+    /// before, which the app may not have read yet, so both go every time.
+    @ObservationIgnored private var lockedPick: Date?
+    @ObservationIgnored private var lockedStamp: Date?
+
+    func handoff(lockedPick: Date? = nil, lockedStamp: Date? = nil) -> CaptureContext {
+        self.lockedPick = lockedPick ?? self.lockedPick
+        self.lockedStamp = lockedStamp ?? self.lockedStamp
         var context = CaptureContext.snapshot(from: defaults, inHand: lastBuiltIn.id, selection: lineup.selection)
-        context.pickedWhileLocked = lockedPick
+        context.pickedWhileLocked = self.lockedPick
+        context.dateStampMoved = self.lockedStamp
         return context
+    }
+
+    /// Where the date switch was left on the Lock Screen, if that was after it was last moved in the app.
+    func returningDateStamp(_ context: CaptureContext) -> Bool? {
+        guard let moved = context.dateStampMoved,
+              moved > (defaults.object(forKey: UserDefaults.dateStampMovedKey) as? Date ?? .distantPast) else { return nil }
+        return context.dateStampOn
     }
 
     /// Only import the selection. The app owns its bag, tuning and unlocks.
@@ -118,6 +161,9 @@ import Observation
 
     func install(_ context: CaptureContext) {
         context.install(in: defaults, selection: lineup.selection)
+        let mine = lineup.selection == .betaCamera ? context.betaCamera : context.camera
+        lockedPick = mine == nil ? nil : context.pickedWhileLocked
+        lockedStamp = context.dateStampMoved
         reload()
     }
 
@@ -127,6 +173,7 @@ import Observation
         found = saved.intersection(included).union(Self.starting)
         shelved = Set(defaults.stringArray(forKey: Self.shelfKey) ?? [])
         shelved.formUnion(handmadeShelf)
+        order = defaults.stringArray(forKey: CaptureContext.orderKey) ?? []
         // The camera last in hand is found, however it got there (it may be from before cameras were hidden).
         if let inHand = defaults.string(forKey: CaptureContext.Selection.camera.rawValue), included.contains(inHand) { found.insert(inHand) }
         // A pack can be the only thing in the bag, and the capture extension
@@ -142,7 +189,7 @@ import Observation
         return camera.cameraPack.map { lineup.packs.contains($0) } ?? true
     }
 
-    /// Stock bodies in the bag UI. Saved designs have their own Handmade section.
+    /// The built-in cameras there are to pick up, in the catalogue's order.
     var cameras: [CameraSpec] {
         CameraCatalog.all.filter { camera in
             if camera.cameraPack != nil { return permits(camera) }
@@ -150,9 +197,49 @@ import Observation
         }
     }
 
-    /// The cameras in the bag, in the drawer's order. Reload and shelving keep one available.
-    var carried: [CameraSpec] {
-        (Array(handmade.reversed()) + cameras).filter { !shelved.contains($0.id) }
+    private func arranged(_ row: [CameraSpec]) -> [CameraSpec] {
+        guard !order.isEmpty else { return row }
+        let byID = Dictionary(row.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return CameraOrder.arranged(row.map(\.id), by: order).compactMap { byID[$0] }
+    }
+
+    /// Every camera there is to pick up, handmade ones included, in the owner's order. Until something is
+    /// moved, that is the handmade cameras first and then the catalogue.
+    var owned: [CameraSpec] { arranged(Array(handmade.reversed()) + cameras) }
+
+    /// The cameras in the bag, in the owner's order. Reload and shelving keep one available.
+    var carried: [CameraSpec] { owned.filter { !shelved.contains($0.id) } }
+
+    /// The cameras lying with this one, in the bag or on the shelf.
+    func row(with id: String) -> [CameraSpec] {
+        let away = shelved.contains(id)
+        return owned.filter { shelved.contains($0.id) == away }
+    }
+
+    /// Puts a camera beside another. A swipe on the camera, here and on the Lock Screen, follows.
+    /// Returns whether anything moved.
+    @discardableResult func place(_ id: String, _ side: CameraOrder.Side, _ other: String) -> Bool {
+        let now = owned.map(\.id)
+        let next = CameraOrder.moving(id, side, other, natural: now, saved: order)
+        guard CameraOrder.arranged(now, by: next) != now else { return false }
+        order = next
+        defaults.set(next, forKey: CaptureContext.orderKey)
+        return true
+    }
+
+    /// A camera saved over an older one of itself takes that one's place in the order.
+    func replace(_ old: String, with new: String) {
+        guard old != new, order.contains(old) else { return }
+        order = order.filter { $0 != new }.map { $0 == old ? new : $0 }
+        defaults.set(order, forKey: CaptureContext.orderKey)
+    }
+
+    /// Moves a camera along its own row, for anyone not dragging it. It stops at the ends.
+    @discardableResult func shift(_ id: String, by places: Int) -> Bool {
+        let row = row(with: id).map(\.id)
+        guard places != 0, let start = row.firstIndex(of: id) else { return false }
+        let end = min(row.count - 1, max(0, start + places))
+        return place(id, places < 0 ? .before : .after, row[end])
     }
 
     func isCarried(_ id: String) -> Bool { carried.contains { $0.id == id } }
@@ -165,7 +252,7 @@ import Observation
         if let index = row.firstIndex(where: { $0.id == id }) {
             return row[((index + offset) % row.count + row.count) % row.count]
         }
-        let all = Array(handmade.reversed()) + CameraCatalog.all, direction = offset < 0 ? -1 : 1
+        let all = arranged(Array(handmade.reversed()) + CameraCatalog.all), direction = offset < 0 ? -1 : 1
         guard let start = all.firstIndex(where: { $0.id == id }) else { return first }
         for step in 1...all.count {
             let next = all[((start + step * direction) % all.count + all.count) % all.count]
@@ -193,11 +280,24 @@ import Observation
         saveShelf()
     }
 
+    /// The most pictures known to have been taken, so throwing prints away never takes back a camera.
+    /// The shot counts leave out videos, handmade cameras, imports and the Lock Screen. For those it goes by
+    /// the most prints ever seen in the drawer at once.
+    private func picturesTaken(inDrawer pictures: Int) -> Int {
+        // A disposable UI-test drawer goes by its own prints, not by the pictures of earlier runs.
+        guard PhotoLibrary.scratchDirectory == nil || defaults !== UserDefaults.shelf else { return pictures }
+        let seen = defaults.integer(forKey: Self.mostPrintsKey)
+        // Asked every time the drawer is drawn, so it is only written down when it grows.
+        if pictures > seen { defaults.set(pictures, forKey: Self.mostPrintsKey) }
+        let shots = CameraCatalog.all.reduce(0) { $0 + Wear.shots(for: $1.id, defaults: defaults) }
+        return max(pictures, seen, shots)
+    }
+
     /// The camera lying among the prints waiting to be noticed, if enough pictures have been taken for one.
     func lying(pictures: Int) -> CameraSpec? {
         guard !lineup.showsAllIncluded, let next = Self.hidden.first(where: { !found.contains($0) }) else { return nil }
         let alreadyTurnedUp = Self.hidden.filter { found.contains($0) }.count
-        return pictures >= Self.picturesEach * (alreadyTurnedUp + 1) ? CameraCatalog.camera(id: next) : nil
+        return picturesTaken(inDrawer: pictures) >= Self.picturesEach * (alreadyTurnedUp + 1) ? CameraCatalog.camera(id: next) : nil
     }
 
     /// Keeps a camera: from now on it is in the row with the others.

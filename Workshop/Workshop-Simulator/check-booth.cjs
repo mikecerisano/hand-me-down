@@ -12,7 +12,7 @@ function editor(){
   }
   const env=vm.createContext({
     $,Recipe,calls,setTimeout,clearTimeout,model:null,recipeTicket:0,blocked:()=>false,
-    document:{createElementNS:()=>({setAttribute(){},append(){}}),addEventListener(){},querySelector:$,fonts:{ready:Promise.resolve()}},
+    document:{createElementNS:()=>({setAttribute(){},append(){}}),addEventListener(){},querySelector:$,fonts:{ready:Promise.resolve(),load:async()=>[]}},
     window:{addEventListener(){},openGallery:async direct=>calls.push("gallery "+direct),webkit:{messageHandlers:{workshop:{
       async postMessage(data){
         calls.push(data.action);
@@ -58,8 +58,10 @@ function editor(){
   draft.model={...draft.model,name:"Second try"};
   await Promise.all([draft.shootCamera(),draft.shootCamera()]);
   assert.deepEqual(draft.calls,["editor sample","draft","live"]);
+  // A camera added to the bag in Try is news to the editor.
+  draft.window.bagChanged=p=>draft.calls.push("bag "+p.name);
   draft.finishLive(true);
-  assert.deepEqual(draft.calls.slice(-2),["focus Try","consent"]);
+  assert.deepEqual(draft.calls.slice(-2),["focus Try","bag Second try"]);
   draft.reject=true;
   draft.model={...draft.model,name:"Unsaved"};
   await draft.shootCamera();
@@ -69,5 +71,5 @@ function editor(){
   await draft.shootCamera();
   assert.deepEqual(draft.calls.slice(-2),["draft","live"]);
   assert(!draft.calls.includes("capture"));
-  console.log("Live Try checks passed for saved designs, drafts, double taps, consent and retry")
+  console.log("Live Try checks passed for saved designs, drafts, double taps, the bag and retry")
 })().catch(e=>{console.error(e);process.exitCode=1});

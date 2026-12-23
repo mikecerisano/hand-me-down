@@ -13,6 +13,9 @@ enum TidyLimits {
     static let sharpness = 0.00015
 }
 
+/// Why a picture was put among the ones that did not come out.
+enum TidyFault: String, Sendable { case dark = "too dark", blurry = "blurry" }
+
 struct TidyValue: Sendable, Equatable {
     let id: UUID
     let time: Date
@@ -101,12 +104,13 @@ actor TidyEngine {
     private let directory: URL
     init(directory: URL) { self.directory = directory.appending(path: "Tidy") }
 
-    func results(for records: [PhotoRecord], library: PhotoLibrary) async -> (moments: [TidyMoment], rejects: [UUID]) {
+    func results(for records: [PhotoRecord], library: PhotoLibrary) async -> (moments: [TidyMoment], rejects: [UUID], faults: [UUID: TidyFault]) {
         var groups = TidyGrouping()
         var rejects: [UUID] = []
+        var faults: [UUID: TidyFault] = [:]
         var comparisons: [UUID: TidyComparison] = [:]
         for record in records.filter(\.canTidy).sorted(by: { $0.capturedAt < $1.capturedAt }) {
-            guard !Task.isCancelled else { return ([], []) }
+            guard !Task.isCancelled else { return ([], [], [:]) }
             let file = directory.appending(path: "\(record.id.uuidString).json")
             var analysis = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(TidyAnalysis.self, from: $0) }
             if analysis?.small == nil {
@@ -121,14 +125,17 @@ actor TidyEngine {
             guard let analysis else { continue }
             let value = TidyValue(id: record.id, time: record.capturedAt, score: analysis.score,
                                   sharpness: analysis.sharpness, brightness: analysis.brightness)
-            if value.isDud { rejects.append(record.id) }
+            if value.isDud {
+                rejects.append(record.id)
+                faults[record.id] = value.brightness < TidyLimits.darkness ? .dark : .blurry
+            }
             comparisons[record.id] = TidyComparison(analysis)
             groups.append(value, expire: { comparisons[$0] = nil }) { a, b in
                 guard !Task.isCancelled, let other = comparisons[b] else { return nil }
                 return comparisons[a]?.distance(to: other)
             }
         }
-        return (groups.moments, Array(rejects.reversed()))
+        return (groups.moments, Array(rejects.reversed()), faults)
     }
 
     private static func analyse(_ url: URL) -> TidyAnalysis? {

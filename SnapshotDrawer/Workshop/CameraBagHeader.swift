@@ -2,14 +2,16 @@ import SwiftUI
 
 struct CameraBagHeader: View {
     @Environment(HingeRouting.self) private var trial
-    let cameras: CameraModel?
+    /// Room for an open Duo's camera hole, before the title or after the way out.
+    var leading: CGFloat = 0
+    var trailing: CGFloat = 0
     var close:()->Void
     @State private var saved: [HandmadeCamera]=[]
     @State private var drafts: [HandmadeDraft] = []
     private var workshopRouter: WorkshopRouter { trial.workshop }
-    @AppStorage(DeviceCamera.workshopRAWKey) private var preferRAW = false
-    @State private var explainRAW = false
     @State private var error: String?
+    /// Which reading of the bag is the latest. One that finishes late must not bring back what has gone.
+    @State private var reading = 0
     private var title: some View {
         Text("CAMERA BAG").modifier(Taped(tape: .blue, size: 18, lean: -1)).accessibilityAddTraits(.isHeader)
     }
@@ -35,82 +37,31 @@ struct CameraBagHeader: View {
             // Leave room for the shelf drop target on shallow screens.
             ViewThatFits(in: .horizontal) {
                 HStack { title; Spacer(); workshop; community; done }
+                    .padding(.leading, leading).padding(.trailing, trailing)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack { title; Spacer(); done }
+                        .padding(.leading, leading).padding(.trailing, trailing)
                     HStack { workshop; community }
                 }
-            }
-            // Try still follows this preference after the last camera is removed.
-            if !saved.isEmpty || preferRAW {
-                HStack {
-                    Text("Handmade").font(.custom("AvenirNext-Bold",size:20))
-                    Spacer()
-                    Button {
-                        if preferRAW { preferRAW = false } else { explainRAW = true }
-                    } label: {
-                        Label(preferRAW ? "RAW preferred" : "Prefer RAW", systemImage: preferRAW ? "checkmark.circle.fill" : "circle")
-                            .font(.subheadline.bold()).frame(minHeight:44)
-                    }.buttonStyle(.plain)
-                    .accessibilityValue(preferRAW ? "On" : "Off")
-                    .accessibilityIdentifier("workshop-prefer-raw")
-                    .alert("Keep RAW originals?", isPresented: $explainRAW) {
-                        Button("Prefer RAW") { preferRAW = true }
-                        Button("Cancel",role:.cancel) {}
-                    } message: {
-                        Text("Handmade cameras and Try will keep larger DNG files on this device when supported. Selfies, flash, zoom and dim scenes still use HEIC. Shared cameras never change this setting.")
-                    }
+                // Large text on a narrow screen: one to a line, with the way out first.
+                VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 4) { done; title }.padding(.leading, leading)
+                    workshop
+                    community
                 }
             }
+            // Tape cannot wrap. This is as large as it goes before it leaves a small phone's screen.
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
             if let error {
                 HStack {
                     Text(error).font(.subheadline)
-                    Button("RELOAD") { Task { await load(first: false) } }
+                    Button("RELOAD") { workshopRouter.bagChanged() }
                         .buttonStyle(LabelTape(tape: .blue, size: 12, minimumHitHeight: 44))
                 }
             }
-            if !saved.isEmpty {
-                ScrollView(.horizontal,showsIndicators:false) {
-                    LazyHStack(spacing:20){
-                        ForEach(saved){ camera in
-                            VStack(spacing: 0) {
-                                Button{
-                                    workshopRouter.open(camera:camera)
-                                }label:{
-                                    VStack(spacing:5){
-                                        if let data=camera.illustration,let ui=UIImage(data:data) {
-                                            Image(uiImage:ui).resizable().scaledToFit().frame(width:145,height:96).shadow(color:.black.opacity(0.45),radius:4,y:4)
-                                        }else{Image(systemName:"camera.fill").font(.largeTitle).frame(width:145,height:96)}
-                                        HStack(spacing: 6) {
-                                            Text(camera.name).font(.custom("AvenirNext-Bold", size: 14)).lineLimit(1)
-                                            Text("TRY").modifier(Taped(tape: .black, size: 10, lean: -1))
-                                        }.frame(width: 145)
-                                    }
-                                }.buttonStyle(.plain).accessibilityIdentifier("shoot-"+camera.id)
-                                    .accessibilityLabel("Try " + camera.name + " in Workshop")
-                                    .accessibilityHint("Preview or edit this design. Choose Use to shoot with it outside Workshop.")
-                                HStack(spacing: 8) {
-                                    if let cameras {
-                                        BagCameraActions(id: "workshop." + camera.id, name: camera.name, model: cameras, close: close)
-                                    }
-                                    RemoveDesignButton(name: camera.name, draft: false) {
-                                        Task {
-                                            do {
-                                                try await WorkshopShelf.shared.removeCamera(camera)
-                                                workshopRouter.bagChanged()
-                                                await load(first: false)
-                                            } catch { self.error = "Couldn’t remove this camera." }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }.padding(.horizontal,6).padding(.vertical,6)
-                }.frame(height:176)
-            }
             if !drafts.isEmpty {
-                Text("Unfinished drafts").font(.headline)
                 ScrollView(.horizontal,showsIndicators:false) {
-                    LazyHStack(spacing:20) {
+                    HStack(spacing:20) {
                         ForEach(drafts) { draft in
                             HStack {
                                 Button {workshopRouter.open(id:draft.id,camera:draft.camera,resume:true)} label:{
@@ -124,36 +75,43 @@ struct CameraBagHeader: View {
                                         do {
                                             try await WorkshopShelf.shared.discardDraft(draft)
                                             drafts.removeAll { $0.id == draft.id }
+                                            await load(first:false)
                                         } catch { self.error = "Couldn’t discard this draft." }
                                     }
                                 }
                             }
                         }
                     }
-                }.font(.subheadline).frame(height:60)
+                }.font(.subheadline)
             }
 
         }
         .disabled(workshopRouter.dismissing)
-        .foregroundStyle(Color(red:0.25,green:0.16,blue:0.09))
+        .foregroundStyle(CameraBagView.ink)
         .task { await load(first:true) }
+        .onChange(of: workshopRouter.change) { _, _ in Task { await load(first:false) } }
         .onChange(of: workshopRouter.dismissals) { _, _ in
             if workshopRouter.returnToDrawer { close() }
             else { Task { await load(first:false) } }
         }
     }
     private func load(first:Bool) async {
+        reading += 1
+        let turn = reading
+        var problem: String?
         do {
-            saved = try await WorkshopShelf.shared.cameras()
-            error = nil
+            let found = try await WorkshopShelf.shared.cameras()
+            if turn == reading { saved = found }
         } catch {
-            self.error = "Couldn’t refresh your cameras."
+            problem = "Couldn’t refresh your cameras."
         }
         do {
-            drafts = try await WorkshopShelf.shared.savedDrafts(excluding: Set(saved.map(\.id)))
+            let found = try await WorkshopShelf.shared.savedDrafts(excluding: Set(saved.map(\.id)))
+            if turn == reading { drafts = found }
         } catch {
-            self.error = self.error == nil ? "Couldn’t refresh your drafts." : "Couldn’t refresh your cameras or drafts."
+            problem = problem == nil ? "Couldn’t refresh your drafts." : "Couldn’t refresh your cameras or drafts."
         }
+        if turn == reading { error = problem }
         #if targetEnvironment(simulator) && DEBUG
         if first,let mode=UserDefaults.standard.string(forKey:"workshopTest"),!mode.isEmpty,mode != "shelf" {
             workshopRouter.open(camera:mode == "saved" ? saved.first : nil)
@@ -162,47 +120,71 @@ struct CameraBagHeader: View {
     }
 }
 
-/// Keep picking up and shelving a camera the same for every body in the bag.
-struct BagCameraActions: View {
-    @Environment(\.backToCamera) private var backToCamera
-    let id: String
-    let name: String
-    let model: CameraModel
-    let close: () -> Void
+extension HandmadeCamera {
+    /// The saved design behind a handmade camera in the bag, for opening it again or taking it out.
+    init?(_ camera: CameraSpec) {
+        guard let revision = camera.workshopRevision else { return nil }
+        self.init(id: revision.id, json: String(decoding: revision.data, as: UTF8.self),
+                  name: camera.name, illustration: camera.workshopTile)
+    }
+}
+
+/// Whether handmade cameras keep RAW originals. Shown while there are any, and for as long as it is on:
+/// Try still follows it after the last one is removed.
+struct HandmadeRAWSwitch: View {
+    let hasHandmade: Bool
+    @AppStorage(DeviceCamera.workshopRAWKey) private var preferRAW = false
+    @State private var explaining = false
 
     var body: some View {
-        let inHand = model.camera.id == id
-        let carried = model.finds.isCarried(id)
-        Group {
-            Button(inHand ? "IN HAND" : "USE") {
-                model.select(id)
-                if model.camera.id == id {
-                    close()
-                    backToCamera?()
+        if hasHandmade || preferRAW {
+            Button {
+                if preferRAW { preferRAW = false } else { explaining = true }
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Label(preferRAW ? "RAW preferred" : "Prefer RAW", systemImage: preferRAW ? "checkmark.circle.fill" : "circle")
+                        .font(.custom("AvenirNext-Bold", size: 14))
+                    Text("For handmade cameras").font(.custom("AvenirNext-Medium", size: 13))
                 }
+                .frame(minHeight: 44).contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .foregroundStyle(CameraBagView.ink)
+            .accessibilityLabel(preferRAW ? "RAW preferred" : "Prefer RAW")
+            .accessibilityValue(preferRAW ? "On" : "Off")
+            .accessibilityHint("For handmade cameras")
+            .accessibilityIdentifier("workshop-prefer-raw")
+            .alert("Keep RAW originals?", isPresented: $explaining) {
+                Button("Prefer RAW") { preferRAW = true }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Handmade cameras and Try will keep larger DNG files on this device when supported. Selfies, flash, zoom and dim scenes still use HEIC. Shared cameras never change this setting.")
+            }
+        }
+    }
+}
+
+/// The one label under every camera: which is in hand, or a single tap to swap to it.
+struct UseCameraLabel: View {
+    let id: String
+    let name: String
+    let inHand: Bool
+    let use: () -> Void
+
+    var body: some View {
+        Button(inHand ? "IN HAND" : "USE", action: use)
             .buttonStyle(LabelTape(tape: inHand ? .green : .blue, size: 11, lean: -0.7, minimumHitHeight: 44))
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
             .accessibilityLabel((inHand ? "In hand, " : "Use ") + name)
             .accessibilityIdentifier("use-\(id)")
-            .disabled(model.finds.resolve(id) == nil)
-            Button(carried ? "SHELVE" : "CARRY") {
-                if carried {
-                    if model.finds.shelve(id), inHand { model.step(1) }
-                } else { model.finds.carry(id) }
-            }
-            .buttonStyle(LabelTape(tape: carried ? .black : .green, size: 11, lean: 0.6, minimumHitHeight: 44))
-            .accessibilityLabel((carried ? "Shelve " : "Carry ") + name)
-            .accessibilityIdentifier("move-\(id)")
-            .disabled(carried && model.finds.carried.count == 1)
-        }
-        .frame(minWidth: 44, minHeight: 44)
     }
 }
 
 // Each button owns its presentation anchor, even when the tray has scrolled.
-private struct RemoveDesignButton: View {
+struct RemoveDesignButton: View {
     let name: String
     let draft: Bool
+    var onDark = false
     let remove: () -> Void
     @State private var confirming = false
 
@@ -213,7 +195,7 @@ private struct RemoveDesignButton: View {
                 else { Image(systemName: "trash") }
             }.font(.subheadline).frame(minWidth: 44, minHeight: 44)
         }
-        .foregroundStyle(Color(red: 0.52, green: 0.12, blue: 0.06))
+        .foregroundStyle(onDark ? Color(red: 1, green: 0.62, blue: 0.55) : Color(red: 0.52, green: 0.12, blue: 0.06))
         .accessibilityLabel((draft ? "Discard draft of " : "Remove camera ") + name)
         .confirmationDialog(draft ? "Discard the draft of \(name)?" : "Remove \(name) from the bag?",
                             isPresented: $confirming, titleVisibility: .visible) {

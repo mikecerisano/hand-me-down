@@ -8,6 +8,8 @@ struct WorkshopRecovery {
     private(set) var exited = false
     private(set) var reloaded = false
     private(set) var lastRecipe: String?
+    /// The camera `lastRecipe` was opened from.
+    private(set) var lastOrigin: String?
     var leavingForDrawer = false
 
     mutating func didSave(_ request: [String: String]) {
@@ -15,6 +17,7 @@ struct WorkshopRecovery {
         // Only a draft write identifies the active workbench.
         if request["action"] == "draft", let recipe = request["recipe"] {
             lastRecipe = recipe
+            lastOrigin = request["origin"]
         }
     }
 

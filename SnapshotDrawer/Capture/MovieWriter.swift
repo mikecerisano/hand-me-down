@@ -10,15 +10,21 @@ struct RecordedMovie: Sendable, Equatable {
 
 /// Something that turns a run of finished frames (and sound) into a movie file.
 protocol MovieRecording: Sendable {
-    func start(url: URL) async throws
+    /// `turns` is how many quarter turns clockwise stand the whole clip upright when it is played.
+    func start(url: URL, turns: Int) async throws
     func omitAudio(for url: URL) async
-    func append(_ image: CGImage, at time: CMTime, to url: URL) async
+    /// False once nothing more can be written, so that filming can stop there. A frame merely skipped is not a failure.
+    @discardableResult func append(_ image: CGImage, at time: CMTime, to url: URL) async -> Bool
     func appendAudio(_ chunk: AudioChunk, to url: URL) async
     /// Only an empty press returns nil. An encoding failure must never trigger a still photo.
     func finish() async throws -> RecordedMovie?
 }
 
-enum MovieError: Error { case cannotWrite }
+enum MovieError: Error {
+    case cannotWrite
+    /// The writer gave up part way. What it had written is left where it was, and may still open.
+    case partial
+}
 
 /// Writes frames that already wear a camera's look into an H.264 movie.
 actor MovieWriter: MovieRecording {
@@ -31,8 +37,9 @@ actor MovieWriter: MovieRecording {
     private var audioEnd: CMTime?
     private var includeAudio = true
     private var failed = false
+    private var turns = 0
 
-    func start(url: URL) throws {
+    func start(url: URL, turns: Int = 0) throws {
         guard writer == nil, !FileManager.default.fileExists(atPath: url.path) else {
             throw MovieError.cannotWrite
         }
@@ -41,6 +48,7 @@ actor MovieWriter: MovieRecording {
         // everything up to the last piece still opens.
         writer.movieFragmentInterval = CMTime(seconds: 2, preferredTimescale: 600)
         self.writer = writer
+        self.turns = turns
         first = nil
         last = nil
         lastAudio = nil
@@ -55,6 +63,32 @@ actor MovieWriter: MovieRecording {
         includeAudio = false
     }
 
+    /// A quarter turn about the corner, moved back so the turned picture still starts at the origin.
+    static func upright(_ turns: Int, width: CGFloat, height: CGFloat) -> CGAffineTransform {
+        switch ((turns % 4) + 4) % 4 {
+        case 1: CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: height, ty: 0)
+        case 2: CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: width, ty: height)
+        case 3: CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: width)
+        default: .identity
+        }
+    }
+
+    /// The clockwise quarter turns a finished clip asks its player for, from 0 to 3.
+    static func turns(ofMovieAt url: URL) async -> Int {
+        guard let track = try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).first,
+              let transform = try? await track.load(.preferredTransform) else { return 0 }
+        return (Int((atan2(transform.b, transform.a) / (.pi / 2)).rounded()) + 4) % 4
+    }
+
+    /// How long a clip lasts, if it opens and has a picture in it.
+    static func length(ofMovieAt url: URL) async -> TimeInterval? {
+        let asset = AVURLAsset(url: url)
+        guard let (duration, playable) = try? await asset.load(.duration, .isPlayable),
+              playable, duration.isNumeric, duration.seconds > 0,
+              let tracks = try? await asset.loadTracks(withMediaType: .video), !tracks.isEmpty else { return nil }
+        return duration.seconds
+    }
+
     /// Wait for the first rendered frame so a square camera records a square movie.
     private func begin(_ writer: AVAssetWriter, size: CVImageSize, at time: CMTime) throws {
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
@@ -64,6 +98,8 @@ actor MovieWriter: MovieRecording {
         // appendImmediately alone still stalls on track interleaving after
         // about a second of live audio, starving the shared finder as well.
         input.expectsMediaDataInRealTime = true
+        // The frames stay as the finder drew them. Players turn them, and a clip already saved is left alone.
+        input.transform = Self.upright(turns, width: CGFloat(size.width), height: CGFloat(size.height))
         guard writer.canAdd(input) else { throw MovieError.cannotWrite }
         let attributes = CVPixelBufferCreationAttributes(pixelFormatType: .init(rawValue: kCVPixelFormatType_32BGRA),
                                                          size: size)
@@ -95,26 +131,31 @@ actor MovieWriter: MovieRecording {
         return CVReadOnlyPixelBuffer(buffer)
     }
 
-    func append(_ image: CGImage, at time: CMTime, to url: URL) async {
-        guard let writer, writer.outputURL == url, !failed, time.isNumeric else { return }
-        if let last, time <= last { return }
+    @discardableResult func append(_ image: CGImage, at time: CMTime, to url: URL) async -> Bool {
+        guard let writer, writer.outputURL == url else { return true }
+        // A full disk can also stop the writer between frames.
+        if writer.status == .failed { failed = true }
+        guard !failed else { return false }
+        guard time.isNumeric else { return true }
+        if let last, time <= last { return true }
         do {
             let size = CVImageSize(width: image.width, height: image.height)
             if video == nil { try begin(writer, size: size, at: time) }
             guard let video, let pool = video.pixelBufferPool else { throw MovieError.cannotWrite }
             // Ignore a late frame with different dimensions instead of drawing a partial image.
-            guard video.sourcePixelBufferAttributes?.size == size else { return }
+            guard video.sourcePixelBufferAttributes?.size == size else { return true }
             let frame = try Self.draw(image, in: pool)
             // This reader also drives the finder. Give transient encoder pressure
             // part of a frame, without accumulating scheduler delays across sleeps.
             let clock = ContinuousClock()
             let deadline = clock.now + .milliseconds(12)
             while true {
-                guard self.writer === writer, writer.status == .writing, !failed, !Task.isCancelled else { return }
-                if let last, time <= last { return }
+                guard self.writer === writer, !Task.isCancelled else { return true }
+                guard writer.status == .writing, !failed else { failed = true; return false }
+                if let last, time <= last { return true }
                 if try video.appendImmediately(frame, with: time) {
                     last = time
-                    return
+                    return true
                 }
                 // An empty audio track can block video interleaving. Only close
                 // it under backpressure, after the 0.55 s chime and mic startup.
@@ -124,13 +165,16 @@ actor MovieWriter: MovieRecording {
                     self.sound = nil
                 }
                 let now = clock.now
-                guard now < deadline else { return }
+                guard now < deadline else { return true }
                 try await clock.sleep(until: min(deadline, now + .milliseconds(2)), tolerance: .zero)
             }
         } catch is CancellationError {
-            return
+            return true
         } catch {
+            // A new clip may have begun while this frame waited.
+            guard self.writer === writer else { return true }
             failed = true
+            return false
         }
     }
 
@@ -185,20 +229,19 @@ actor MovieWriter: MovieRecording {
         self.writer = nil
         self.video = nil
         self.sound = nil
-        guard !failed, let first, let last, writer.status == .writing else {
+        // A failure after the first frame need not cost the clip: whatever was written is finished, or left to be opened.
+        guard let first, let last else {
             let empty = !failed && first == nil && writer.status == .unknown
             if writer.status == .writing || writer.status == .unknown { writer.cancelWriting() }
             try? FileManager.default.removeItem(at: writer.outputURL)
             if empty { return nil }
             throw MovieError.cannotWrite
         }
+        guard writer.status == .writing else { throw MovieError.partial }
         video?.finish()
         sound?.finish()
         await writer.finishWriting()
-        guard writer.status == .completed else {
-            try? FileManager.default.removeItem(at: writer.outputURL)
-            throw MovieError.cannotWrite
-        }
+        guard writer.status == .completed else { throw MovieError.partial }
         return RecordedMovie(duration: (last - first).seconds + 1.0 / 30, hasAudio: hasAudio)
     }
 }

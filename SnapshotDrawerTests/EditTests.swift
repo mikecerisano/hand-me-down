@@ -57,6 +57,86 @@ import Testing
         #expect(edits.cropRect(in: landscape) == CGRect(x: 100, y: 0, width: 600, height: 600))
     }
 
+    @Test func aShapeLandsThePicturesOwnWayUpAndStandsOnEndWhenPickedAgain() {
+        let portrait = CGSize(width: 600, height: 800)
+        for shape in [4.0 / 3, 1.5, 16.0 / 9] {
+            var edits = Edits()
+            #expect(!edits.isShaped(shape))
+            edits.aspect = edits.nextAspect(shape, picture: portrait)
+            #expect(edits.aspect == 1 / shape)
+            edits.aspect = edits.nextAspect(shape, picture: portrait)
+            #expect(edits.aspect == shape && edits.isShaped(shape))
+            edits.aspect = edits.nextAspect(shape, picture: portrait)
+            #expect(edits.aspect == 1 / shape && edits.isShaped(shape))
+        }
+        // From a sideways photo, two taps give an upright crop without turning the picture.
+        var edits = Edits()
+        edits.aspect = edits.nextAspect(1.5, picture: landscape)
+        #expect(edits.aspect == 1.5)
+        edits.aspect = edits.nextAspect(1.5, picture: landscape)
+        #expect(edits.cropRect(in: landscape) == CGRect(x: 200, y: 0, width: 400, height: 600))
+        #expect(edits.quarterTurns == 0)
+        // Another shape starts afresh from the picture, whichever way the last one stood.
+        #expect(!edits.isShaped(4.0 / 3))
+        #expect(edits.nextAspect(4.0 / 3, picture: landscape) == 4.0 / 3)
+    }
+
+    @Test func aShapeFollowsATurnedPictureAndASquareStaysSquare() {
+        var edits = Edits()
+        edits.quarterTurns = 1
+        #expect(edits.nextAspect(1.5, picture: landscape) == 1 / 1.5)
+        #expect(edits.nextAspect(1.5, picture: nil) == 1.5)
+        edits.aspect = 1
+        #expect(edits.nextAspect(1, picture: landscape) == 1)
+        #expect(edits.isShaped(1) && !edits.isShaped(4.0 / 3))
+    }
+
+    @Test func spokenRulerStepsComeBackExactlyToRest() {
+        var edits = Edits()
+        for _ in 0..<3 { edits.brightness = RulerDial.nudged(edits.brightness, by: 1) }
+        #expect(abs(edits.brightness - 0.3) < 1e-12)
+        for _ in 0..<3 { edits.brightness = RulerDial.nudged(edits.brightness, by: -1) }
+        #expect(edits.brightness == 0 && edits.isUntouched)
+        // A finger can leave it between marks; the next steps still find rest.
+        var value = 0.37
+        for _ in 0..<4 { value = RulerDial.nudged(value, by: -1) }
+        #expect(value == 0)
+        #expect(RulerDial.nudged(1, by: 1) == 1 && RulerDial.nudged(-1, by: -1) == -1)
+        // A ruler that rests off centre behaves the same.
+        value = 1
+        for _ in 0..<5 { value = RulerDial.nudged(value, by: 1, in: 0.5...3, resting: 1) }
+        for _ in 0..<5 { value = RulerDial.nudged(value, by: -1, in: 0.5...3, resting: 1) }
+        #expect(value == 1)
+    }
+
+    @Test func aPushAtTheBenchNeverDealsOrPutsAwayThePrint() {
+        let pushes = [CGSize(width: 300, height: 0), CGSize(width: -300, height: 20), CGSize(width: 0, height: 400)]
+        for push in pushes {
+            #expect(PrintRelease.decide(push, atBench: true, writing: false) == .springBack)
+            let give = PrintRelease.give(push)
+            #expect(abs(give.width) < 12 && abs(give.height) < 12)
+        }
+        #expect(PrintRelease.give(.zero) == .zero)
+        // Away from the bench the same pushes do what they always did.
+        #expect(PrintRelease.decide(pushes[0], atBench: false, writing: false) == .deal(-1))
+        #expect(PrintRelease.decide(pushes[1], atBench: false, writing: false) == .deal(1))
+        #expect(PrintRelease.decide(pushes[2], atBench: false, writing: false) == .putDown)
+        #expect(PrintRelease.decide(CGSize(width: 80, height: 100), atBench: false, writing: false) == .springBack)
+    }
+
+    /// Missing a corner of the print by a hair used to put away the print, the bench and all.
+    @Test func aTapBesideThePrintAtTheBenchDoesNothing() {
+        #expect(PrintRelease.besideTap(atBench: true, writing: false) == .springBack)
+        #expect(PrintRelease.besideTap(atBench: false, writing: false) == .putDown)
+        for atBench in [false, true] { #expect(PrintRelease.besideTap(atBench: atBench, writing: true) == .liftPen) }
+    }
+
+    @Test(arguments: [false, true])
+    func aPushWhileWritingOnlyLiftsThePen(atBench: Bool) {
+        #expect(PrintRelease.decide(CGSize(width: 0, height: 200), atBench: atBench, writing: true) == .liftPen)
+        #expect(PrintRelease.decide(CGSize(width: 300, height: 0), atBench: atBench, writing: true) == .springBack)
+    }
+
     @Test func firstDragOnPopprintStartsWithTheVisibleSquare() {
         var record = PhotoRecord(id: UUID(), capturedAt: .now, cameraID: "pink-compact", lookID: "instant",
                                  flashFired: false, dateStampOn: false, originalFilename: "test.heic")

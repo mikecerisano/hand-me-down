@@ -14,6 +14,64 @@ private func addOne(_ library: PhotoLibrary, bytes: [UInt8] = [1, 2, 3], at date
 }
 
 @Suite struct PhotoLibraryTests {
+    @Test func aDrawerReadLaterLosesNothingToAnEarlyShot() async throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let old = try await addOne(PhotoLibrary(directory: dir))
+        let library = PhotoLibrary(directory: dir, readsLater: true)
+        let new = try await addOne(library)
+        #expect(try await Set(library.checkedRecords().map(\.id)) == [old.id, new.id])
+        #expect(try await Set(PhotoLibrary(directory: dir).checkedRecords().map(\.id)) == [old.id, new.id])
+        // Sharing may be the first thing asked of it.
+        let sharing = PhotoLibrary(directory: dir, readsLater: true)
+        let name = try await sharing.withExport(of: old.id) { $0.lastPathComponent }
+        #expect(name == old.originalFilename)
+    }
+
+    @Test func aDateBackKeepsTheDayThePictureWasTaken() throws {
+        var newYork = Calendar(identifier: .gregorian)
+        newYork.timeZone = try #require(TimeZone(identifier: "America/New_York"))
+        // Eight in the morning on 22 December in Tokyo.
+        var record = PhotoRecord(id: UUID(), capturedAt: Date(timeIntervalSince1970: 1_797_894_000), cameraID: "toy", lookID: "toy",
+                                 flashFired: false, dateStampOn: true, originalFilename: "a.heic")
+        #expect(DateStamp.text(for: record.stampDate(in: newYork), calendar: newYork) == "2026 12 21")
+        record.captureZone = 9 * 3600
+        #expect(DateStamp.text(for: record.stampDate(in: newYork), calendar: newYork) == "2026 12 22")
+        let words = record.taken(date: .numeric, time: .shortened)
+        #expect(words.contains("22") && words.contains("8"), "the paper agrees with the stamp")
+        record.captureZone = -5 * 3600
+        #expect(record.stampDate(in: newYork) == record.capturedAt)
+    }
+
+    @Test func aClipTheWriterGaveUpOnIsNotThrownAway() async throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let library = PhotoLibrary(directory: dir)
+        let url = try await library.reserveMovie(cameraID: "tape", capturedAt: .now)
+        try Data([1, 2, 3]).write(to: url)
+        await #expect(throws: LibraryError.writeFailed) { try await library.finishMovie(at: url, duration: 0) }
+        #expect(await library.hasStagedMovie(at: url))
+    }
+
+    @Test func puttingManyBackKeepsThoseBeforeADamagedOne() async throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let library = PhotoLibrary(directory: dir)
+        var shots = [PhotoRecord]()
+        for number in 1...3 { shots.append(try await addOne(library, bytes: [UInt8(number)])) }
+        _ = try await library.delete(Set(shots.map(\.id)))
+        let bin = try await library.recentlyDeleted()
+        let last = try #require(bin.last)
+        try Data([9]).write(to: last.url)
+        await #expect(throws: LibraryError.writeFailed) {
+            try await library.resolveDeleted(bin.map(\.change), permanently: false)
+        }
+        let reopened = PhotoLibrary(directory: dir)
+        #expect(try await Set(reopened.checkedRecords().map(\.id)) == Set(bin.dropLast().map(\.id)))
+        #expect(try await reopened.recentlyDeleted().map(\.id) == [last.id])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.appending(path: "Pending").path).isEmpty)
+    }
+
     @Test func failedUnlinkDoesNotReviveADeletedPrintDuringRepair() async throws {
         let dir = tempDirectory(), files = FileManager.default
         let library = PhotoLibrary(directory: dir)
@@ -463,6 +521,7 @@ private func addOne(_ library: PhotoLibrary, bytes: [UInt8] = [1, 2, 3], at date
         _ = try await addOne(recovered)
         let saved = try await PhotoLibrary(directory: directory).checkedRecords()
         good.starred = true
+        good.editedAt = saved.first { $0.id == good.id }?.editedAt
         #expect(saved.count == 3)
         #expect(saved.contains(good))
         #expect(saved.contains { $0.id == damaged.id && $0.originalFilename == damaged.originalFilename })

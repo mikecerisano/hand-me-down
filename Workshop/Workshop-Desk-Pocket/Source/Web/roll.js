@@ -71,7 +71,7 @@ const Roll=(()=>{
       temp.getContext("2d").putImageData(new ImageData(entry.web,base.w,base.h),0,0);
       thumb.getContext("2d").drawImage(temp,0,0,thumb.width,thumb.height);
       temp.width=temp.height=1;
-      entry.status=native?"Checking the Swift print…":"Browser print · "+base.w+" × "+base.h;
+      entry.status=native?"Checking the Swift print…":"";
     }catch{
       entry.error=true;entry.base=null;entry.warn=true;
       entry.status="Try another scene or reopen the roll."
@@ -154,6 +154,8 @@ const Roll=(()=>{
     finally{run.saving=false;present(run)}
   };
   modes[2].hidden=!native;
+  // The Mac copy compares the two renderers by name.
+  if(native)modes[1].textContent="Workshop";
   modes.forEach((b,i)=>b.onclick=()=>{
     if(!active)return;
     active.mode=i;present(active)

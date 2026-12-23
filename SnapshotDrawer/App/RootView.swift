@@ -6,9 +6,16 @@ import UIKit
 /// by an open should send the photographer back to the editor.
 @MainActor @Observable final class HingeRouting {
     enum Phase { case idle, inside, cover, returning }
-    private(set) var reading = DebugOverrides.hinge
+    private(set) var reading: HingeReading?
     private(set) var phase = Phase.idle
     private var owner: UUID?
+    private let memory: HingeMemory?
+
+    /// A phone already known to have no hinge starts as one. If a hinge ever reports, that puts it right.
+    init(memory: HingeMemory? = nil) {
+        self.memory = memory
+        reading = DebugOverrides.hinge ?? (memory?.hasHinge == false ? .absent : nil)
+    }
     #if !LOCKSCREEN
     let workshop = WorkshopRouter()
     private(set) var editorFolds = 0
@@ -40,6 +47,7 @@ import UIKit
         }
         #endif
         self.reading = reading
+        memory?.learn(reading)
         switch (phase, reading) {
         case (.inside, .closed), (.returning, .closed): phase = .cover
         case (.cover, .fullyOpen), (.cover, .partiallyOpen): phase = .returning
@@ -63,8 +71,9 @@ struct RootView<Camera: View, Scrapbook: View>: View {
     @ViewBuilder var camera: () -> Camera
     @ViewBuilder var scrapbook: () -> Scrapbook
 
-    @State private var trial = HingeRouting()
+    @State private var trial = HingeRouting(memory: HingeMemory())
     private var reading: HingeReading? { trial.reading }
+    @Environment(\.scenePhase) private var scenePhase
     /// On an iPad: whether the drawer is out. It opens on the camera.
     @State private var padDrawer = DebugOverrides.drawerOut || {
         #if DEBUG
@@ -107,6 +116,9 @@ struct RootView<Camera: View, Scrapbook: View>: View {
                             }
                             .buttonStyle(LabelTape(tape: .red, size: 16, lean: -0.8, minimumHitHeight: 44))
                             .accessibilityLabel("Open the drawer")
+                            #if !LOCKSCREEN
+                            .modifier(NewPrintInDrawer(model: cameraModel, width: 44, from: CGSize(width: 0, height: -70)))
+                            #endif
                             .padding(.vertical, 18)
                             Spacer(minLength: 0)
                         }
@@ -129,7 +141,14 @@ struct RootView<Camera: View, Scrapbook: View>: View {
                                 }
                                 .buttonStyle(LabelTape(tape: .red, size: 12, lean: -0.8, minimumHitHeight: 44))
                                 .accessibilityLabel("Open the drawer")
-                                .fixedSize().padding(.trailing, 6)
+                                .fixedSize()
+                                // Any larger and it would cover the camera's own controls.
+                                .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                                .accessibilityShowsLargeContentViewer { Label("Drawer", systemImage: "tray.full") }
+                                #if !LOCKSCREEN
+                                .modifier(NewPrintInDrawer(model: cameraModel, width: 40, from: CGSize(width: -70, height: 0)))
+                                #endif
+                                .padding(.trailing, 6)
                             }
                             .transition(.opacity)
                     } else {
@@ -148,6 +167,15 @@ struct RootView<Camera: View, Scrapbook: View>: View {
         }
         #if !LOCKSCREEN
         .modifier(WorkshopLink(library:library, cameraModel:cameraModel, trial:trial, drawer:$padDrawer))
+        // The camera's button must bring up the camera, even if the drawer was left out. A hinge decides for itself,
+        // and an open Workshop is never taken away.
+        .onChange(of: SideWanted.shared.side == nil ? nil : reading, initial: true) { _, known in
+            guard let known, let side = SideWanted.shared.answer(),
+                  known == .absent, trial.workshop.session == nil else { return }
+            padDrawer = side == .drawer
+        }
+        // A draft put away in the Workshop is worth keeping too.
+        .onChange(of: trial.workshop.dismissals) { DrawerProtection.shared.setupChanged(library) }
         .overlay(alignment: .top) {
             // Stays above both sides of a fold. Do not interrupt playback with a modal alert.
             if let message = cameraModel.captureNotice {
@@ -172,6 +200,9 @@ struct RootView<Camera: View, Scrapbook: View>: View {
         .onChange(of: reading, initial: true) { _, new in
             guard let new else { return }
             Device.hasHinge = new != .absent
+            #if !LOCKSCREEN
+            cameraModel.hinged(Device.hasHinge)
+            #endif
             if new == .absent {
                 // A phone's camera is held on its side, whatever the rotation lock says; its drawer any way up.
                 OrientationLock.set(Device.isPad || padDrawer ? OrientationLock.free : OrientationLock.camera)
@@ -180,6 +211,11 @@ struct RootView<Camera: View, Scrapbook: View>: View {
                 if UserDefaults.standard.bool(forKey: "sideways") { OrientationLock.set(.landscapeRight) }
                 #endif
             }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // At launch the first request can come before the window is ready to turn. Ask again if the camera still wants it.
+            guard phase == .active, reading == .absent, !Device.isPad, OrientationLock.mask == OrientationLock.camera else { return }
+            OrientationLock.set(OrientationLock.camera)
         }
         .onChange(of: padDrawer) { _, out in
             guard reading == .absent, !Device.isPad else { return }
@@ -196,12 +232,86 @@ struct RootView<Camera: View, Scrapbook: View>: View {
                 if reading == nil { trial.hingeChanged(.absent) }
                 return
             }
-            // A device with no hinge may never report; give it a moment, then say so.
+            // A device with no hinge may never report; give it a moment, then say so. Only its first launch waits.
             try? await Task.sleep(for: .seconds(1))
             if reading == nil { trial.hingeChanged(.absent) }
         }
     }
 }
+
+#if !LOCKSCREEN
+/// When a print goes into the drawer on a device with no hinge: once it has been looked at, and only until
+/// the drawer has first been opened.
+enum PrintArrival {
+    static func lands(from old: CameraModel.Status, to new: CameraModel.Status, taken: Int, landed: Int, seen: Bool) -> Bool {
+        old == .reviewing && new != .reviewing && taken > landed && !seen
+    }
+}
+
+/// Shows where a picture went: a little print slides from the camera behind the DRAWER label, the label gives
+/// a hop, and a corner of the print is left peeking out until the drawer is opened.
+private struct NewPrintInDrawer: ViewModifier {
+    let model: CameraModel
+    let width: CGFloat
+    /// Where the print comes from, measured from where it ends up.
+    let from: CGSize
+    @AppStorage("printsSeen") private var printsSeen = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var picture: CGImage?
+    @State private var landed = 0
+    @State private var hopping = false
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                if landed > 0, !printsSeen {
+                    print
+                        .id(landed)
+                        .transition(.asymmetric(insertion: reduceMotion ? .opacity : .offset(from).combined(with: .opacity),
+                                                removal: .opacity))
+                }
+            }
+            .scaleEffect(hopping ? 1.1 : 1)
+            .onChange(of: model.status) { old, new in
+                guard PrintArrival.lands(from: old, to: new, taken: model.frameCount, landed: landed, seen: printsSeen) else { return }
+                land()
+            }
+            // A clip is not shown back, so it goes straight in.
+            .onChange(of: model.clipsSaved) {
+                if !printsSeen { land() }
+            }
+    }
+
+    private func land() {
+        // The screen still holds the print it was showing, or the last frame filmed.
+        picture = model.lcdImage?.cgImage
+        withAnimation(.easeInOut(duration: 0.45)) { landed = model.frameCount } completion: { hop() }
+    }
+
+    private func hop() {
+        guard !reduceMotion else { return }
+        withAnimation(.easeOut(duration: 0.1)) { hopping = true } completion: {
+            withAnimation(.spring(duration: 0.4, bounce: 0.5)) { hopping = false }
+        }
+    }
+
+    private var print: some View {
+        ZStack {
+            Color(white: 0.22)
+            if let picture { Image(decorative: picture, scale: 1).resizable().scaledToFill() }
+        }
+        .frame(width: width * 0.86, height: width * 0.62)
+        .clipped()
+        .padding(width * 0.07)
+        .background(Color(red: 0.97, green: 0.96, blue: 0.93))
+        .shadow(color: .black.opacity(0.4), radius: 2, y: 1)
+        .rotationEffect(.degrees(4))
+        .offset(y: -width / 2)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+#endif
 
 /// Reads the hinge through UIKit, whose handler is called with the starting state as well as changes.
 @available(iOS 27.1, *)

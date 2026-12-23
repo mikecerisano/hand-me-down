@@ -26,7 +26,7 @@ process.env.WORKSHOP_ADMIN_HASH=createHash('sha256').update('local-review').dige
 delete process.env.BLOB_READ_WRITE_TOKEN;
 process.env.HMD_LOCAL_DESK='1';
 const api=require(resolve(stage,'api/community.js'));
-const types={'.css':'text/css','.js':'text/javascript','.html':'text/html','.json':'application/json','.png':'image/png','.webp':'image/webp','.jpg':'image/jpeg','.woff2':'font/woff2'};
+const types={'.css':'text/css','.js':'text/javascript','.html':'text/html','.json':'application/json','.png':'image/png','.webp':'image/webp','.svg':'image/svg+xml','.jpg':'image/jpeg','.woff2':'font/woff2'};
 const headers=require(resolve(stage,'vercel.json')).headers[0].headers;
 createServer(async(req,res)=>{
   try{

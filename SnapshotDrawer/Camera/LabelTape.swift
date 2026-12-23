@@ -15,12 +15,13 @@ struct LabelTape: ButtonStyle {
     var tape = Tape.black
     var size: CGFloat = 16
     var lean = 0.0
-    var minimumHitHeight: CGFloat?
+    /// The tape keeps its size. The area that answers a finger is never smaller than this.
+    var minimumHitHeight: CGFloat? = 44
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .modifier(Taped(tape: tape, size: size, lean: lean))
-            .frame(minHeight: minimumHitHeight)
+            .frame(minWidth: minimumHitHeight, minHeight: minimumHitHeight)
             .contentShape(Rectangle())
             .scaleEffect(configuration.isPressed ? 0.94 : 1)
             .animation(.spring(duration: 0.2, bounce: 0.4), value: configuration.isPressed)

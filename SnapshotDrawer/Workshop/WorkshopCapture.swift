@@ -16,7 +16,43 @@ struct WorkshopShell {
     }
     let controls: [Control]
 
-    struct Part: Decodable { let kind: String; let x, y, size: CGFloat }
+    struct Part: Decodable { let kind: String; let x, y, size: CGFloat; let shape: String? }
+
+    /// Where the picture and the shutter will be, worked out from the recipe before the body is painted.
+    /// The half sizes are the ones body.js draws.
+    static func places(for revision: RecipeRevision) -> (finder: CGRect, shutter: CGRect) {
+        let parts = (try? captureParts(for: revision, defaults: nil)) ?? []
+        let usual = usualPlaces(for: (try? WorkshopRecipe(json: revision.data))?.body)
+        func box(_ kind: String, _ usual: Part, _ half: (Part) -> CGSize) -> CGRect {
+            let part = parts.first { $0.kind == kind } ?? usual
+            let w = half(part).width * part.size / 100, h = half(part).height * part.size / 100
+            return CGRect(x: part.x - w, y: part.y - h, width: 2 * w, height: 2 * h)
+        }
+        let finder = box("Finder", usual.finder) { part in
+            switch part.shape {
+            case "Wide": CGSize(width: 325, height: 135)
+            case "Square": CGSize(width: 227, height: 227)
+            default: CGSize(width: 312, height: 227)
+            }
+        }
+        let shutter = box("Shutter", usual.shutter) { _ in
+            CGSize(width: 69, height: 69)
+        }
+        return (finder, shutter)
+    }
+
+    /// Only designs from before movable parts have none of their own, and those came in three bodies.
+    /// The same places as `standard` in layout.js.
+    private static func usualPlaces(for body: String?) -> (finder: Part, shutter: Part) {
+        switch body {
+        case "Instant": (Part(kind: "Finder", x: 439, y: 362, size: 90, shape: "Square"),
+                         Part(kind: "Shutter", x: 957, y: 212, size: 148, shape: nil))
+        case "Rangefinder": (Part(kind: "Finder", x: 610, y: 466, size: 102, shape: nil),
+                             Part(kind: "Shutter", x: 1073, y: 96, size: 85, shape: nil))
+        default: (Part(kind: "Finder", x: 388, y: 462, size: 98, shape: nil),
+                  Part(kind: "Shutter", x: 1060, y: 100, size: 85, shape: nil))
+        }
+    }
 
     static func captureParts(for revision: RecipeRevision, defaults: String?) throws -> [Part] {
         struct Layout: Decodable { let parts: [Part]? }
@@ -106,11 +142,12 @@ private struct WorkshopLCD: View {
 }
 
 struct WorkshopCapture: View {
-    enum Destination { case edit, review, drawer }
+    enum Destination { case edit, drawer, camera }
     let shell: WorkshopShell
     let library: PhotoLibrary
     let scene: UIWindowScene
     let trial: HingeRouting
+    let bag: WorkshopTryBag
     let leave: (Destination, Bool) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var leaving = false
@@ -131,6 +168,8 @@ struct WorkshopCapture: View {
     @State private var holdStill = false
     @State private var retry = 0
     @State private var error: String?
+    /// Only Settings can give the camera back. Trying again would fail the same way.
+    @State private var denied = false
     @State private var status = "Starting camera…"
     @State private var saved = false
     @State private var saveFailed = false
@@ -150,11 +189,30 @@ struct WorkshopCapture: View {
     @State private var seconds = 0
     @State private var countdown: Task<Void, Never>?
     @State private var sequence = CaptureSequence()
+    /// Nil until the bag has been read.
+    @State private var place: BagPlace?
+    /// Reading the bag failed. Adding looks again first, so it never guesses.
+    @State private var bagUnread = false
+    @State private var offer: BagOffer?
+    @State private var adding = false
+    /// Leaving with this camera to film. A shot started now would hold it back.
+    @State private var pickingUp = false
+    /// It is in the bag. Go as soon as nothing is being taken or saved.
+    @State private var readyToFilm = false
 
     private var onCover: Bool { trial.phase == .cover }
     private var canShoot: Bool {
         pending == nil && display.ready && !switching && !busy && !saved && active && error == nil &&
-            !leaving && trial.phase != .returning
+            !leaving && !pickingUp && offer == nil && trial.phase != .returning
+    }
+
+    // Never tear down a capture or a lens change in flight. Reevaluate
+    // when it completes, including a quick second fold during a save.
+    // The editor is told on the way out whether this camera was added, so wait for that too.
+    private var nextExit: Destination? {
+        guard pending == nil, !busy, !switching, !adding else { return nil }
+        if readyToFilm { return .camera }
+        return trial.phase == .returning ? .edit : nil
     }
 
     private var metering: Bool { canShoot && !flash }
@@ -183,13 +241,11 @@ struct WorkshopCapture: View {
                     Spacer()
                     Text(shell.recipe.name).font(.headline).lineLimit(1)
                     Spacer()
-                    Button { close(.review) } label: {
-                        Text("Submit").frame(minWidth:60,minHeight:44)
-                    }.accessibilityHint("Review your design before submitting to the gallery.")
+                    addButton
                     Button { close(.drawer) } label: {
                         Text("Drawer").frame(minWidth:64,minHeight:44)
                     }
-                }.disabled(busy || switching || pending != nil)
+                }.disabled(busy || switching || adding || pending != nil)
             }
             GeometryReader { box in
                 let scale = min(box.size.width/1200,box.size.height/790)
@@ -199,7 +255,7 @@ struct WorkshopCapture: View {
                              shutterValue: shutterValue, pressShutter: pressShutter, activate: activate,
                              controlsDisabled: { rocker in
                                  !active || busy || pending != nil || saved || seconds > 0 || (switching && !(rocker && zoomTarget != nil)) || !display.ready
-                             }) {
+                             }, toggleVideo: { activate("Record") }) {
                     WorkshopLCD(display: display)
                         .overlay(alignment: .bottom) {
                             if holdStill || (metering && dim) {
@@ -238,8 +294,16 @@ struct WorkshopCapture: View {
                         }
                 } else {
                     Text(holdStill ? "Hold still" : (error ?? status)).lineLimit(3).minimumScaleFactor(0.75)
-                    if error != nil && !busy {Button("Retry"){retry += 1}.frame(minHeight:44)}
+                    if error != nil && !busy {
+                        if denied {
+                            Button("Open Settings") { OrientationLock.openSettings() }.frame(minHeight:44)
+                        } else {
+                            Button("Retry"){retry += 1}.frame(minHeight:44)
+                        }
+                    }
                 }
+                // The closed phone has no toolbar. Offer the bag between shots.
+                if offersBagOnCover { addButton }
                 if saved {
                     Button("Again") {
                         printImage = nil
@@ -277,6 +341,8 @@ struct WorkshopCapture: View {
             turn=next
             if let source {Task {await source.turned(to:next)}}
         })
+        .modifier(BagQuestion(offer: $offer) { choice, film in keep(replacing: choice.replacing, film: film) })
+        .task { await lookInBag() }
         .onAppear { active = scene.activationState == .foregroundActive }
         .task(id: metering) {
             guard metering, let source else { dim = false; return }
@@ -286,10 +352,8 @@ struct WorkshopCapture: View {
             if cover { OrientationLock.set(OrientationLock.camera) }
             else if wasCover { OrientationLock.set(OrientationLock.free) }
         }
-        // Never tear down a capture or a lens change in flight. Reevaluate
-        // when it completes, including a quick second fold during a save.
-        .onChange(of: trial.phase == .returning && pending == nil && !busy && !switching, initial: true) { _, ready in
-            if ready { close(.edit) }
+        .onChange(of: nextExit, initial: true) { _, exit in
+            if let exit { close(exit) }
         }
         .onDisappear {
             cancelTimer()
@@ -323,6 +387,7 @@ struct WorkshopCapture: View {
 
     private func start() async {
         error=nil
+        denied=false
         display.clear()
         status="Starting camera…"
         #if targetEnvironment(simulator) && DEBUG
@@ -333,7 +398,11 @@ struct WorkshopCapture: View {
         let access = await camera.access()
         let allowed = access == .undetermined ? await camera.requestAccess() : access
         guard !Task.isCancelled else {return}
-        guard allowed == .allowed else {error="Allow Camera in Settings to try your design.";return}
+        guard allowed == .allowed else {
+            denied=true
+            error="Allow Camera in Settings to try your design."
+            return
+        }
         source=camera
         let renderer = finder ?? WorkshopFinder(WorkshopLook(id:"workshop."+shell.revision.id,recipe:shell.recipe),edits:framing)
         finder = renderer
@@ -487,9 +556,93 @@ struct WorkshopCapture: View {
     }
 }
 
+private struct BagQuestion: ViewModifier {
+    @Binding var offer: BagOffer?
+    let answer: (BagOffer.Choice, Bool) -> Void
+
+    func body(content: Content) -> some View {
+        content.alert(offer?.title ?? "", isPresented: Binding(get: { offer != nil }, set: { if !$0 { offer = nil } }),
+                      presenting: offer) { offer in
+            ForEach(offer.choices) { choice in
+                Button(choice.title) { answer(choice, offer.film) }
+            }
+            Button("Not now", role: .cancel) {}
+        } message: { offer in
+            Text(offer.message)
+        }
+    }
+}
+
 private extension WorkshopCapture {
+    var addButton: some View {
+        Button { offerBag(film: false) } label: {
+            Text(place == .inBag ? "In bag" : "Add to bag").lineLimit(1).minimumScaleFactor(0.7)
+                .frame(minWidth: 60, minHeight: 44)
+        }
+        .disabled((place == nil && !bagUnread) || place == .inBag || adding || seconds > 0)
+        .accessibilityLabel(place == .inBag ? "In your bag" : "Add to bag")
+        .accessibilityIdentifier("workshop-add")
+    }
+
+    var offersBagOnCover: Bool { saved && onCover && (place != nil || bagUnread) && place != .inBag }
+
+    func lookInBag() async {
+        place = await bag.place()
+        bagUnread = place == nil
+    }
+
+    func offerBag(film: Bool) {
+        guard !adding else { return }
+        guard let place else {
+            if bagUnread { lookAgain(film: film) }
+            return
+        }
+        if BagOffer.needed(for: place, film: film) {
+            offer = BagOffer(place: place, film: film, closesPhone: !onCover && trial.reading != .absent)
+        } else { keep(replacing: nil, film: false) }
+    }
+
+    func lookAgain(film: Bool) {
+        bagUnread = false
+        Task {
+            await lookInBag()
+            // The self-timer may have started meanwhile, and a question now would lose its photo.
+            guard !leaving, !busy, seconds == 0 else { return }
+            if place != nil {
+                if place != .inBag || film { offerBag(film: film) }
+            } else {
+                Feedback.error()
+                status = "Couldn’t check your bag. Try again."
+                UIAccessibility.post(notification: .announcement, argument: status)
+            }
+        }
+    }
+
+    /// Adding a camera that is already there only picks it up.
+    func keep(replacing old: String?, film: Bool) {
+        guard !adding else { return }
+        adding = true
+        pickingUp = film
+        Task {
+            defer { adding = false }
+            do {
+                try await bag.add(old)
+                place = .inBag
+                Feedback.button()
+                status = old == nil ? "In your bag" : "Updated in your bag"
+                UIAccessibility.post(notification: .announcement, argument: status)
+                if film { readyToFilm = true }
+            } catch {
+                pickingUp = false
+                Feedback.error()
+                status = "Couldn’t add this camera. Try again."
+                UIAccessibility.post(notification: .announcement, argument: status)
+            }
+        }
+    }
+
     func close(_ destination: Destination) {
-        guard pending == nil, !busy, !switching, !leaving else { return }
+        guard pending == nil, !busy, !switching, !adding, !leaving else { return }
         leaving = true
         cancelTimer()
         leave(destination, saveFailed)
@@ -521,7 +674,7 @@ private extension WorkshopCapture {
             timer.toggle()
             status = timer ? "3 second timer" : "Timer off"
         case "Record":
-            status = "Add this camera to your bag to record video."
+            offerBag(film: true)
         default:
             switching = true
             flipping = name == "Flip"
@@ -613,6 +766,31 @@ private extension WorkshopCapture {
     }
 }
 
+/// The touch over a drawn shutter. Tap for a photo or hold for a video.
+struct WorkshopShutter: View {
+    let size: CGSize
+    let canShoot: Bool
+    let press: () -> Void
+    var hold: ((Bool) -> Void)? = nil
+    var recording = false
+    /// Holding a button down is not something VoiceOver can do. It starts and stops a video by name.
+    var toggleVideo: (() -> Void)? = nil
+
+    var body: some View {
+        Button(action: press) {
+            Color.clear.frame(width: max(44, size.width), height: max(44, size.height)).contentShape(Rectangle())
+        }
+        .buttonStyle(PressReporting { hold?($0) })
+        .accessibilityLabel("Take photo")
+        .accessibilityActions {
+            if let toggleVideo {
+                Button(recording ? "Stop the video" : "Start a video", action: toggleVideo)
+            }
+        }
+        .disabled(!canShoot)
+    }
+}
+
 /// Both Try and the main camera use the same artwork, hit regions and switch states.
 struct WorkshopFace<Finder: View>: View {
     let shell: WorkshopShell
@@ -627,6 +805,7 @@ struct WorkshopFace<Finder: View>: View {
     var canRecord: Bool? = nil
     /// The shutter going down and coming up, for a camera that records while it is held.
     var holdShutter: ((Bool) -> Void)? = nil
+    var toggleVideo: (() -> Void)? = nil
     @ViewBuilder let finder: () -> Finder
 
     var body: some View {
@@ -651,12 +830,11 @@ struct WorkshopFace<Finder: View>: View {
             ForEach(shell.controls) { control in
                 part(control, scale: scale)
             }
-            Button(action:pressShutter) {
-                Color.clear.frame(width:max(44,shell.shutter.width*scale),height:max(44,shell.shutter.height*scale))
-                    .contentShape(Rectangle())
-            }.buttonStyle(PressReporting { holdShutter?($0) }).accessibilityLabel("Take photo").accessibilityIdentifier("workshop-shutter")
+            WorkshopShutter(size: CGSize(width: shell.shutter.width*scale, height: shell.shutter.height*scale),
+                            canShoot: canShoot, press: pressShutter, hold: holdShutter,
+                            recording: recording, toggleVideo: toggleVideo)
+                .accessibilityIdentifier("workshop-shutter")
                 .accessibilityValue(shutterValue)
-                .disabled(!canShoot)
                 .position(x:shell.shutter.midX*scale,y:shell.shutter.midY*scale)
         }
         .frame(width:1200*scale,height:790*scale)

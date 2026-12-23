@@ -118,34 +118,52 @@ struct DrawerCloud: Sendable, Equatable {
         return progress
     }
 
-    /// Start a download without waiting for it.
-    func request(_ url: URL) { try? FileManager.default.startDownloadingUbiquitousItem(at: url) }
-
-    /// `patience` is how long to wait with nothing arriving. A large video that is still
-    /// downloading gets ten times that, then carries on in the background for the next try.
-    func download(_ url: URL, patience: Duration = .seconds(60)) async throws {
-        try check()
-        let files = FileManager.default
-        var moving = false
-        func ready() throws -> Bool {
+    /// How a restore watches files come down from this account.
+    var delivery: DrawerDelivery {
+        DrawerDelivery(check: check) { url in
+            try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+        } state: { url in
             var fresh = url
             fresh.removeAllCachedResourceValues()
-            let values = try fresh.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey, .ubiquitousItemDownloadingErrorKey,
-                                                              .ubiquitousItemIsDownloadingKey])
-            if let error = values.ubiquitousItemDownloadingError { throw error }
-            moving = values.ubiquitousItemIsDownloading == true
-            return values.ubiquitousItemDownloadingStatus == .current
+            do {
+                let values = try fresh.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey, .ubiquitousItemIsDownloadingKey])
+                if values.ubiquitousItemDownloadingStatus == .current { return .here }
+                return values.ubiquitousItemIsDownloading == true ? .moving : .waiting
+            } catch CocoaError.fileReadNoSuchFile {
+                let placeholder = url.deletingLastPathComponent().appending(component: "." + url.lastPathComponent + ".icloud")
+                return FileManager.default.fileExists(atPath: placeholder.path) ? .waiting : .absent
+            } catch { return .waiting }
         }
-        if try ready() { return }
-        try files.startDownloadingUbiquitousItem(at: url)
-        let clock = ContinuousClock(), start = clock.now
-        var active = start
-        while clock.now - active < patience, clock.now - start < patience * 10 {
-            try await Task.sleep(for: .milliseconds(500))
-            try check()
-            if try ready() { return }
-            if moving { active = clock.now }
+    }
+}
+
+/// How the files of a backup reach this phone.
+struct DrawerDelivery: Sendable {
+    enum State: Sendable { case here, moving, waiting, absent }
+    /// Throws once the account has changed or the restore was stopped.
+    let check: @Sendable () throws -> Void
+    /// Starts a download without waiting for it.
+    let request: @Sendable (URL) -> Void
+    let state: @Sendable (URL) -> State
+    /// The gap between looks.
+    var pause: @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(1)) }
+
+    /// How long a restore keeps hoping. It counts its own looks, not the clock, so a locked
+    /// phone loses no time, and one slow video never shortens the wait for the next file.
+    struct Patience {
+        /// Looks with nothing arriving or on its way.
+        var quiet = 120
+        /// The same, when none of the files can even be seen in iCloud.
+        var absent = 20
+        /// Looks with something on its way that never lands. It carries on for the next try.
+        var stalled = 900
+        private(set) var idle = 0
+        private(set) var sinceArrival = 0
+
+        mutating func keepWaiting(arrived: Bool, moving: Bool, allAbsent: Bool) -> Bool {
+            sinceArrival = arrived ? 0 : sinceArrival + 1
+            idle = arrived || moving ? 0 : idle + 1
+            return idle < (allAbsent ? absent : quiet) && sinceArrival < stalled
         }
-        throw Problem.downloading
     }
 }

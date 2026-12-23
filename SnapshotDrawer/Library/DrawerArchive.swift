@@ -10,9 +10,11 @@ actor DrawerArchive {
         var items: [Item]
         var trash: [Item]?
         var changes: [DrawerChange]?
+        /// The kind of device that wrote it. Only for telling dates apart.
+        var device: String?
         /// Prints this phone couldn't read during the pass. Never stored in the index.
         var unreadable = 0
-        private enum CodingKeys: String, CodingKey { case version, created, items, trash, changes }
+        private enum CodingKeys: String, CodingKey { case version, created, items, trash, changes, device }
     }
 
     struct Item: Codable, Sendable, Equatable {
@@ -29,8 +31,66 @@ actor DrawerArchive {
         case damaged, expired, empty, inaccessible
         /// Everything available was restored. These items weren't.
         case incomplete(restored: Int, missing: Int)
+        /// The same, but some older backups hadn't come down from iCloud, so there may be more.
+        case unread(restored: Int, missing: Int)
+        /// The same, but one of several backups was damaged. The others may not hold everything it did.
+        case skipped(restored: Int, missing: Int)
+        /// This device ran out of space. Trying again only helps once there is some.
+        case full(restored: Int)
     }
-    private let files = FileManager.default
+
+    /// How far a restore has got.
+    struct Step: Sendable, Equatable {
+        let done: Int
+        let total: Int
+    }
+
+    /// What one dated backup holds.
+    struct Summary: Sendable, Equatable {
+        let device: String?
+        let mine: Bool
+        let photos: Int
+        let videos: Int
+        /// When it was really made. The name can say later, because names only ever go up.
+        var created: Date? = nil
+
+        var label: String {
+            var counts = [String]()
+            if photos > 0 || videos == 0 { counts.append("\(photos) \(photos == 1 ? "photo" : "photos")") }
+            if videos > 0 { counts.append("\(videos) \(videos == 1 ? "video" : "videos")") }
+            let holds = counts.joined(separator: ", ")
+            guard let device else { return holds }
+            return (mine ? "This \(device)" : device) + " · " + holds
+        }
+    }
+
+    let device: String?
+    private let room: @Sendable () -> Int?
+    init(device: String? = nil, room: @escaping @Sendable () -> Int? = { DrawerArchive.freeRoom() }) {
+        self.device = device
+        self.room = room
+    }
+
+    /// Bytes free here, counting what the system would clear to make way. Nil if it won't say.
+    static func freeRoom() -> Int? {
+        let keys: Set<URLResourceKey> = [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]
+        guard let values = try? URL.applicationSupportDirectory.resourceValues(forKeys: keys) else { return nil }
+        if let bytes = values.volumeAvailableCapacityForImportantUsage, bytes > 0 { return Int(bytes) }
+        return values.volumeAvailableCapacity
+    }
+
+    /// The system needs a little to spare as well.
+    private func lacksRoom(for bytes: Int) -> Bool {
+        room().map { $0 < bytes + 20_000_000 } ?? false
+    }
+
+    let files = FileManager.default
+    /// The last pass couldn't back up the cameras. The prints went ahead without them.
+    private(set) var camerasMissed = false
+    /// How many pictures each built-in camera took, going by the backups the last restore read and
+    /// counting only prints that are here now. A print that comes back no longer says whether a camera
+    /// took it or it was brought in from Photos.
+    private(set) var picturesTaken = [String: Int]()
     private struct Stamp: Codable, Equatable {
         let modified: Date
         let inode: UInt64
@@ -60,11 +120,14 @@ actor DrawerArchive {
         var created: Date?
         /// Indexes this device wrote. Another device's are never thinned out or rewritten.
         var written: [String]?
+        /// When those were really made, for any named later than that to keep them in order.
+        var dates: [String: Date]?
         /// Purges already removed from those older indexes.
         var scrubbed: Set<String>?
     }
     private var cache = Cache()
     private var currentFolder: URL?
+    private var swept: URL?
     private let maxIndex = 64 * 1024 * 1024
 
     func connect(_ folder: URL) throws -> Data {
@@ -81,12 +144,12 @@ actor DrawerArchive {
         return url
     }
 
-    private func checkFolder(_ url: URL) throws {
+    func checkFolder(_ url: URL) throws {
         guard url.isFileURL, try files.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType == .typeDirectory
         else { throw Failure.inaccessible }
     }
 
-    private func size(_ url: URL) throws -> Int {
+    func size(_ url: URL) throws -> Int {
         let attributes = try files.attributesOfItem(atPath: url.path)
         guard attributes[.type] as? FileAttributeType == .typeRegular,
               let value = attributes[.size] as? Int, value > 0 else { throw Failure.damaged }
@@ -104,7 +167,7 @@ actor DrawerArchive {
         return digest.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    private func read<T>(_ url: URL, _ operation: (URL) throws -> T) throws -> T {
+    func read<T>(_ url: URL, _ operation: (URL) throws -> T) throws -> T {
         var error: NSError?
         var result: Result<T, Error>?
         NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &error) { path in
@@ -115,7 +178,7 @@ actor DrawerArchive {
         return try result.get()
     }
 
-    private func write(_ url: URL, _ operation: (URL) throws -> Void) throws {
+    func write(_ url: URL, _ operation: (URL) throws -> Void) throws {
         var error: NSError?
         var result: Result<Void, Error>?
         NSFileCoordinator().coordinate(writingItemAt: url, options: [], error: &error) { path in
@@ -126,7 +189,8 @@ actor DrawerArchive {
         try result.get()
     }
 
-    func save(library: PhotoLibrary, bookmark: Data, name: String, verify: Bool) async throws -> Snapshot {
+    func save(library: PhotoLibrary, bookmark: Data, name: String, verify: Bool,
+              cameras: CameraBackup? = nil) async throws -> Snapshot {
         let parent = try resolve(bookmark)
         defer { parent.stopAccessingSecurityScopedResource() }
         guard name.hasPrefix("HandMeDown-"), UUID(uuidString: String(name.dropFirst("HandMeDown-".count))) != nil
@@ -136,19 +200,40 @@ actor DrawerArchive {
             if !files.fileExists(atPath: path.path) { try files.createDirectory(at: path, withIntermediateDirectories: false) }
             try checkFolder(path)
         }
+        _ = try keepCameras(cameras, in: folder)
         return try await save(library: library, in: folder, verify: verify)
+    }
+
+    /// Trouble with a camera must never hold up the prints, only losing the account or the folder.
+    private func keepCameras(_ cameras: CameraBackup?, in folder: URL, check: () throws -> Void = {}) throws -> String? {
+        camerasMissed = false
+        guard let cameras else { return nil }
+        do { return try saveCameras(cameras, in: folder, check: check) }
+        catch {
+            try check()
+            try Task.checkCancellation()
+            try checkFolder(folder)
+            camerasMissed = true
+            return nil
+        }
     }
 
     func cloudVersions(_ account: DrawerCloud) throws -> [String] {
         let folder = try account.folder()
         guard files.fileExists(atPath: folder.path) else { return [] }
         try checkFolder(folder)
+        loadCache(folder)
         let entries = try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.nameKey])
         try account.check()
         return entries.compactMap { entry -> String? in
             let name = (try? entry.resourceValues(forKeys: [.nameKey]).name) ?? entry.lastPathComponent
             return Self.indexName(name)
         }.sorted(by: >)
+    }
+
+    /// Whether any of these came from another device, or from before the app was reinstalled.
+    func includesOthers(_ names: [String]) -> Bool {
+        !Set(names).isSubset(of: cache.written ?? [])
     }
 
     static func indexName(_ name: String) -> String? {
@@ -217,18 +302,29 @@ actor DrawerArchive {
         }
     }
 
-    func stage(_ account: DrawerCloud, library: PhotoLibrary, verify: Bool) async throws -> DrawerCloud.Upload {
+    func stage(_ account: DrawerCloud, library: PhotoLibrary, verify: Bool,
+               cameras: CameraBackup? = nil) async throws -> DrawerCloud.Upload {
         let folder = try account.folder()
         try write(folder) { path in
             try account.check()
             if !files.fileExists(atPath: path.path) { try files.createDirectory(at: path, withIntermediateDirectories: false) }
             try checkFolder(path)
         }
-        let snapshot = try await save(library: library, in: folder, verify: verify, trackingChanges: true, check: account.check)
+        let kept = try keepCameras(cameras, in: folder, check: account.check)
+        let snapshot: Snapshot
+        do {
+            snapshot = try await save(library: library, in: folder, verify: verify, trackingChanges: true, check: account.check)
+        } catch Failure.empty {
+            // Somebody can build a camera before taking a picture.
+            guard !camerasMissed else { throw Failure.inaccessible }
+            guard let kept else { throw Failure.empty }
+            return DrawerCloud.Upload(created: .now, index: kept, originals: [])
+        }
         guard let index = cache.index else { throw Failure.damaged }
         return DrawerCloud.Upload(created: snapshot.created, index: index, unreadable: snapshot.unreadable,
                                   originals: snapshot.items.map(\.name),
-                                  extra: (snapshot.trash ?? []).map(\.name) + (snapshot.changes ?? []).map(\.marker),
+                                  extra: (snapshot.trash ?? []).map(\.name) + (snapshot.changes ?? []).map(\.marker)
+                                      + (kept.map { [$0] } ?? []),
                                   purges: (snapshot.changes ?? []).filter { $0.action == .purged })
     }
 
@@ -240,21 +336,25 @@ actor DrawerArchive {
             try retire(upload.purges, in: folder, check: account.check)
             // Tidying old indexes can wait. The backup itself is complete.
             try? thin(folder, purges: upload.purges, check: account.check)
+            if let cameras = ([upload.index] + upload.extra).first(where: { CameraFile($0) != nil }) {
+                try? thinCameras(keeping: cameras, in: folder, check: account.check)
+            }
         }
         return (next, progress)
     }
 
     /// Every edit writes a new index. Once the newest is safely in iCloud, keep the
-    /// last ten this device wrote and one a day for a month, and take permanently
-    /// deleted prints, with their captions and places, out of the ones that remain.
-    func thin(_ folder: URL, purges: [DrawerChange] = [], now: Date = .now, check: () throws -> Void = {}) throws {
+    /// last ten this device wrote and one for each of the last thirty days it backed up,
+    /// and take permanently deleted prints, with their captions and places, out of the ones that remain.
+    func thin(_ folder: URL, purges: [DrawerChange] = [], check: () throws -> Void = {}) throws {
         guard currentFolder == folder, let newest = cache.index else { return }
         var days = Set<Int>(), kept = [String](), dropped = [String]()
         for (place, name) in Set(cache.written ?? []).filter(Self.isIndex).sorted(by: >).enumerated() {
             let time = Int(name.split(separator: "-")[1]) ?? 0
-            let recent = Double(time) > now.timeIntervalSince1970 - 30 * 86_400
-            let firstThatDay = days.insert(time / 86_400).inserted
-            if name == newest || place < 10 || (recent && firstThatDay) { kept.append(name) } else { dropped.append(name) }
+            let made = cache.dates?[name].map { Int($0.timeIntervalSince1970) } ?? time
+            // Counted, not measured from now: a clock set ahead for an hour would make every day look old.
+            let firstThatDay = days.insert(made / 86_400).inserted
+            if name == newest || place < 10 || (days.count <= 30 && firstThatDay) { kept.append(name) } else { dropped.append(name) }
         }
         for name in dropped {
             try check()
@@ -289,11 +389,13 @@ actor DrawerArchive {
             cache.scrubbed = (cache.scrubbed ?? []).union(fresh.map(\.marker))
         }
         guard !dropped.isEmpty || !fresh.isEmpty else { return }
-        cache.written = kept.filter { !emptied.contains($0) }
+        let left = kept.filter { !emptied.contains($0) }
+        cache.written = left
+        cache.dates = cache.dates?.filter { left.contains($0.key) }
         try? JSONEncoder().encode(cache).write(to: Self.cacheFile(folder), options: .atomic)
     }
 
-    private func delete(_ url: URL, check: () throws -> Void) throws {
+    func delete(_ url: URL, check: () throws -> Void) throws {
         var error: NSError?
         var failure: Error?
         NSFileCoordinator().coordinate(writingItemAt: url, options: .forDeleting, error: &error) { path in
@@ -303,19 +405,84 @@ actor DrawerArchive {
         if let failure { throw failure }
     }
 
+    /// An app closed in the middle of a copy leaves it behind, hidden and as large as the original.
+    /// Only our own exact names go, and only once nothing can still be writing them.
+    func sweepPartials(in folder: URL, now: Date = .now, check: () throws -> Void = {}) throws {
+        let keys: Set<URLResourceKey> = [.attributeModificationDateKey, .isRegularFileKey]
+        for entry in try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys)) {
+            let name = entry.lastPathComponent
+            // A copy keeps its original's dates, so go by when the file itself was last touched.
+            guard name.hasPrefix("."), name.hasSuffix(".partial"),
+                  UUID(uuidString: String(name.dropFirst().dropLast(8))) != nil,
+                  let values = try? entry.resourceValues(forKeys: keys), values.isRegularFile == true,
+                  let touched = values.attributeModificationDate, touched < now.addingTimeInterval(-86_400) else { continue }
+            try check()
+            try? delete(entry, check: check)
+        }
+    }
+
     private func loadCache(_ folder: URL) {
         guard currentFolder != folder else { return }
         cache = (try? JSONDecoder().decode(Cache.self, from: Data(contentsOf: Self.cacheFile(folder)))) ?? Cache()
         currentFolder = folder
     }
 
-    private static func cacheFile(_ folder: URL) -> URL {
+    /// Whether this device wrote it. Only looks, because a backup to another folder may be using the cache.
+    private func wrote(_ index: String, in folder: URL) -> Bool {
+        if currentFolder?.path == folder.path { return cache.written?.contains(index) == true }
+        let kept = try? JSONDecoder().decode(Cache.self, from: Data(contentsOf: Self.cacheFile(folder)))
+        return kept?.written?.contains(index) == true
+    }
+
+    static func cacheFile(_ folder: URL) -> URL {
         URL.cachesDirectory.appending(component: "drawer-" +
             SHA256.hash(data: Data(folder.path.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined() + ".json")
     }
 
-    func restoreCloud(_ account: DrawerCloud, index: String, library: PhotoLibrary) async throws -> Int {
-        try await restore(from: account.folder(), index: index, library: library, cloud: account, trackingChanges: true)
+    /// With no index chosen, everything every device has backed up here.
+    func restoreCloud(_ account: DrawerCloud, index: String?, library: PhotoLibrary,
+                      progress: (@Sendable (Step) async -> Void)? = nil) async throws -> Int {
+        let indexes = if let index { [index] } else { try cloudVersions(account) }
+        return try await restore(from: account.folder(), indexes: indexes, library: library, trackingChanges: true,
+                                 delivery: account.delivery, progress: progress)
+    }
+
+    func cameraOwners(_ account: DrawerCloud) throws -> Set<UUID> { try cameraOwners(in: account.folder()) }
+
+    func hasCameras(_ bookmark: Data) throws -> Bool {
+        let folder = try resolve(bookmark)
+        defer { folder.stopAccessingSecurityScopedResource() }
+        return try !cameraFiles(in: folder).isEmpty
+    }
+
+    func restoreCameras(_ account: DrawerCloud, index: String?, to shelf: CameraShelf, own: UUID?) async throws -> BagRestore {
+        try await restoreCameras(from: account.folder(), index: index, to: shelf, own: own, delivery: account.delivery)
+    }
+
+    func restoreCameras(_ bookmark: Data, index: String?, to shelf: CameraShelf, own: UUID?) async throws -> BagRestore {
+        let folder = try resolve(bookmark)
+        defer { folder.stopAccessingSecurityScopedResource() }
+        return try await restoreCameras(from: folder, index: index, to: shelf, own: own)
+    }
+
+    func summary(_ account: DrawerCloud, index: String) async throws -> Summary {
+        try await summary(of: index, in: account.folder(), trackingChanges: true, delivery: account.delivery)
+    }
+
+    func summary(_ bookmark: Data, index: String) async throws -> Summary {
+        let folder = try resolve(bookmark)
+        defer { folder.stopAccessingSecurityScopedResource() }
+        return try await summary(of: index, in: folder)
+    }
+
+    func summary(of index: String, in folder: URL, trackingChanges: Bool = false,
+                 delivery: DrawerDelivery? = nil) async throws -> Summary {
+        guard let listing = try await listings([index], in: folder, trackingChanges: trackingChanges, delivery: delivery).found.first
+        else { throw Failure.empty }
+        let items = listing.items.compactMap(\.item)
+        let videos = items.count { $0.record.isVideo }
+        return Summary(device: listing.device?.text, mine: wrote(index, in: folder),
+                       photos: items.count - videos, videos: videos, created: listing.created?.date)
     }
 
     func save(library: PhotoLibrary, in folder: URL, verify: Bool,
@@ -326,6 +493,10 @@ actor DrawerArchive {
         // never in the folder someone else can edit. Manual verification rehashes.
         let cacheFile = Self.cacheFile(folder)
         loadCache(folder)
+        if swept != folder {
+            try sweepPartials(in: folder, check: check)
+            swept = folder
+        }
         let began = Date()
         let records = try await library.checkedRecords()
         var bin: (prints: [DeletedPrint], changes: [DrawerChange], unreadable: Int)
@@ -334,13 +505,15 @@ actor DrawerArchive {
         let existing = try copies(in: folder)
         if trackingChanges {
             // Deleted here after the original was already gone: name the backup's own copies.
-            for (id, when) in try await library.lostDeletions() {
+            let lost = try await library.lostDeletions()
+            let believed = await library.trustsClock()
+            for (id, when) in lost {
                 for name in existing[id] ?? [] {
                     guard let change = DrawerChange(asset: name, date: when, action: .deleted) else { continue }
                     // It may have been deleted and recovered before this. The newer decision counts.
                     if let earlier = bin.changes.first(where: { $0.asset == name }), earlier.time >= change.time { continue }
                     bin.changes.removeAll { $0.asset == name }
-                    bin.changes.append(change.expiry <= Date() ? change.purging : change)
+                    bin.changes.append(believed && change.expiry <= Date() ? change.purging : change)
                 }
             }
         }
@@ -461,7 +634,7 @@ actor DrawerArchive {
         let version = bin.changes.isEmpty ? 1 : 2
         var snapshot = Snapshot(version: version, created: Date(), items: items,
                                 trash: trash.isEmpty ? nil : trash, changes: bin.changes.isEmpty ? nil : bin.changes,
-                                unreadable: unreadable)
+                                device: device, unreadable: unreadable)
         var bytes = try encoder.encode(items)
         if version == 2 {
             bytes.append(try encoder.encode(trash))
@@ -471,12 +644,16 @@ actor DrawerArchive {
         if let name = cache.index, Self.isIndex(name), fingerprint == cache.fingerprint,
            let stamp = cache.indexStamp, (try? Stamp(folder.appending(component: name))) == stamp {
             snapshot = Snapshot(version: version, created: cache.created ?? stamp.modified, items: items,
-                                trash: snapshot.trash, changes: snapshot.changes, unreadable: unreadable)
+                                trash: snapshot.trash, changes: snapshot.changes, device: device, unreadable: unreadable)
             return snapshot
         }
         let data = try encoder.encode(snapshot)
         guard data.count <= maxIndex else { throw Failure.damaged }
-        let name = "Drawer-\(Int(snapshot.created.timeIntervalSince1970))-\(UUID()).json"
+        // Always later than the last one from here, even if the clock was ahead then and has gone back.
+        // The name is the order, and a restore takes details from the newest.
+        let last = (cache.written ?? []).filter(Self.isIndex).compactMap { Int($0.split(separator: "-")[1]) }.max() ?? 0
+        let made = Int(snapshot.created.timeIntervalSince1970), time = max(made, last + 1)
+        let name = "Drawer-\(time)-\(UUID()).json"
         try write(folder.appending(component: name)) { url in
             try check()
             try data.write(to: url, options: .atomic)
@@ -484,6 +661,7 @@ actor DrawerArchive {
         cache.fingerprint = fingerprint
         cache.index = name
         cache.written = (cache.written ?? []) + [name]
+        if time != made { cache.dates = (cache.dates ?? [:]).merging([name: snapshot.created]) { $1 } }
         cache.created = snapshot.created
         cache.indexStamp = try Stamp(folder.appending(component: name))
         try? encoder.encode(cache).write(to: cacheFile, options: .atomic)
@@ -528,17 +706,27 @@ actor DrawerArchive {
         return UUID(uuidString: String(name[name.index(after: split)...].dropLast(5))) != nil
     }
 
-    func restore(_ bookmark: Data, index: String, library: PhotoLibrary) async throws -> Int {
+    func restore(_ bookmark: Data, index: String, library: PhotoLibrary,
+                 progress: (@Sendable (Step) async -> Void)? = nil) async throws -> Int {
         let folder = try resolve(bookmark)
         defer { folder.stopAccessingSecurityScopedResource() }
-        return try await restore(from: folder, index: index, library: library)
+        return try await restore(from: folder, index: index, library: library, progress: progress)
     }
 
     /// An index read one row at a time, so a damaged row costs only itself.
     private struct Listing: Decodable {
         struct Row: Decodable {
             let item: Item?
-            init(from decoder: Decoder) { item = (try? Item(from: decoder)).flatMap { (try? DrawerArchive.validate($0)) == nil ? nil : $0 } }
+            /// Whose row it is, even when the rest of it is damaged.
+            let id: UUID?
+            private struct Owner: Decodable {
+                struct Print: Decodable { let id: UUID }
+                let record: Print
+            }
+            init(from decoder: Decoder) {
+                item = (try? Item(from: decoder)).flatMap { (try? DrawerArchive.validate($0)) == nil ? nil : $0 }
+                id = item?.record.id ?? (try? Owner(from: decoder))?.record.id
+            }
         }
         let version: Int
         let items: [Row]
@@ -548,76 +736,247 @@ actor DrawerArchive {
         }
         let trash: [Row]?
         let changes: [Change]?
+        struct Device: Decodable {
+            let text: String?
+            init(from decoder: Decoder) { text = try? decoder.singleValueContainer().decode(String.self) }
+        }
+        let device: Device?
+        struct Made: Decodable {
+            let date: Date?
+            init(from decoder: Decoder) { date = try? decoder.singleValueContainer().decode(Date.self) }
+        }
+        let created: Made?
     }
 
-    func restore(from folder: URL, index: String, library: PhotoLibrary, cloud: DrawerCloud? = nil, trackingChanges: Bool = false,
-                 fetch: (@Sendable (URL) async throws -> Void)? = nil) async throws -> Int {
-        try checkFolder(folder)
-        guard Self.isIndex(index) else { throw Failure.damaged }
-        try await cloud?.download(folder.appending(component: index))
-        let snapshot = try read(folder.appending(component: index)) { url in
+    private func listing(_ name: String, in folder: URL, trackingChanges: Bool) throws -> Listing {
+        let listing = try read(folder.appending(component: name)) { url in
             guard try size(url) <= maxIndex else { throw Failure.damaged }
             return try JSONDecoder().decode(Listing.self, from: Data(contentsOf: url))
         }
-        let rows = snapshot.items + (snapshot.trash ?? [])
-        let all = rows.compactMap(\.item)
-        guard (snapshot.version == 1 && !snapshot.items.isEmpty && snapshot.trash == nil && snapshot.changes == nil)
-                || (trackingChanges && snapshot.version == 2 && snapshot.changes?.isEmpty == false),
-              Set(all.map(\.record.id)).count == all.count else { throw Failure.damaged }
+        let ids = (listing.items + (listing.trash ?? [])).compactMap(\.item?.record.id)
+        guard (listing.version == 1 && !listing.items.isEmpty && listing.trash == nil && listing.changes == nil)
+                || (trackingChanges && listing.version == 2 && listing.changes?.isEmpty == false),
+              Set(ids).count == ids.count else { throw Failure.damaged }
+        return listing
+    }
+
+    /// Newest first. Reading stops at the first index that hasn't arrived, because an older
+    /// one could bring a print back with captions and edits that have since been changed.
+    /// Among several, a damaged one is passed over: the others may still hold everything.
+    /// Its captions or prints may be in no other, though, so `damaged` says that it happened.
+    private func listings(_ indexes: [String], in folder: URL, trackingChanges: Bool,
+                          delivery: DrawerDelivery?) async throws -> (found: [Listing], complete: Bool, damaged: Bool) {
+        guard !indexes.isEmpty else { throw Failure.empty }
+        guard indexes.allSatisfy(Self.isIndex) else { throw Failure.damaged }
+        let names = indexes.sorted(by: >)
+        var late = names
+        if let delivery {
+            var patience = DrawerDelivery.Patience(stalled: 180)
+            for name in names { delivery.request(folder.appending(component: name)) }
+            while true {
+                try delivery.check()
+                var moving = false, waiting = [String]()
+                for name in late {
+                    switch delivery.state(folder.appending(component: name)) {
+                    // One that has gone was tidied away by the device that wrote it.
+                    case .here, .absent: break
+                    case .moving: moving = true; waiting.append(name)
+                    case .waiting: waiting.append(name)
+                    }
+                }
+                let arrived = waiting.count < late.count
+                late = waiting
+                guard !late.isEmpty, patience.keepWaiting(arrived: arrived, moving: moving, allAbsent: false) else { break }
+                try await delivery.pause()
+            }
+        } else { late = [] }
+        var found = [Listing](), damaged = false
+        for name in names {
+            try Task.checkCancellation()
+            if late.contains(name) {
+                guard !found.isEmpty else { throw DrawerCloud.Problem.downloading }
+                return (found, false, damaged)
+            }
+            do { found.append(try listing(name, in: folder, trackingChanges: trackingChanges)) }
+            catch {
+                guard names.count > 1 else { throw error }
+                let gone = (error as? CocoaError)?.code == .fileReadNoSuchFile
+                if gone { continue }
+                if error is DecodingError || error as? Failure == .damaged { damaged = true; continue }
+                guard !found.isEmpty else { throw error }
+                return (found, false, damaged)
+            }
+        }
+        guard !found.isEmpty else { throw Failure.damaged }
+        return (found, true, damaged)
+    }
+
+    /// Whether the print here already has these exact bytes. A receipt spares reading them again.
+    private func holds(_ item: Item, at url: URL) throws -> Bool {
+        guard let stamp = try? Stamp(url), stamp.size == item.bytes else { return false }
+        if let receipt = cache.receipts[item.record.id], receipt.source == stamp { return receipt.digest == item.digest }
+        do { return try hash(url) == item.digest }
+        catch is CancellationError { throw CancellationError() }
+        catch { return false }
+    }
+
+    func restore(from folder: URL, index: String, library: PhotoLibrary, trackingChanges: Bool = false,
+                 delivery: DrawerDelivery? = nil, fetch: (@Sendable (URL) async throws -> Void)? = nil,
+                 progress: (@Sendable (Step) async -> Void)? = nil) async throws -> Int {
+        try await restore(from: folder, indexes: [index], library: library, trackingChanges: trackingChanges,
+                          delivery: delivery, fetch: fetch, progress: progress)
+    }
+
+    /// Several indexes are combined print by print. The device that last changed a print decides its
+    /// details, or the newest index when none says. An idle device lists its old copy of every print
+    /// each time it backs up, so being newest alone means little. A print missing from a newer index is only ever treated as deleted when
+    /// there is a deletion to say so. Never infer one from another device's smaller drawer.
+    func restore(from folder: URL, indexes: [String], library: PhotoLibrary, trackingChanges: Bool = false,
+                 delivery: DrawerDelivery? = nil, fetch: (@Sendable (URL) async throws -> Void)? = nil,
+                 progress: (@Sendable (Step) async -> Void)? = nil) async throws -> Int {
+        picturesTaken = [:]
+        try checkFolder(folder)
+        let (found, complete, skipped) = try await listings(indexes, in: folder, trackingChanges: trackingChanges, delivery: delivery)
+        var order = [UUID](), chosen = [UUID: Item](), hidden = Set<String>()
+        var damaged = Set<UUID>(), nameless = 0, shot = Set<UUID>()
+        // Prints from these backups that are in this drawer or its bin, even if the rest is stopped.
+        var present = Set<UUID>()
+        defer { picturesTaken = Wear.taken(in: chosen.values.map(\.record).filter { present.contains($0.id) }, shot: shot) }
+        for listing in found {
+            for (rows, binned) in [(listing.items, false), (listing.trash ?? [], true)] {
+                for item in rows.compactMap(\.item) {
+                    let id = item.record.id
+                    if item.record.arrivedAt != nil { shot.insert(id) }
+                    if let newer = chosen[id] {
+                        // A drawer rebuilt after damage backs up bare prints. An earlier
+                        // index still knows their camera, edits and writing.
+                        guard newer.name == item.name else { continue }
+                        let changed = (item.record.editedAt ?? .distantPast) > (newer.record.editedAt ?? .distantPast)
+                        let (best, other) = changed ? (item.record, newer.record) : (newer.record, item.record)
+                        chosen[id] = Item(record: PhotoLibrary.filling(best, from: other),
+                                          digest: newer.digest, bytes: newer.bytes)
+                    } else {
+                        chosen[id] = item
+                        order.append(id)
+                        if binned { hidden.insert(item.name) }
+                    }
+                }
+            }
+            let bad = (listing.items + (listing.trash ?? [])).filter { $0.item == nil }
+            damaged.formUnion(bad.compactMap(\.id))
+            // Successive indexes repeat the same rows, so don't add these up.
+            nameless = max(nameless, bad.count { $0.id == nil })
+        }
         // The same change is also a marker in the folder, so a damaged row here costs nothing.
-        let intrinsic = (snapshot.changes ?? []).compactMap(\.change)
+        let intrinsic = found.flatMap { ($0.changes ?? []).compactMap(\.change) }
         let changes = trackingChanges ? try history(in: folder, including: intrinsic) : [:]
-        let hidden = Set((snapshot.trash ?? []).compactMap(\.item?.name))
         loadCache(folder)
+        let local = Dictionary(try await library.checkedRecords().map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var restored = 0
-        var missing = rows.count - all.count
+        var missing = nameless
+        func over(_ change: DrawerChange) -> Bool {
+            change.action == .purged || (change.action == .deleted && change.expiry <= Date())
+        }
+        // A damaged row is only a loss if its print isn't here and wasn't deleted for good.
+        for id in damaged.subtracting(chosen.keys) {
+            if let here = local[id], (try? Stamp(await library.originalURL(for: here))) != nil { continue }
+            if let last = changes.values.filter({ $0.id == id }).max(by: { $0.time < $1.time }), over(last) { continue }
+            if (try? await library.deletion(of: id))?.action == .deleted { continue }
+            missing += 1
+        }
         var wanted = [Item]()
-        for item in all {
+        for item in order.compactMap({ chosen[$0] }) {
+            try delivery?.check()
             let change = changes[item.name]
-            if let change, change.action == .purged || (change.action == .deleted && change.expiry <= Date()) { continue }
+            if let change, over(change) { continue }
+            // Nothing to fetch for a print that is here and whole. At most it needs its details.
+            if let here = local[item.record.id], try await holds(item, at: library.originalURL(for: here)) {
+                present.insert(item.record.id)
+                if (try? await library.restoreDetails(item.record)) == true { restored += 1 }
+                continue
+            }
             if hidden.contains(item.name) && change == nil { missing += 1; continue }
             if let here = try? await library.deletion(of: item.record.id) {
                 // In the bin it can be recovered from there. Once deleted for good, choosing a
                 // folder backup brings it back, but iCloud needs a recovery made since.
-                if here.action == .deleted { continue }
+                if here.action == .deleted {
+                    present.insert(item.record.id)
+                    continue
+                }
                 if trackingChanges, change?.action != .recovered || change!.time <= here.time { continue }
             }
             wanted.append(item)
         }
-        // Ask for everything first, so one slow video doesn't hold back the rest.
-        if let cloud { for item in wanted { cloud.request(folder.appending(component: item.name)) } }
-        var patience = Duration.seconds(60)
-        for item in wanted {
-            try Task.checkCancellation()
-            let change = changes[item.name]
-            do {
+        // Ask for everything first, then take whatever has arrived in any order, so
+        // one slow video doesn't hold back the rest.
+        for item in wanted { delivery?.request(folder.appending(component: item.name)) }
+        var outstanding = wanted, done = 0, full = false
+        var patience = DrawerDelivery.Patience()
+        if !wanted.isEmpty { await progress?(Step(done: 0, total: wanted.count)) }
+        while !outstanding.isEmpty {
+            try delivery?.check()
+            var waiting = [Item](), moving = false, allAbsent = true
+            for item in outstanding {
+                try Task.checkCancellation()
+                switch delivery?.state(folder.appending(component: item.name)) ?? .here {
+                case .moving: moving = true; allAbsent = false; waiting.append(item); continue
+                case .waiting: allAbsent = false; waiting.append(item); continue
+                case .absent: waiting.append(item); continue
+                case .here: break
+                }
                 do {
-                    if let fetch { try await fetch(folder.appending(component: item.name)) }
-                    else { try await cloud?.download(folder.appending(component: item.name), patience: patience) }
-                } catch DrawerCloud.Problem.downloading {
-                    // It has had its turn. Don't wait a full minute for each of the others.
-                    patience = .seconds(5)
-                    throw DrawerCloud.Problem.downloading
+                    if try await bring(item, change: changes[item.name], live: local[item.record.id] != nil, from: folder,
+                                       library: library, delivery: delivery, fetch: fetch) { restored += 1 }
+                    present.insert(item.record.id)
+                } catch is CancellationError { throw CancellationError() }
+                catch DrawerCloud.Problem.account { throw DrawerCloud.Problem.account }
+                catch {
+                    missing += 1
+                    if error as? Failure != .damaged, lacksRoom(for: item.bytes) { full = true }
                 }
-                // Derive every path here. Never use a path supplied by an imported manifest.
-                let source = folder.appending(component: item.name)
-                let temp = files.temporaryDirectory.appending(component: UUID().uuidString + "." + source.pathExtension)
-                defer { try? files.removeItem(at: temp) }
-                try read(source) { url in
-                    guard try size(url) == item.bytes else { throw Failure.damaged }
-                    try files.copyItem(at: url, to: temp)
-                }
-                guard try size(temp) == item.bytes, try hash(temp) == item.digest else { throw Failure.damaged }
-                try cloud?.check()
-                if let change, change.action == .deleted {
-                    if try await library.restoreDeleted(item.record, change: change, from: temp) { restored += 1 }
-                } else if try await library.restoreMissing(item.record, from: temp,
-                                                              known: cache.receipts[item.record.id]?.digest == item.digest) { restored += 1 }
-            } catch is CancellationError { throw CancellationError() }
-            catch DrawerCloud.Problem.account { throw DrawerCloud.Problem.account }
-            catch { missing += 1 }
+                done += 1
+                await progress?(Step(done: done, total: wanted.count))
+            }
+            let arrived = waiting.count < outstanding.count
+            outstanding = waiting
+            // Nothing more is coming if even the smallest won't fit. One already on its way may yet finish.
+            if patience.sinceArrival >= (moving ? 60 : 5), let least = outstanding.map(\.bytes).min(), lacksRoom(for: least) { break }
+            guard let delivery, !outstanding.isEmpty,
+                  patience.keepWaiting(arrived: arrived, moving: moving, allAbsent: allAbsent) else { break }
+            // A lost connection can drop a request. Ask again now and then.
+            if patience.idle > 0, patience.idle.isMultiple(of: 30) {
+                for item in outstanding { delivery.request(folder.appending(component: item.name)) }
+            }
+            try await delivery.pause()
         }
+        missing += outstanding.count
+        if let least = outstanding.map(\.bytes).min(), lacksRoom(for: least) { full = true }
+        if full { throw Failure.full(restored: restored) }
+        if !complete { throw Failure.unread(restored: restored, missing: missing) }
+        if skipped { throw Failure.skipped(restored: restored, missing: missing) }
         if missing > 0 { throw Failure.incomplete(restored: restored, missing: missing) }
         return restored
+    }
+
+    /// Checks one arrived original and puts it where it belongs.
+    private func bring(_ item: Item, change: DrawerChange?, live: Bool, from folder: URL, library: PhotoLibrary,
+                       delivery: DrawerDelivery?, fetch: (@Sendable (URL) async throws -> Void)?) async throws -> Bool {
+        // Derive every path here. Never use a path supplied by an imported manifest.
+        let source = folder.appending(component: item.name)
+        try await fetch?(source)
+        let temp = files.temporaryDirectory.appending(component: UUID().uuidString + "." + source.pathExtension)
+        defer { try? files.removeItem(at: temp) }
+        try read(source) { url in
+            guard try size(url) == item.bytes else { throw Failure.damaged }
+            try files.copyItem(at: url, to: temp)
+        }
+        guard try size(temp) == item.bytes, try hash(temp) == item.digest else { throw Failure.damaged }
+        try delivery?.check()
+        // A print still in this drawer is repaired there, whatever another device deleted.
+        if let change, change.action == .deleted, !live {
+            return try await library.restoreDeleted(item.record, change: change, from: temp)
+        }
+        return try await library.restoreMissing(item.record, from: temp,
+                                                known: cache.receipts[item.record.id]?.digest == item.digest)
     }
 }

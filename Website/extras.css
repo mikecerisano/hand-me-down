@@ -194,9 +194,37 @@ nav a[aria-current="page"] { text-decoration: underline; }
 
 /* Camera guide and public beta links */
 .allCameras { text-align:center; margin-top:clamp(28px,4vw,58px) }
-.inner .getApp { display:inline-block; color:var(--mat); font-weight:710; margin-top:12px; padding:10px 0; text-underline-offset:4px }
-.showcase .getApp { margin-top:1em }
-.lead + .joinBeta { margin-top:22px }
+.getBox { display:flex; flex-wrap:wrap; align-items:center; gap:14px 34px; margin-top:1.2em }
+.inner .getIt { margin:0 }
+.getIt a { display:inline-flex }
+.getIt .getApp { color:var(--mat); font-weight:710; padding:10px 0; text-underline-offset:4px }
+.getIt small { display:block; margin-top:.5em; font-size:1rem; color:var(--muted) }
+.showcase .getIt .make { margin-top:0 }
+.takeHome .openCamera { display:inline-block; font-weight:710; color:var(--mat); padding-block:10px }
+.inner .takeHome > p { margin-top:.5em }
+.takeHome .download { padding-block:10px; margin-top:.2em }
+.takeHome .needsLatest { font-weight:600 }
+.inner #didntOpen { color:#993723; font-weight:600 }
+.inner #didntOpen:empty { margin:0 }
+.more summary { width:fit-content; padding-block:10px; font-weight:650 }
+.more summary::before { content:'+ ' }
+.more[open] summary::before { content:'− ' }
+
+/* Only a phone or iPad can follow the app link, however narrow a computer's window is.
+   An iPad with a trackpad looks like a computer here, so open.js marks it. */
+.onDesk { display:none }
+@media (hover:hover) and (pointer:fine) {
+ :root:not(.iPad) .onDesk { display:block }
+ :root:not(.iPad) .onPhone { display:none }
+}
+/* A scrap of photo paper with the code on it. Only where there is a mouse and room. */
+.scan { display:none }
+@media (min-width:1000px) and (hover:hover) and (pointer:fine) {
+ .scan { display:block; width:136px; padding:6px 6px 9px; background:white; color:var(--ink); text-align:center; font:1.12rem/1 var(--pen); transform:rotate(-2deg); box-shadow:0 1px 2px #0003,0 6px 12px #17120038 }
+ .scan > span { display:block }
+ .betaRow { display:flex; align-items:center; gap:30px }
+ .betaRow .scan { flex:none; transform:rotate(3deg) }
+}
 .lineup .galleryShot { aspect-ratio:1100/756 }
 .lineup .galleryShot img, .nativeCamera .pair > img { border-radius:3.5% / 5% }
 .nativeCamera .pair .proof { box-shadow:1px 5px 12px #17120040; display:block }

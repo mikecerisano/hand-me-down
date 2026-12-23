@@ -289,3 +289,6 @@ body #print.magnified #photo:active,#proofViewport.magnified #large:active{curso
  #roll #strip button{padding:3px;font-size:12px}
  #roll #strip canvas{max-height:10svh}
 }
+/* In the app the link is the best way to send a camera. The file is the spare. */
+#handoff #copyLink{order:-1;color:white;background:var(--rust)}
+#handoff #shareFile[hidden]+#downloadFile{color:var(--green);background:#e4eae0}

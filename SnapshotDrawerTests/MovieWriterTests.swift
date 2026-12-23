@@ -241,6 +241,25 @@ import Testing
         #expect(size == CGSize(width: 320, height: 240))
     }
 
+    @Test(arguments: [-1, 0, 1, 2, 3])
+    func aTurnedClipKeepsItsFramesAndStartsAtTheOrigin(turns: Int) async throws {
+        let folder = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let writer = MovieWriter(), url = folder.appending(path: "turned.mov")
+        try await writer.start(url: url, turns: turns)
+        for index in 0..<10 {
+            await writer.append(frame(0.5), at: CMTime(value: CMTimeValue(index), timescale: 30), to: url)
+        }
+        _ = try #require(try await writer.finish())
+        let track = try #require(try await AVURLAsset(url: url).loadTracks(withMediaType: .video).first)
+        let (size, transform) = try await track.load(.naturalSize, .preferredTransform)
+        #expect(size == CGSize(width: 320, height: 240))
+        let shown = CGRect(origin: .zero, size: size).applying(transform)
+        #expect(shown == CGRect(origin: .zero, size: turns.isMultiple(of: 2) ? size : CGSize(width: 240, height: 320)))
+        #expect(transform.isIdentity == (turns == 0))
+        #expect(await MovieWriter.turns(ofMovieAt: url) == (turns + 4) % 4)
+    }
+
     @Test(arguments: [false, true])
     func liveMicrophoneDoesNotStarveVideoAfterTheStartChime(dropout: Bool) async throws {
         let folder = tempDirectory()

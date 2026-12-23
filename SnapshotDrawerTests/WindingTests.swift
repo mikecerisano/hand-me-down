@@ -174,7 +174,7 @@ import Testing
 }
 
 @MainActor @Suite struct WearTests {
-    @Test func aCameraWearsInStagesAsItTakesPicturesAndOldPicturesAreCreditedOnce() {
+    @Test func aCameraWearsInStagesAsItTakesPicturesAndOldPicturesAreCredited() {
         #expect(Wear.level(shots: 0) == 0)
         #expect(Wear.level(shots: 8) == 1)
         #expect(Wear.level(shots: 59) == 2)
@@ -184,9 +184,60 @@ import Testing
         #expect(Wear.level(for: "toy", defaults: defaults) == 2)
         Wear.tookPicture(with: "toy", defaults: defaults)
         #expect(Wear.shots(for: "toy", defaults: defaults) == 31)
-        // Only ever once: binning prints later does not un-wear a camera, and a second run does not reset it.
-        Wear.catchUp(taken: ["toy": 500], defaults: defaults)
+        // Binning prints later does not un-wear a camera.
+        Wear.catchUp(taken: ["toy": 12], defaults: defaults)
         #expect(Wear.shots(for: "toy", defaults: defaults) == 31)
+    }
+
+    @Test func aRestoreAfterAnEmptyFirstLaunchBringsTheScuffsBack() async throws {
+        let defaults = UserDefaults(suiteName: "wear-\(UUID().uuidString)")!
+        Wear.catchUp(taken: [:], defaults: defaults)
+        let library = PhotoLibrary(directory: tempDirectory())
+        for _ in 0..<8 {
+            _ = try await library.add(original: Data([1, 2]), fileExtension: "heic", capturedAt: .now,
+                                      cameraID: "toy", flashFired: false, dateStampOn: false)
+        }
+        _ = try await library.add(original: Data([1, 2]), fileExtension: "mov", capturedAt: .now,
+                                  cameraID: "tape", flashFired: false, dateStampOn: false)
+        let taken = Wear.taken(in: try await library.checkedRecords())
+        #expect(taken == ["toy": 8])
+        Wear.catchUp(taken: taken, defaults: defaults)
+        #expect(Wear.level(for: "toy", defaults: defaults) == 1)
+    }
+
+    @Test func picturesBroughtInFromPhotosDoNotWearACameraEvenAfterARestore() async throws {
+        let root = tempDirectory(), folder = root.appending(path: "backup")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let library = PhotoLibrary(directory: root.appending(path: "source"))
+        for number in 1...3 {
+            _ = try await library.add(original: Data([1, UInt8(number)]), fileExtension: "heic", capturedAt: .now,
+                                      cameraID: "toy", flashFired: false, dateStampOn: false, imported: number > 1)
+        }
+        #expect(Wear.taken(in: try await library.checkedRecords()) == ["toy": 1])
+        // What comes back has no arrival date either. The backup still knows which one the camera took.
+        let archive = DrawerArchive()
+        _ = try await archive.save(library: library, in: folder, verify: false)
+        let index = try #require(try FileManager.default.contentsOfDirectory(atPath: folder.path).first(where: DrawerArchive.isIndex))
+        let target = PhotoLibrary(directory: root.appending(path: "target"))
+        #expect(try await archive.restore(from: folder, index: index, library: target) == 3)
+        #expect(Wear.taken(in: try await target.checkedRecords()).isEmpty)
+        #expect(await archive.picturesTaken == ["toy": 1])
+    }
+
+    @Test func aLockScreenShotWearsTheCameraOnce() async throws {
+        let camera = "wear-\(UUID().uuidString)"
+        defer { UserDefaults.shelf.removeObject(forKey: "shots-\(camera)") }
+        let session = PhotoLibrary(directory: tempDirectory())
+        let shot = try await session.add(original: Data([1, 2]), fileExtension: "heic", capturedAt: .now,
+                                         cameraID: camera, flashFired: false, dateStampOn: false)
+        let original = await session.originalURL(for: shot)
+        let drawer = PhotoLibrary(directory: tempDirectory(), personalDrawer: true)
+        #expect(try await drawer.adopt(shot, fileAt: original))
+        #expect(try await !drawer.adopt(shot, fileAt: original))
+        for _ in 0..<200 where Wear.shots(for: camera) == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(Wear.shots(for: camera) == 1)
     }
 }
 

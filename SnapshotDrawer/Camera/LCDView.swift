@@ -70,6 +70,8 @@ struct FilmPlayback: View {
     let url: URL
     let playing: Bool
     let fillsFrame: Bool
+    /// Clockwise quarter turns to take off again, for a screen that never stood up.
+    var turnsBack = 0
     let ended: () -> Void
     let failed: () -> Void
     @Environment(\.scenePhase) private var scenePhase
@@ -80,7 +82,14 @@ struct FilmPlayback: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             if let player, let item = player.currentItem {
-                FilmPlayer(player: player, fillsFrame: fillsFrame)
+                GeometryReader { box in
+                    let sideways = !turnsBack.isMultiple(of: 2)
+                    FilmPlayer(player: player, fillsFrame: fillsFrame)
+                        .frame(width: sideways ? box.size.height : box.size.width,
+                               height: sideways ? box.size.width : box.size.height)
+                        .rotationEffect(.degrees(-90 * Double(turnsBack)))
+                        .position(x: box.size.width / 2, y: box.size.height / 2)
+                }
                     .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification, object: item)
                         .receive(on: DispatchQueue.main)) { _ in
                         player.pause()

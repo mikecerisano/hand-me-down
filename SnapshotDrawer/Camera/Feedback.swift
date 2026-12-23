@@ -86,6 +86,8 @@ import UIKit
         // still running keeps it running: it never starts again from the top.
         Clips.shared.run(motor.clip, volume: motor.volume, for: 0.34)
     }
+    /// The lens has reached the end of its travel: felt only.
+    static func zoomStop() { tap(.soft) }
     /// The self-timer counting down.
     static func beep() { Clips.shared.play(.timerBeep, volume: 0.45); tap(.rigid) }
     /// Another camera picked up: felt in the hand, not heard. The lens motor on every swap grew tiresome.

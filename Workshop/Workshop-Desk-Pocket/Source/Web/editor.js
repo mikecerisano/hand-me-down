@@ -21,6 +21,7 @@ function showPrint(value){proof=value;refresh()}
 function snapshot(){
   if(JSON.stringify(undo.at(-1))!==JSON.stringify(model)) undo.push({...model});
   if(undo.length>35) undo.shift();
+  window.benchStep?.(undo.at(-1));
   $("undo").disabled=false;$("stepBack").disabled=false;
   say("");
 }
@@ -329,7 +330,7 @@ function controls(){
     item("h2",desk,"Try a complete camera");
     const row=item("div",desk,undefined,"grid");
     for(const ex of Recipe.examples){
-      const b=button(row,ex.name,()=>set(ex));
+      const b=button(row,ex.name,()=>openDesign(ex));
       const canvas=document.createElement("canvas");
       canvas.className="mini";canvas.width=300;canvas.height=198;
       canvas.setAttribute("aria-hidden","true");b.prepend(canvas);
@@ -348,6 +349,8 @@ function controls(){
     item("p",desk,"The file contains the name, credit, layout and settings. It never includes the preview photo. This prototype has no public submission service.","note")
   }
 }
+// A different camera on the bench. The bag has to know which one is being changed.
+function openDesign(p){set(p);window.benchOpened?.(p)}
 function read(str){
   try{
     if(new Blob([str]).size>8192)throw Error("Recipes must fit in 8 KB.");
@@ -356,7 +359,7 @@ function read(str){
       if(Object.keys(parsed).length!==3||typeof parsed.reason!=="string"||!parsed.reason.trim()||parsed.reason.length>420)
         throw Error("Check the feedback file.");
       const recipe=Recipe.check(parsed.recipe);
-      panel="Body";proof=false;set(recipe);
+      panel="Body";proof=false;openDesign(recipe);
       $("feedback").hidden=false;$("returned").textContent="Changes requested for "+recipe.name;
       $("reason").textContent=parsed.reason;
       $("dismiss").onclick=()=>{$("feedback").hidden=true};
@@ -365,12 +368,12 @@ function read(str){
     if(parsed?.format==="handmedown-workshop-preview-1"){
       const {light,colour,texture,name}=parsed;
       if(Object.keys(parsed).length!==5||![light,colour,texture].every(v=>[0,1,2].includes(v)))throw Error("Invalid first workshop recipe.");
-      set(Recipe.check({...Recipe.examples[0],name,exposure:[0,0,-5][light],warmth:[0,36,-38][light],
+      openDesign(Recipe.check({...Recipe.examples[0],name,exposure:[0,0,-5][light],warmth:[0,36,-38][light],
         palette:colour===2?"Silver":"Colour",saturation:[-30,22,0][colour],fade:colour===0?36:0,
         grain:texture===2?50:0,bloom:texture===1?72:0,halation:0}));
       say("First workshop recipe adapted. The new renderer approximates the old look.");return
     }
-    set(Recipe.check(parsed));say("Recipe loaded.")
+    openDesign(Recipe.check(parsed));say("Recipe loaded.")
   }catch(e){say(e instanceof SyntaxError?"Check the JSON syntax. Your current camera is unchanged.":e.message)}
 }
 function blocked(){
@@ -403,9 +406,10 @@ $("save").onclick=()=>{
 };
 $("undo").onclick=()=>{
   if(blocked()||!undo.length)return;
-  model=undo.pop();original=false;controls();refresh();say("")
+  model=undo.pop();window.benchOpened?.(model,window.benchOriginOf?.(model));
+  original=false;controls();refresh();say("")
 };
-$("reset").onclick=()=>{if(!blocked())set(starter())};
+$("reset").onclick=()=>{if(!blocked())openDesign(starter())};
 $("pick").onclick=()=>$("imageFile").click();
 $("cat").onclick=()=>chooseImage(sample);
 $("imageFile").onchange=function(){

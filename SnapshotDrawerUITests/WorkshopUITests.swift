@@ -151,8 +151,10 @@ final class WorkshopUITests: XCTestCase {
         tap(app.buttons["workshop-edit"])
         tap(control(app, "‹ Bag"))
         let saved = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'shoot-'")).firstMatch
-        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        let inBag = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'bag-workshop.'")).firstMatch
+        XCTAssertTrue(inBag.waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["resume-design"].firstMatch.exists)
+        tap(inBag)
         tap(saved)
         expectLive(app)
         tap(app.buttons["workshop-edit"])
@@ -160,7 +162,7 @@ final class WorkshopUITests: XCTestCase {
         tap(app.buttons["Remove camera Gumdrop"])
         photo("Camera-specific confirmation")
         tap(app.buttons["Remove camera"].firstMatch)
-        XCTAssertTrue(saved.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(inBag.waitForNonExistence(timeout: 8))
     }
 
     func testRinkRatControlsAndReviewConsent() {
@@ -173,7 +175,8 @@ final class WorkshopUITests: XCTestCase {
         tap(app.buttons["open-workshop"], timeout: 25)
         tap(control(app, "Try"), timeout: 30)
         expectLive(app)
-        tap(app.buttons["Submit"])
+        tap(app.buttons["workshop-edit"])
+        tap(control(app, "Submit to gallery"))
         XCTAssertTrue(control(app, "Submit camera").waitForExistence(timeout: 8))
         photo("Review before submission")
         tap(control(app, "Cancel"))
@@ -260,7 +263,7 @@ final class WorkshopUITests: XCTestCase {
         defer { device.orientation = priorOrientation }
         app.launchArguments = ["-library", UUID().uuidString, "-hinge", "open", "-canvas", "YES",
                                "-innerPreview", "YES", "-bagFirst", "YES", "-camerasFound", "()",
-                               "-camerasShelved", "()"]
+                               "-camerasShelved", "()", "-cameraOrder", "()"]
         app.launch()
         defer { app.terminate() }
         tap(app.buttons["open-workshop"], timeout: 25)
@@ -276,8 +279,11 @@ final class WorkshopUITests: XCTestCase {
         XCTAssertTrue(add.isHittable)
         XCTAssertEqual(add.frame.midY, startY, accuracy: 2)
         photo("Inner screen lens after scroll")
-        tap(app.buttons["Add to bag"].firstMatch)
-        tap(control(app,"Try"))
+        // Shrunk to fit, the middle of the top bar takes no touches in this simulator. Full size, it does.
+        for bar in [app.buttons["Add to bag"].firstMatch, control(app, "Try")] {
+            XCTAssertTrue(bar.waitForExistence(timeout: 14))
+            bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
+        }
         expectLive(app)
         tap(app.buttons["Drawer"])
         XCTAssertTrue(app.webViews.firstMatch.waitForNonExistence(timeout: 12))
@@ -285,10 +291,11 @@ final class WorkshopUITests: XCTestCase {
         photo("Inner screen drawer")
         app.terminate()
         app.launch()
-        let handmade = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'shoot-'")).firstMatch
+        let handmade = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'bag-workshop.'")).firstMatch
         XCTAssertTrue(handmade.waitForExistence(timeout: 20))
         XCTAssertFalse(app.buttons["resume-design"].firstMatch.exists)
         photo("Bag with handmade camera")
+        tap(handmade)
         let remove = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Remove camera '")).firstMatch
         tap(remove)
         XCTAssertTrue(app.buttons["Keep camera"].waitForExistence(timeout: 5) || app.buttons["Remove camera"].exists)
@@ -298,7 +305,8 @@ final class WorkshopUITests: XCTestCase {
         } else {
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.9)).tap()
         }
-        XCTAssertTrue(handmade.exists)
+        tap(app.buttons["‹ BACK"])
+        XCTAssertTrue(handmade.waitForExistence(timeout: 5))
 
         // The saved design can push the shelf offscreen. Exercise both edge drop targets.
         let camera = app.buttons["bag-disposable"]
@@ -334,8 +342,8 @@ final class WorkshopUITests: XCTestCase {
         tap(app.buttons["open-workshop"], timeout: 25)
         tap(app.buttons["Add to bag"].firstMatch, timeout: 30)
         tap(control(app, "‹ Bag"))
-        tap(app.buttons["Shelve Rink Rat 98"])
-        tap(app.buttons["Use Rink Rat 98"])
+        // Adding a camera puts it in the hand, so its label already says so. Pressing that goes to shoot.
+        tap(app.buttons["In hand, Rink Rat 98"])
         expectLive(app)
         XCTAssertTrue(app.buttons["Open the drawer"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["workshop-edit"].exists)
@@ -357,8 +365,8 @@ final class WorkshopUITests: XCTestCase {
         tap(control(app, "+ Record"))
         tap(app.buttons["Add to bag"].firstMatch, timeout: 30)
         tap(control(app, "‹ Bag"))
-        tap(app.buttons["Shelve Rink Rat 98"])
-        tap(app.buttons["Use Rink Rat 98"])
+        // Adding a camera puts it in the hand, so its label already says so. Pressing that goes to shoot.
+        tap(app.buttons["In hand, Rink Rat 98"])
         expectLive(app)
         let shutter = app.buttons["workshop-shutter"]
         shutter.press(forDuration: 5)
@@ -395,7 +403,7 @@ final class WorkshopUITests: XCTestCase {
         let app = XCUIApplication()
         defer { app.terminate() }
         let args = ["-library", UUID().uuidString, "-camera", "pink-compact",
-                    "-cameraPacks", "all", "-camerasShelved", "()", "-printsSeen", "NO"]
+                    "-cameraPacks", "all", "-camerasShelved", "()", "-cameraOrder", "()", "-printsSeen", "NO"]
         // Populate the bag, then cold-launch on the cover with the same library.
         // No hinge automation is required for this test.
         app.launchArguments = args + ["-hinge", "open", "-bagFirst", "YES"]
@@ -406,8 +414,10 @@ final class WorkshopUITests: XCTestCase {
         tap(control(app, "‹ Bag"))
         XCTAssertTrue(app.buttons["In hand, Rink Rat 98"].waitForExistence(timeout: 12))
         photo("Rink Rat in hand")
-        tap(app.buttons["Shelve Rink Rat 98"])
-        tap(app.buttons["Carry Rink Rat 98"])
+        tap(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'bag-workshop.'")).firstMatch)
+        tap(app.buttons["lifted-move"])
+        tap(app.buttons["lifted-move"])
+        tap(app.buttons["‹ BACK"])
         tap(app.buttons["Use Rink Rat 98"])
         app.terminate()
         app.launchArguments = args + ["-hinge", "closed"]
@@ -589,7 +599,12 @@ final class WorkshopUITests: XCTestCase {
         for pose in [UIDeviceOrientation.landscapeLeft, .portrait] {
             device.orientation = pose
             XCTAssertTrue(amber.wait(for: \.isHittable, toEqual:true, timeout:10))
-            XCTAssertEqual(app.frame.width > app.frame.height, pose.isLandscape)
+            // A busy Mac can take a while to turn the simulator.
+            let turned = expectation(for: NSPredicate { app, _ in
+                guard let frame = (app as? XCUIApplication)?.frame else { return false }
+                return (frame.width > frame.height) == pose.isLandscape
+            }, evaluatedWith: app)
+            wait(for: [turned], timeout: 12)
             XCTAssertTrue(amber.isSelected || (amber.value as? String) == "1")
             photo(pose.isLandscape ? "Landscape editor" : "Portrait editor")
         }
@@ -616,7 +631,7 @@ extension WorkshopUITests {
         app.launchArguments = ["-library", UUID().uuidString, "-dim", "YES", "-flashOn", "NO"]
         app.launchArguments += workshop
             ? ["-padDrawer", "YES", "-hinge", "absent", "-bagFirst", "YES", "-workshopTest", "live"]
-            : ["-hinge", hinge, "-padDrawer", "NO", "-camera", "pink-compact", "-camerasShelved", "()"]
+            : ["-hinge", hinge, "-padDrawer", "NO", "-camera", "pink-compact", "-camerasShelved", "()", "-cameraOrder", "()"]
         app.launch()
         defer { app.terminate() }
         if workshop { expectLive(app) }
@@ -721,7 +736,9 @@ extension WorkshopUITests {
         app.terminate(); app.launch()
         let raw=app.buttons["workshop-prefer-raw"]
         // The scratch library is fresh, but this preference survives an interrupted run.
-        XCTAssertTrue(raw.waitForExistence(timeout: 25))
+        let design = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'bag-workshop.'")).firstMatch
+        XCTAssertTrue(design.waitForExistence(timeout: 25))
+        for _ in 0..<8 where !(raw.exists && raw.isHittable) { app.swipeUp() }
         if raw.label == "RAW preferred" {
             tap(raw)
             XCTAssertTrue(raw.wait(for: \.label, toEqual: "Prefer RAW", timeout: 5))
@@ -730,11 +747,13 @@ extension WorkshopUITests {
         tap(app.alerts["Keep RAW originals?"].buttons["Prefer RAW"].firstMatch)
         XCTAssertTrue(raw.wait(for:\.label,toEqual:"RAW preferred",timeout:5))
         photo("Review bag")
+        for _ in 0..<8 where !(design.exists && design.isHittable) { app.swipeDown() }
+        tap(design)
         let remove = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Remove camera '")).firstMatch
         tap(remove)
         tap(app.buttons["Remove camera"].firstMatch)
         XCTAssertTrue(remove.waitForNonExistence(timeout: 8))
-        XCTAssertTrue(raw.isHittable)
+        for _ in 0..<8 where !(raw.exists && raw.isHittable) { app.swipeUp() }
         tap(raw)
         XCTAssertTrue(raw.waitForNonExistence(timeout: 5))
     }

@@ -12,6 +12,7 @@ actor FakeCamera: CameraCapturing {
     var raw = true
     private var finder = FinderPose()
     func set(finder: FinderPose) { self.finder = finder }
+    func finderPose() -> FinderPose { finder }
     var captureDelay: Duration = .zero
     var captureError: (any Error)?
     var startError: (any Error)?
@@ -40,6 +41,9 @@ actor FakeCamera: CameraCapturing {
     func set(captureDelay: Duration) { self.captureDelay = captureDelay }
     func set(captureError: (any Error)?) { self.captureError = captureError }
     func set(startError: (any Error)?) { self.startError = startError }
+    private(set) var needsFullScreen = false
+    /// Another app has the other half of the screen: nothing starts until it goes.
+    func set(crowded: Bool) { needsFullScreen = crowded; startError = crowded ? FakeCaptureError() : nil }
     func set(onStop: @escaping @Sendable () async -> Void) { self.onStop = onStop }
     /// Delivers one live frame, stamped a thirtieth of a second after the last.
     func send(frame: CIImage) {
@@ -78,6 +82,8 @@ actor FakeCamera: CameraCapturing {
         front = wanted
         events.append(wanted ? "front" : "back")
     }
+    private(set) var zoomReach: CGFloat = 4
+    func set(zoomReach: CGFloat) { self.zoomReach = zoomReach }
     func setZoom(_ factor: CGFloat) { events.append("zoom \(factor)") }
     func setSteady(_ on: Bool) { events.append(on ? "steady on" : "steady off") }
     private var audioGate: AsyncStream<Void>?
@@ -102,7 +108,32 @@ actor FakeCamera: CameraCapturing {
         events.append("audio on")
         return microphoneAvailable
     }
-    func askForEverythingElse() { events.append("ask the rest") }
+    /// What the camera had already done each time a further question was put.
+    private(set) var eventsWhenAsked: [[String]] = []
+    private var questionGate: AsyncStream<Void>?
+
+    /// Leaves a question on the screen until the test answers it.
+    func pauseQuestions() -> AsyncStream<Void>.Continuation {
+        let (stream, gate) = AsyncStream<Void>.makeStream()
+        questionGate = stream
+        return gate
+    }
+
+    private(set) var asked: [CameraQuestion] = []
+    /// Questions answered on an earlier day.
+    private var answered: Set<CameraQuestion> = []
+    func answerEverything() { answered = Set(CameraQuestion.allCases) }
+    private(set) var checked: [CameraQuestion] = []
+    func isAnswered(_ question: CameraQuestion) -> Bool {
+        checked.append(question)
+        return answered.contains(question)
+    }
+    func ask(_ question: CameraQuestion) async {
+        asked.append(question)
+        eventsWhenAsked.append(events)
+        if let gate = questionGate { for await _ in gate { break } }
+        answered.insert(question)
+    }
     func stopAudio() { events.append("audio off") }
 
     func capture(flash: Bool) async throws -> CapturedOriginal {
@@ -141,16 +172,26 @@ actor FakeRecorder: MovieRecording {
 
     func set(failOnStart: Bool) { self.failOnStart = failOnStart }
     func set(failOnFinish: Bool) { self.failOnFinish = failOnFinish }
+    private var full = false
+    private var written: URL?
+    /// The phone fills up: no more frames go in, and all that is left is what `written` holds.
+    func fillUp(leaving written: URL) {
+        full = true
+        self.written = written
+    }
 
-    func start(url: URL) throws {
+    private(set) var turns: Int?
+    func start(url: URL, turns: Int) throws {
         if failOnStart { throw FakeCaptureError() }
+        self.turns = turns
         started = true
         silent = false
         finished = false
         frames = 0
         self.url = url
     }
-    func append(_ image: CGImage, at time: CMTime, to url: URL) async {
+    func append(_ image: CGImage, at time: CMTime, to url: URL) async -> Bool {
+        if full { return false }
         if let gate = frameGate {
             writingFrame = true
             for await _ in gate { break }
@@ -158,11 +199,16 @@ actor FakeRecorder: MovieRecording {
             frameGate = nil
         }
         if url == self.url, !finished { frames += 1; size = CGSize(width: image.width, height: image.height) }
+        return true
     }
     func appendAudio(_ chunk: AudioChunk, to url: URL) {}
     func finish() throws -> RecordedMovie? {
         finished = true
         if failOnFinish { throw MovieError.cannotWrite }
+        if full, let url, let written {
+            try FileManager.default.copyItem(at: written, to: url)
+            throw MovieError.partial
+        }
         guard let url, frames > 0 else { return nil }
         try? Data([0, 1, 2]).write(to: url)
         return RecordedMovie(duration: simulatedDuration ?? Double(frames) / 30, hasAudio: false)

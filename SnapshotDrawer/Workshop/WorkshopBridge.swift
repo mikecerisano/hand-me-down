@@ -8,6 +8,8 @@ struct HandmadeCamera: Identifiable, Sendable {
     let name: String
     let illustration: Data?
     var communityID: String? = nil
+    /// For a draft, the recipe of the camera it was opened from.
+    var openedFrom: String? = nil
 }
 
 extension HandmadeCamera {
@@ -52,7 +54,8 @@ actor WorkshopShelf {
         try drafts.entries().compactMap { entry in
             guard let revision = try? RecipeRevision(entry.data), !saved.contains(revision.id), let recipe = try? WorkshopRecipe(json:revision.data) else {return nil}
             let camera=HandmadeCamera(id:revision.id,json:String(decoding:entry.data,as:UTF8.self),
-                                      name:recipe.name,illustration:nil)
+                                      name:recipe.name,illustration:nil,
+                                      openedFrom:entry.openedFrom.map { String(decoding:$0,as:UTF8.self) })
             return HandmadeDraft(id:entry.id,camera:camera,date:entry.date)
         }
     }
@@ -66,6 +69,26 @@ actor WorkshopShelf {
         guard try RecipeRevision(data).id == camera.id else { throw ProofError.invalidRecipe }
         _ = try await engine.perform(["action":"remove", "recipe":camera.json])
         try? FileManager.default.removeItem(at:art.appending(path:camera.id))
+        forgetDrafts(of: camera.id)
+    }
+
+    /// A draft just like a camera in the bag is hidden while the camera is there. When that camera goes, its
+    /// twin goes too, or it would turn up as something to resume. One with any change of its own stays.
+    private func forgetDrafts(of id: String, except slot: UUID? = nil) {
+        for entry in (try? drafts.entries()) ?? [] where entry.id != slot {
+            guard let revision = try? RecipeRevision(entry.data), revision.id == id else { continue }
+            try? drafts.remove(entry.id, matching: entry.data)
+        }
+    }
+
+    /// Writes down a camera somebody sent, before anyone can walk away from it. Returns the draft it is in.
+    /// One already in the bag needs none, and trouble here must not keep the Workshop from opening.
+    func keepSent(_ camera: HandmadeCamera) async -> UUID {
+        let slot = UUID()
+        if let bag = try? await cameras(), bag.contains(where: { $0.id == camera.id }) { return slot }
+        if let known = try? savedDrafts().first(where: { $0.camera.id == camera.id }) { return known.id }
+        try? drafts.store(Data(camera.json.utf8), in: slot)
+        return slot
     }
 
     func cameras() async throws -> [HandmadeCamera] {
@@ -93,16 +116,27 @@ actor WorkshopShelf {
         case "draft":
             guard let raw=request["recipe"],raw.utf8.count<=8192 else {throw ProofError.invalidRecipe}
             let rev=try RecipeRevision(Data(raw.utf8))
-            try drafts.store(rev.data,in:slot)
+            let origin=request["origin"].flatMap { text -> Data? in
+                guard text.utf8.count<=8192 else {return nil}
+                return try? RecipeRevision(Data(text.utf8)).data
+            }
+            try drafts.store(rev.data,in:slot,openedFrom:origin)
             return .text("ok")
         case "sample":
             return .text(try Self.sample(request["name"]))
         // A sample is only a proof. The native shutter is the sole drawer writer.
         case "capture": throw ProofError.unknownAction
-        case "add","remove":
+        case "add","replace","remove":
             let rev = try RecipeRevision(Data((request["recipe"] ?? "").utf8))
             let result = try await engine.perform(request)
-            if request["action"] == "add" {try? drafts.remove(slot,matching:rev.data)}
+            if request["action"] != "remove" {try? drafts.remove(slot,matching:rev.data)}
+            if request["action"] == "replace", let old = request["replacing"], old != rev.id {
+                // The bag has already refused anything but a plain camera ID.
+                try? FileManager.default.removeItem(at:art.appending(path:old))
+                forgetDrafts(of: old)
+            }
+            // The bench may still be showing the camera taken out, and its own draft is what keeps that safe.
+            if request["action"] == "remove" {forgetDrafts(of: rev.id, except: slot)}
             let target = art.appending(path:rev.id)
             if request["action"] == "remove" {try? FileManager.default.removeItem(at:target)}
             else if let text = request["tile"], text.utf8.count < 400_000, let png = Data(base64Encoded:text),
@@ -119,6 +153,9 @@ actor WorkshopShelf {
     }
 }
 
+/// Where someone goes when they leave the Workshop. `camera` is the camera they just put in their bag.
+enum WorkshopExit { case bag, drawer, camera }
+
 struct WorkshopPanel: UIViewControllerRepresentable {
     let library: PhotoLibrary
     let trial: HingeRouting
@@ -127,7 +164,9 @@ struct WorkshopPanel: UIViewControllerRepresentable {
     var resume: Bool
     let gallery: Bool
     let editorFolds: Int
-    var exit: (Bool)->Void
+    /// Said once the bench is ready.
+    let notice: String?
+    var exit: (WorkshopExit)->Void
     func makeUIViewController(context:Context) -> Controller { Controller(owner:self) }
     func updateUIViewController(_ controller:Controller,context:Context) {
         controller.handleFold()
@@ -159,6 +198,9 @@ struct WorkshopPanel: UIViewControllerRepresentable {
         private var remote = 0
         private var recovery = WorkshopRecovery()
         private var sharing = false
+        private var addedInTry = false
+        private let feel = PartFeel()
+        private var leavingWithCamera = false
 
         init(owner:WorkshopPanel) {
             self.owner = owner
@@ -269,7 +311,7 @@ struct WorkshopPanel: UIViewControllerRepresentable {
             switch route {
             case .wait: break
             case .reload: loadEditor()
-            case .exit(let drawer): owner.exit(drawer)
+            case .exit(let drawer): owner.exit(leavingWithCamera ? .camera : drawer ? .drawer : .bag)
             }
         }
         override func viewDidAppear(_ animated:Bool) {
@@ -289,24 +331,88 @@ struct WorkshopPanel: UIViewControllerRepresentable {
             let mode = ""
             #endif
             let recipe = recovery.lastRecipe ?? owner.camera?.json ?? ""
+            let origin = recovery.lastRecipe == nil ? owner.camera?.openedFrom : recovery.lastOrigin
             let notice = "Workshop restarted. Check your last changes."
             web.callAsyncJavaScript("""
                 if (sourceID) window.gallerySource={id:sourceID,recipe:JSON.parse(sourceRecipe)};
-                await bootMobile(recipe,mode,resume,gallery); if (notice) say(notice); return true
+                await bootMobile(recipe,mode,resume,gallery,origin); if (notice) say(notice); return true
                 """,
                 arguments:["sourceID":owner.camera?.communityID ?? "", "sourceRecipe":owner.camera?.json ?? "",
-                           "recipe":recipe,"mode":mode,"resume":restoring || owner.resume,
+                           "recipe":recipe,"origin":origin ?? "","mode":mode,"resume":restoring || owner.resume,
                            "gallery":owner.gallery && !restoring,
-                           "notice":restoring ? notice : ""],in:nil,in:.page){ result in
+                           "notice":restoring ? notice : owner.notice ?? ""],in:nil,in:.page){ result in
                 FileHandle.standardError.write(Data("Workshop test finished in \(Date().timeIntervalSince(self.start)) s\n".utf8))
                 if case .success = result { self.editorReady = true; self.handleFold() }
                 if case .failure(let error)=result {FileHandle.standardError.write(Data("Workshop load error \(error)\n".utf8))}
+            }
+        }
+        /// `folder` held a file made for this sheet, and goes when the sheet does.
+        private func presentShare(_ items: [Any], folder: URL?, reply: @escaping @MainActor (Any?, String?) -> Void) {
+            let share=UIActivityViewController(activityItems:items,applicationActivities:nil)
+            share.popoverPresentationController?.sourceView=view
+            share.popoverPresentationController?.sourceRect=CGRect(x:view.bounds.midX,y:0,width:1,height:1)
+            sharing=true
+            share.completionWithItemsHandler={ [weak self] _,sent,_,_ in
+                if let folder { try? FileManager.default.removeItem(at:folder) }
+                reply(sent ? "saved":"cancelled",nil)
+                self?.sharing=false
+                self?.handleFold()
+                if let self, self.recovery.terminated {
+                    self.route(self.recovery.resume(busy:self.pending != 0))
+                }
+            }
+            present(share, animated: true) { [weak self] in
+                #if DEBUG && targetEnvironment(simulator)
+                // Some simulators reject physical hinge commands and
+                // the ordinary test hinge is behind this system sheet.
+                if DebugOverrides.hinge == .fullyOpen, UserDefaults.standard.bool(forKey: "testShareFold") {
+                    self?.owner.trial.hingeChanged(.closed)
+                }
+                #endif
+            }
+        }
+        /// Try can put its camera in the bag without going back to the editor. The editor hears about it afterwards.
+        private func tryBag(_ shell: WorkshopShell, _ payload: [String: String]) -> WorkshopTryBag {
+            let revision = shell.revision, slot = draftSlot, library = owner.library, router = owner.trial.workshop
+            let origin = payload["origin"].flatMap { try? RecipeRevision(Data($0.utf8)).id }
+            let place: @MainActor @Sendable () async -> BagPlace? = {
+                guard let cameras = try? await WorkshopShelf.shared.cameras() else { return nil }
+                return BagPlace.of(revision, openedFrom: origin, in: cameras)
+            }
+            return WorkshopTryBag(place: place) { [weak self] old in
+                let isNew = await place() != .inBag
+                var request = ["action": "add", "recipe": String(decoding: revision.data, as: UTF8.self)]
+                if let old {
+                    request["action"] = "replace"
+                    request["replacing"] = old
+                }
+                if isNew { request["tile"] = await WorkshopTile.encoded(shell) }
+                _ = try await WorkshopShelf.shared.perform(request, slot: slot, library: library)
+                router.bagChanged(added: revision, replacing: old)
+                self?.addedInTry = true
+                if isNew, let id = payload["communityID"] {
+                    Task { await WorkshopCommunity.shared.countAddition(id) }
+                }
             }
         }
         func userContentController(_ controller:WKUserContentController,didReceive message:WKScriptMessage,
                                    replyHandler:@escaping @MainActor (Any?,String?)->Void) {
             guard !recovery.exited, !recovery.terminated, message.frameInfo.isMainFrame, message.webView===web,
                let payload=message.body as? [String:String], let action=payload["action"] else{replyHandler(nil,"Unavailable");return}
+            // Before everything else: a tap in the hand is only right at once, and it must not use up a save's turn.
+            if action == "feel" {
+                feel.play(payload["kind"])
+                replyHandler("ok",nil)
+                return
+            }
+            // Nor may a full queue of saves keep a reported camera on screen. At once also keeps hide and unhide in order.
+            if HiddenCameras.actions.contains(action) {
+                if let ids = try? HiddenCameras(defaults: .standard).perform(action, id: payload["id"]),
+                   let list = try? JSONEncoder().encode(ids) {
+                    replyHandler(String(decoding: list, as: UTF8.self), nil)
+                } else { replyHandler(nil, "Couldn’t hide this camera.") }
+                return
+            }
             if action == "fold" {
                 // Draft persistence may have outlasted the fold that requested it.
                 guard let generation = payload["generation"].flatMap(Int.init),
@@ -325,16 +431,19 @@ struct WorkshopPanel: UIViewControllerRepresentable {
                 guard presentedViewController == nil, let scene = view.window?.windowScene,
                       let shell = try? WorkshopShell(payload) else {replyHandler(nil,"Camera unavailable");return}
                 owner.trial.begin(owner.slot)
-                let screen = WorkshopCapture(shell:shell,library:owner.library,scene:scene,trial:owner.trial) { [weak self] destination, saveFailed in
+                addedInTry = false
+                let bag = tryBag(shell, payload)
+                let screen = WorkshopCapture(shell:shell,library:owner.library,scene:scene,trial:owner.trial,bag:bag) { [weak self] destination, saveFailed in
                     guard let self, !self.recovery.exited, !self.recovery.leavingForDrawer else {return}
-                    self.recovery.leavingForDrawer = destination == .drawer
+                    self.recovery.leavingForDrawer = destination != .edit
+                    self.leavingWithCamera = destination == .camera
                     self.dismiss(animated:true) { [weak self] in
                         guard let self else {return}
                         self.owner.trial.end(self.owner.slot)
-                        if destination == .drawer {self.route(self.recovery.exit(drawer:true));return}
+                        if destination != .edit {self.route(self.recovery.exit(drawer:true));return}
                         if self.recovery.terminated {self.restoreIfNeeded();return}
-                        self.web.callAsyncJavaScript("finishLive(review, saveFailed)",
-                                                     arguments:["review":destination == .review, "saveFailed":saveFailed],
+                        self.web.callAsyncJavaScript("finishLive(added, saveFailed)",
+                                                     arguments:["added":self.addedInTry, "saveFailed":saveFailed],
                                                      in:nil, in:.page, completionHandler:nil)
                     }
                 }
@@ -352,7 +461,8 @@ struct WorkshopPanel: UIViewControllerRepresentable {
                 pending += 1
                 Task { [self] in
                     defer { pending -= 1; restoreIfNeeded() }
-                    let draft = ["action":"draft","recipe":raw]
+                    var draft = ["action":"draft","recipe":raw]
+                    draft["origin"] = payload["origin"]
                     if payload["store"] == "yes" {
                         do {
                             _ = try await WorkshopShelf.shared.perform(draft,slot:newSlot,library:owner.library)
@@ -378,6 +488,26 @@ struct WorkshopPanel: UIViewControllerRepresentable {
                 }
                 return
             }
+            if action == "share" {
+                guard let raw = payload["recipe"], raw.utf8.count <= 8192,
+                      let revision = try? RecipeRevision(Data(raw.utf8)), !sharing, presentedViewController == nil else {
+                    replyHandler(nil,"Couldn’t share this camera."); return
+                }
+                // Drawing the picture takes a moment. A fold waits for it, as it does for the sheet.
+                sharing = true
+                Task { [self] in
+                    let items = await CameraShare.items(revision, communityID:payload["communityID"])
+                    guard presentedViewController == nil, view.window != nil, !recovery.exited else {
+                        sharing = false
+                        replyHandler(nil,"Couldn’t share this camera.")
+                        handleFold()
+                        restoreIfNeeded()
+                        return
+                    }
+                    presentShare(items, folder:nil, reply:replyHandler)
+                }
+                return
+            }
             guard pending < 3 || action == "draft" else { replyHandler(nil,"Please try again.");return }
             let slot = draftSlot
             pending+=1
@@ -398,13 +528,13 @@ struct WorkshopPanel: UIViewControllerRepresentable {
                     }
                     switch try await WorkshopShelf.shared.perform(payload,slot:slot,library:owner.library) {
                     case .text(let result):
-                        if action == "add" || action == "remove" {
-                            let added = action == "add" ? try? RecipeRevision(Data((payload["recipe"] ?? "").utf8)) : nil
-                            owner.trial.workshop.bagChanged(added:added)
+                        if ["add","replace","remove"].contains(action) {
+                            let added = action == "remove" ? nil : try? RecipeRevision(Data((payload["recipe"] ?? "").utf8))
+                            owner.trial.workshop.bagChanged(added:added, replacing:payload["replacing"])
                         }
                         if slot == draftSlot { recovery.didSave(payload) }
                         replyHandler(result,nil)
-                        if action == "add", let id = payload["communityID"] {
+                        if action == "add" || action == "replace", let id = payload["communityID"] {
                             Task { await WorkshopCommunity.shared.countAddition(id) }
                         }
                     case .file(let file):
@@ -413,28 +543,7 @@ struct WorkshopPanel: UIViewControllerRepresentable {
                         try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
                         let url=folder.appending(path:file.name)
                         do {try file.save(to:url)} catch {try? FileManager.default.removeItem(at:folder);throw error}
-                        let share=UIActivityViewController(activityItems:[url],applicationActivities:nil)
-                        share.popoverPresentationController?.sourceView=view
-                        share.popoverPresentationController?.sourceRect=CGRect(x:view.bounds.midX,y:0,width:1,height:1)
-                        sharing=true
-                        share.completionWithItemsHandler={ [weak self] _,sent,_,_ in
-                            try? FileManager.default.removeItem(at:folder)
-                            replyHandler(sent ? "saved":"cancelled",nil)
-                            self?.sharing=false
-                            self?.handleFold()
-                            if let self, self.recovery.terminated {
-                                self.route(self.recovery.resume(busy:self.pending != 0))
-                            }
-                        }
-                        present(share, animated: true) { [weak self] in
-                            #if DEBUG && targetEnvironment(simulator)
-                            // Some simulators reject physical hinge commands and
-                            // the ordinary test hinge is behind this system sheet.
-                            if DebugOverrides.hinge == .fullyOpen, UserDefaults.standard.bool(forKey: "testShareFold") {
-                                self?.owner.trial.hingeChanged(.closed)
-                            }
-                            #endif
-                        }
+                        presentShare([url], folder:folder, reply:replyHandler)
                     }
                 }catch{
                     replyHandler(nil,"Couldn’t save. Your previous print is safe.")

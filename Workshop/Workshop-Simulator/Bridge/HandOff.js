@@ -12,7 +12,9 @@ async function shootCamera(){
  main.inert=header.inert=true;
  try{
    if(!await keepDesign()){say("Save your design before opening the camera.");return}
-   await post("live",nativeShell(p))
+   // A canvas does not wait for a font. A taped name is written in one nothing else may have used yet.
+   await Promise.all(["Grotesque","Hand"].map(f=>document.fonts.load("18px "+f))).catch(()=>{});
+   await post("live",{...nativeShell(p),...window.benchSource?.(p)})
  }catch{say("Couldn’t open the camera. Tap Try to try again.")}
  finally{locked=false;main.inert=header.inert=wasInert}
 }
@@ -30,7 +32,7 @@ async function switchDesign(value,preview=false,undoing=false){
  // Import a V3 copy so native drafts, Try, and the bag all read it.
  const input=Recipe.check(value);
  const replacement=input.format.endsWith("-2")?{...input,format:"handmedown-workshop-3"}:input;
- if(!watchDesign){set(replacement);return true}
+ if(!watchDesign){set(replacement);window.benchOpened?.(replacement);return true}
  if(switching||exiting||locked)return false;
  switching=true;
  const roots=Array.from(document.querySelectorAll?.("header,main,dialog[open]")||[]);
@@ -42,8 +44,8 @@ async function switchDesign(value,preview=false,undoing=false){
    clearTimeout(designTimer);
    // Imported designs must be durable before we leave the old workbench.
    // A gallery preview or return via Undo only needs a fresh identity.
-   const store=!preview;
-   await post("branch",{recipe,store:store?"yes":"no"});
+   const store=!preview,from=undoing?window.benchOriginOf?.(undo.at(-1)):"";
+   await post("branch",{recipe,store:store?"yes":"no",...(from&&{origin:from})});
    lastDesign=nextDesign=recipe;
    if(undoing){
      undo.pop();
@@ -52,6 +54,7 @@ async function switchDesign(value,preview=false,undoing=false){
      set(replacement);
      boundaries.add(undo.at(-1))
    }
+   window.benchOpened?.(replacement,from);
    return true
  }catch{
    say("Couldn’t switch cameras. Your saved drafts are safe.");
@@ -72,7 +75,11 @@ function changedDesign(event){
 }
 // A bridge that throws synchronously must also let the writer register
 // its promise before handling a failure.
-async function writeDraft(recipe){await post("draft",{recipe})}
+async function writeDraft(recipe){
+ // Kept beside the draft, so a camera finished another day still knows which one it came from.
+ const origin=window.benchOrigin?.();
+ await post("draft",{recipe,...(origin&&{origin})})
+}
 function keepDesign(quiet=false){
  clearTimeout(designTimer);
  if(!watchDesign)return pendingDesign||Promise.resolve(true);

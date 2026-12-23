@@ -4,7 +4,7 @@ Open Preview.html to try the editor in a resizable frame. Switch between iPhone,
 
 For the website, open Site/hand-me-down/index.html and choose Workshop, then Build a camera. That opens Gumdrop with the shutter selected. On disk it loads the bundled editor. Over HTTP the page loads the proof photographs on demand.
 
-Open Camera Workshop.app on Apple silicon, or open Workshop.html in a modern browser. Both are self-contained. The Mac app uses a local bag. Older versions skip unfamiliar recipes. The browser bag lasts for this page session, so use Save recipe for a lasting copy. The phone layout is a responsive web prototype. No iOS installation or public upload is included.
+Open Camera Workshop.app on Apple silicon, or open Workshop.html in a modern browser. Both are self-contained. The Mac app uses a local bag. Older versions skip unfamiliar recipes. The browser keeps the camera on your bench and brings it back after a reload. The bag in this offline copy lasts for the page session. Use Save recipe for a lasting copy. The phone layout is a responsive web prototype. No iOS installation or public upload is included.
 
 ## Try it
 
@@ -44,6 +44,7 @@ Run the [preview setup](../README.md) first. Run these commands individually fro
     env SLOW=1 node Tests/perf.cjs
     /usr/bin/python3 Tests/site.py
     node Tests/light.cjs
+    node Tests/draft.cjs
     node Tests/geometry.cjs
     bash test.sh
     node Tests/touch.cjs

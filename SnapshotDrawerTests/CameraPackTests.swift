@@ -489,6 +489,21 @@ import Testing
         #expect(choices.startingLook(on: other) == "instant")
     }
 
+    @MainActor @Test func theBenchOffersOnlyWhatIsInTheBagInItsOrderAndThePrintsOwn() {
+        let bag = ["toy", "pink-compact"].map { CameraCatalog.camera(id: $0) }
+        #expect(bag.map(\.id) == ["toy", "pink-compact"])
+        var print = PhotoRecord(id: UUID(), capturedAt: .now, cameraID: "pink-compact", lookID: "pink-compact",
+                                flashFired: false, dateStampOn: false, originalFilename: "one.heic")
+        #expect(ScrapbookModel.looks(for: print, bag: bag).map(\.id) == ["toy", "pink-compact"])
+        // Its own camera has been left on the shelf since: still there to go back to.
+        print = PhotoRecord(id: UUID(), capturedAt: .now, cameraID: "instant", lookID: "instant",
+                            flashFired: false, dateStampOn: false, originalFilename: "two.heic")
+        #expect(ScrapbookModel.looks(for: print, bag: bag).map(\.id) == ["instant", "toy", "pink-compact"])
+        var choices = LookChoices()
+        choices.select("toy", on: &print)
+        #expect(ScrapbookModel.looks(for: print, choices: choices, bag: bag).map(\.id) == ["instant", "toy", "pink-compact"])
+    }
+
     @MainActor @Test func aRestoredPrintKeepsItsOriginalAndAppliedPackLooks() throws {
         var record = PhotoRecord(id: UUID(), capturedAt: Date(), cameraID: "cinema-midnight",
                                  lookID: "cinema-blockbuster", flashFired: false, dateStampOn: false,

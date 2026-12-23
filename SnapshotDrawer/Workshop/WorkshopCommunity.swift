@@ -2,9 +2,31 @@ import CryptoKit
 import Foundation
 import SwiftUI
 
+/// Community cameras someone reported and no longer wants to see. Kept on this device, never sent.
+struct HiddenCameras {
+    static let key = "Workshop.hiddenCameras.v1"
+    static let actions: Set<String> = ["hidden", "hide", "unhide"]
+    let defaults: UserDefaults
+
+    var ids: [String] { defaults.stringArray(forKey: Self.key) ?? [] }
+
+    /// The list after the change, for the gallery to leave out.
+    func perform(_ action: String, id: String?) throws -> [String] {
+        switch action {
+        case "hidden": break
+        case "hide":
+            guard let id, id.wholeMatch(of: /c-[0-9a-f]{20}/) != nil else { throw ProofError.invalidRecipe }
+            if !ids.contains(id) { defaults.set(ids + [id], forKey: Self.key) }
+        case "unhide": defaults.removeObject(forKey: Self.key)
+        default: throw ProofError.unknownAction
+        }
+        return ids
+    }
+}
+
 /// The web view cannot navigate or send requests. Only these typed actions leave the app.
 actor WorkshopCommunity {
-    enum LinkError: Error { case unavailable }
+    enum LinkError: Error { case unavailable, damaged }
     static let shared = WorkshopCommunity()
     private static let endpoint = URL(string: "https://handmedown.camera/api/community/")!
     private static let feed = endpoint.appending(queryItems: [URLQueryItem(name: "format", value: "7")])
@@ -134,14 +156,30 @@ actor WorkshopCommunity {
         let camera: HandmadeCamera?
         let resume: Bool
         let gallery: Bool
+        var notice: String? = nil
     }
     struct Change: Equatable {
         let id = UUID()
         let added: String?
+        /// The camera that `added` took the place of, so its spot in the bag can go to the new one.
+        var replaced: String? = nil
     }
     private(set) var change = Change(added:nil)
-    func bagChanged(added: RecipeRevision? = nil) {
-        change = Change(added:added.map { "workshop." + $0.id })
+    func bagChanged(added: RecipeRevision? = nil, replacing old: String? = nil) {
+        change = Change(added:added.map { "workshop." + $0.id }, replaced:old.map { "workshop." + $0 })
+        waiting.append(change)
+    }
+
+    /// Changes the camera in hand hasn't taken in. Another can come before the bag has been read for the first.
+    private var waiting: [Change] = []
+
+    /// Everything since the last time, in order: which cameras took another's place, and the last one to pick up.
+    func takeChanges() -> (replaced: [(old: String, new: String)], added: String?) {
+        defer { waiting = [] }
+        return (waiting.compactMap { change in
+            guard let old = change.replaced, let new = change.added else { return nil }
+            return (old: old, new: new)
+        }, waiting.last(where: { $0.added != nil })?.added)
     }
 
     var session: Session?
@@ -149,6 +187,8 @@ actor WorkshopCommunity {
     private(set) var dismissing = false
     private(set) var dismissals = 0
     private(set) var returnToDrawer = false
+    /// Leaving with a camera to shoot with, so the drawer closes too where it can.
+    private(set) var returnToCamera = false
 
     var next: String? { session == nil && !dismissing ? links.first : nil }
 
@@ -156,21 +196,34 @@ actor WorkshopCommunity {
         if !links.contains(id) { links.append(id) }
     }
 
-    func open(id: UUID = UUID(), camera: HandmadeCamera?, resume: Bool = false, gallery: Bool = false) {
+    func open(id: UUID = UUID(), camera: HandmadeCamera?, resume: Bool = false, gallery: Bool = false, notice: String? = nil) {
         guard session == nil, !dismissing else { return }
         returnToDrawer = false
-        session = Session(id:id, camera:camera, resume:resume, gallery:gallery)
+        returnToCamera = false
+        session = Session(id:id, camera:camera, resume:resume, gallery:gallery, notice:notice)
     }
 
-    func finishLink(_ id: String, camera: HandmadeCamera?) {
+    /// `slot` is where the camera was written down, if it was.
+    func finishLink(_ id: String, camera: HandmadeCamera?, slot: UUID = UUID()) {
         guard next == id else { return }
         links.removeFirst()
-        if let camera { open(camera:camera, resume:true) }
+        if let camera {
+            open(id:slot, camera:camera, resume:true,
+                 notice:CameraLink.isSent(id) ? "A camera for you. Tap Try to hold it, or Add to bag to keep it." : nil)
+        }
+    }
+
+    func close(_ exit: WorkshopExit) {
+        // The bag closes on the way to the camera as well.
+        guard session != nil else { return }
+        close(drawer: exit != .bag)
+        returnToCamera = exit == .camera
     }
 
     func close(drawer: Bool) {
         guard session != nil else { return }
         returnToDrawer = drawer
+        returnToCamera = false
         dismissing = true
         session = nil
     }
@@ -188,7 +241,7 @@ struct WorkshopLink: ViewModifier {
     @Binding var drawer: Bool
     @State private var failed = false
     @State private var failedID: String?
-    @State private var unavailable = false
+    @State private var problem: WorkshopCommunity.LinkError?
 
     func body(content: Content) -> some View {
         let router = trial.workshop
@@ -198,46 +251,61 @@ struct WorkshopLink: ViewModifier {
         return content
             .task(id: router.change) {
                 let change = router.change
-                guard let designs = try? await WorkshopShelf.shared.carriedDesigns(),
-                      !Task.isCancelled, change == router.change else { return }
-                cameraModel.installHandmade(designs, pickingUp:change.added)
+                var read = try? await WorkshopShelf.shared.carriedDesigns()
+                if read == nil {
+                    // Once more, in case the files were only busy.
+                    do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+                    read = try? await WorkshopShelf.shared.carriedDesigns()
+                }
+                guard let designs = read, !Task.isCancelled, change == router.change else { return }
+                let news = router.takeChanges()
+                for swap in news.replaced { cameraModel.finds.replace(swap.old, with:swap.new) }
+                cameraModel.installHandmade(designs, pickingUp:news.added)
             }
             .onOpenURL { url in
-                if let id = WorkshopCommunity.cameraID(url) { router.enqueue(id) }
+                if let id = WorkshopCommunity.cameraID(url) ?? CameraLink.waiting(url) { router.enqueue(id) }
             }
             .task(id: next) {
                 guard let id = next else { return }
                 do {
-                    let result = try await WorkshopCommunity.shared.camera(id)
+                    // A camera someone sent is all in the link. Only the gallery's need fetching.
+                    let result = try await CameraLink.isSent(id) ? CameraLink.camera(id) : WorkshopCommunity.shared.camera(id)
+                    let slot = CameraLink.isSent(id) ? await WorkshopShelf.shared.keepSent(result) : UUID()
                     guard !Task.isCancelled, !cameraModel.captureInProgress, router.next == id else { return }
                     if trial.reading == .absent { drawer = true }
-                    router.finishLink(id, camera:result)
+                    router.finishLink(id, camera:result, slot:slot)
                 } catch {
                     guard !Task.isCancelled, !cameraModel.captureInProgress, router.next == id else { return }
                     // Leave the request at the head of the queue. Dismissing
                     // Retry re-enables the task once it is safe to present again.
                     failedID = id
-                    unavailable = error is WorkshopCommunity.LinkError
+                    problem = error as? WorkshopCommunity.LinkError
                     failed = true
                 }
             }
             .alert("Camera unavailable",isPresented:$failed) {
-                if !unavailable {
+                if problem == nil {
                     Button("Retry") { failed = false }
                 }
-                Button(unavailable ? "OK" : "Cancel", role: .cancel) {
+                Button(problem == nil ? "Cancel" : "OK", role: .cancel) {
                     if let failedID { router.finishLink(failedID, camera:nil) }
                 }
             } message: {
-                Text(unavailable ? "This camera is no longer available at that link." :
-                     "Couldn’t load this camera. Check your connection and try again.")
+                switch problem {
+                case .unavailable: Text("This camera is no longer available at that link.")
+                case .damaged: Text("This link is incomplete, or needs a newer HandMeDown. Ask for the camera again.")
+                case nil: Text("Couldn’t load this camera. Check your connection and try again.")
+                }
             }
             .fullScreenCover(item:Binding(get:{router.session},set:{ if $0 == nil {router.close(drawer:false)} }),
-                             onDismiss:{router.didDismiss()}) { current in
+                             onDismiss:{
+                                 router.didDismiss()
+                                 if router.returnToCamera { drawer = false }
+                             }) { current in
                 let panel = WorkshopPanel(library:library, trial:trial, camera:current.camera,
-                    slot:current.id, resume:current.resume, gallery:current.gallery, editorFolds:trial.editorFolds) { showDrawer in
-                    if showDrawer { drawer = true }
-                    router.close(drawer:showDrawer)
+                    slot:current.id, resume:current.resume, gallery:current.gallery, editorFolds:trial.editorFolds, notice:current.notice) { exit in
+                    if exit == .drawer { drawer = true }
+                    router.close(exit)
                 }
                 ZStack(alignment:.bottom) {
                     #if targetEnvironment(simulator) && DEBUG

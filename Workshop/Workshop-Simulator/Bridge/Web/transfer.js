@@ -1,6 +1,6 @@
 // A camera travels as data. Never fetch an incoming address or auto-apply a design.
 (()=>{
- const modal=$("handoff"),web=/^https?:$/.test(location.protocol);
+ const modal=$("handoff"),web=/^https?:$/.test(location.protocol),app=!!window.webkit?.messageHandlers?.workshop;
  const note=text=>$("transferNote").textContent=text;
  let candidate=null,serial=0,file;
  function clear(){
@@ -16,15 +16,27 @@
    $("parcelInfo").textContent=[p.by?"By "+p.by:"",p.body,p.frame,p.palette,p.stock?"Workshop 7 · "+p.stock+" · "+p.paper:p.grainStyle&&"Workshop 6",p.grainStyle&&p.grainStyle+" grain"].filter(Boolean).join(" · ");
    $("parcel").hidden=false
  }
+ // A shared camera is all in its link, after the #. The address itself is never opened.
+ function unpack(code){
+   if(!/^[a-zA-Z0-9_-]{1,10923}$/.test(code))throw Error();
+   const bytes=Uint8Array.from(atob(code.replaceAll("-","+").replaceAll("_","/")),c=>c.charCodeAt(0));
+   return new TextDecoder("utf-8",{fatal:true}).decode(bytes)
+ }
  function receive(raw){
    clear();
-   if(!raw.trim()){note("Choose a file or paste a recipe.");return}
+   if(!raw.trim()){note("Choose a file, or paste a link or recipe.");return}
+   // People paste the whole message, not only its link.
+   const sent=!raw.trim().startsWith("{")&&raw.match(/#camera=([a-zA-Z0-9_-]*)/);
+   if(sent){
+     try{raw=unpack(sent[1]);JSON.parse(raw)}
+     catch{note("This link is incomplete. Ask for the camera again.");return}
+   }
    try{
      if(new Blob([raw]).size>8192)throw Error("Choose a recipe up to 8 KB.");
      const p=Recipe.check(JSON.parse(raw));
      stage(p);candidate=p;$("loadTransfer").hidden=false;
      note(p.format.endsWith("-2")?"This opens a Workshop 3 copy. Compare the old look in Versions.":"Your camera stays put until you choose this one. Undo brings it back.")
-   }catch(e){note(e instanceof SyntaxError?"Paste the whole recipe or select a JSON file.":e.message)}
+   }catch(e){note(e instanceof SyntaxError?"Paste the whole link or recipe, or select a JSON file.":e.message)}
  }
  function mode(send){
    modal.classList.remove("fromLink");
@@ -37,7 +49,8 @@
    try{
      const p=Recipe.check(model);
      stage(p);
-     $("copyLink").hidden=!web;
+     $("copyLink").hidden=!web&&!app;
+     if(app)$("copyLink").textContent="Share camera";
      $("shareFile").hidden=true;
      if(navigator.share&&navigator.canShare){
        file=new File([json()],"handmedown-camera.json",{type:"application/json"});
@@ -76,6 +89,7 @@
  }
  $("copyText").onclick=()=>copy(json(),"Paste this in Workshop under Transfer → Receive.");
  $("copyLink").onclick=()=>{
+   if(app){modal.close();shareCamera();return}
    const link=new URL(location.href);
    link.search="";link.hash="camera="+btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(Recipe.check(model)))))
      .replaceAll("+","-").replaceAll("/","_").replace(/=+$/,"");
@@ -101,9 +115,7 @@
    const code=location.hash.slice(8);
    history.replaceState(null,"",location.pathname+location.search);
    try{
-     if(!/^[a-zA-Z0-9_-]{1,10923}$/.test(code))throw Error();
-     const bytes=Uint8Array.from(atob(code.replaceAll("-","+").replaceAll("_","/")),c=>c.charCodeAt(0));
-     receive(new TextDecoder("utf-8",{fatal:true}).decode(bytes));
+     receive(unpack(code));
      if(candidate){
        modal.classList.add("fromLink");
        $("handoffTitle").textContent="A camera for you";

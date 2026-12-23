@@ -3,8 +3,15 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 ulimit -c 0
-for test in shell booth drafts transfer colour; do node "check-$test.cjs"; done
+for test in shell booth drafts roll web-bag receive transfer colour; do node "check-$test.cjs"; done
 python3 Checks/framing.py
+if [[ -x '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' ]]; then
+    python3 Bridge/assemble.py --app
+    python3 ../Workshop-Desk-Pocket/Source/Web/bundle.py
+    node check-editor.cjs
+else
+    echo 'Editor checks skipped. They need Google Chrome.'
+fi
 code=App/SnapshotDrawer/Workshop
 for unit in Drafts Recovery; do
   cat "$code/Workshop$unit.swift" "Checks/$unit.swift" | xcrun swift -swift-version 6 -

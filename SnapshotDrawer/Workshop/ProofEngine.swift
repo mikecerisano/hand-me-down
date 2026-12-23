@@ -39,7 +39,9 @@ actor ProofEngine {
             throw ProofError.invalidRecipe
         }
         let data = Data(text.utf8)
-        if action == "add" || action == "remove" { return .text(try bag.apply(action,input:data)) }
+        if ["add", "replace", "remove"].contains(action) {
+            return .text(try bag.apply(action, input: data, replacing: input["replacing"]))
+        }
         let recipe: WorkshopRecipe
         if action == "recipe", var legacy = try JSONSerialization.jsonObject(with: data) as? [String: Any],
            legacy["format"] as? String == "handmedown-workshop-2" {

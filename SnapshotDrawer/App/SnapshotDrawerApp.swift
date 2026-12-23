@@ -42,6 +42,7 @@ struct SnapshotDrawerApp: App {
                 guard PhotoLibrary.scratchDirectory == nil else { return }
                 await DrawerProtection.shared.observe(services.library)
             }
+            .modifier(BagKeeping(library: services.library, model: services.model))
             .onReceive(NotificationCenter.default.publisher(for: .NSUbiquityIdentityDidChange)) { _ in
                 guard PhotoLibrary.scratchDirectory == nil else { return }
                 DrawerProtection.shared.identityChanged(services.library)
@@ -70,7 +71,9 @@ struct SnapshotDrawerApp: App {
             }
             .onContinueUserActivity(NSUserActivityTypeLockedCameraCapture) { _ in
                 // The cover can hand off to an already running app. The hinge
-                // routes the drawer, and iOS owns the capture URLs.
+                // routes the drawer, and iOS owns the capture URLs. With no hinge
+                // the drawer has to be asked for.
+                SideWanted.shared.ask(for: .drawer)
                 unlockCount &+= 1
             }
             // A trip to Settings to free space need not require a force quit.
@@ -99,6 +102,32 @@ struct SnapshotDrawerApp: App {
     private func handOverCamera() {
         guard PhotoLibrary.scratchDirectory == nil else { return }
         services.handoff.resign(services.model)
+    }
+}
+
+/// Backs up the bag when a camera is built, thrown away, tuned or put away, or the date switch is moved,
+/// and fills it again after a restore.
+private struct BagKeeping: ViewModifier {
+    let library: PhotoLibrary
+    let model: CameraModel
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: model.finds.handmade.map(\.id)) {
+                guard PhotoLibrary.scratchDirectory == nil else { return }
+                DrawerProtection.shared.camerasChanged(library)
+            }
+            .onChange(of: CameraDefaults.shared.settings) { DrawerProtection.shared.setupChanged(library) }
+            .onChange(of: model.finds.shelved) { DrawerProtection.shared.setupChanged(library) }
+            .onChange(of: model.finds.order) { DrawerProtection.shared.setupChanged(library) }
+            .onChange(of: model.dateStampOn) { DrawerProtection.shared.setupChanged(library) }
+            .onChange(of: DrawerProtection.shared.bagArrivals) {
+                model.recallDateStamp()
+                Task {
+                    guard let designs = try? await WorkshopShelf.shared.carriedDesigns() else { return }
+                    model.installHandmade(designs)
+                }
+            }
     }
 }
 
@@ -196,10 +225,9 @@ struct TurnReader: UIViewControllerRepresentable {
         guard PhotoLibrary.scratchDirectory == nil else { return }
         let library = library
         Task {
-            // Cameras are given credit for the pictures they took before wear was counted.
+            // Cameras are given credit for pictures nothing counted, such as those taken before wear was.
             guard let records = try? await library.checkedRecords() else { return }
-            let taken = Dictionary(grouping: records.filter { !$0.isVideo }, by: \.cameraID).mapValues(\.count)
-            Wear.catchUp(taken: taken)
+            Wear.catchUp(taken: Wear.taken(in: records))
         }
     }
 

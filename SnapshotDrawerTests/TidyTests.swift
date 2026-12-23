@@ -151,4 +151,44 @@ struct TidyTests {
         #expect(model.records.map(\.id) == [starred.id])
         #expect(try Data(contentsOf: await library.originalURL(for: starred)) == Data([1]))
     }
+
+    /// Keeping a whole group settles it: none of them is removed, and none is suggested again.
+    @Test func keepingAllOfAGroupLeavesEveryPrintAndSettlesTheGroup() async throws {
+        let library = PhotoLibrary(directory: tempDirectory())
+        var ids: [UUID] = []
+        for index in 0..<3 {
+            ids.append(try await library.add(original: Data(contentsOf: fixture("scene.heic")), fileExtension: "heic",
+                                             capturedAt: Date(timeIntervalSince1970: Double(index)), cameraID: "toy",
+                                             flashFired: false, dateStampOn: false).id)
+        }
+        let model = ScrapbookModel(library: library, defaults: UserDefaults(suiteName: "tidy-\(UUID())")!)
+        await model.reload()
+        #expect(model.tidyCandidates.count == 3)
+        #expect(await model.resolveTidy(removing: [], keeping: Set(ids)))
+        #expect(Set(model.records.map(\.id)) == Set(ids))
+        #expect(model.tidyCandidates.isEmpty)
+    }
+
+    @Test func aGroupKeepsTheLastOnePickedInItWhateverElseLeaves() throws {
+        func value(_ seconds: Double, score: Double) -> TidyValue {
+            TidyValue(id: UUID(), time: Date(timeIntervalSince1970: seconds), score: score, sharpness: 0.1, brightness: 0.5)
+        }
+        let first = value(0, score: 1), best = value(1, score: 3), picked = value(2, score: 2)
+        let moment = TidyMoment(prints: [first, best, picked])
+        #expect(TidyPile.keeper(of: moment, picks: []) == best.id)
+        #expect(TidyPile.keeper(of: moment, picks: [first.id, picked.id, UUID()]) == picked.id)
+        // The first print names the group. When it is starred elsewhere, the pick still stands.
+        let smaller = try #require(moment.eligible(in: [best.id, picked.id]))
+        #expect(smaller.id != moment.id)
+        #expect(TidyPile.keeper(of: smaller, picks: [picked.id]) == picked.id)
+        #expect(TidyPile.keeper(of: smaller, picks: [first.id]) == best.id)
+    }
+
+    @Test func thePrintOnTopIsTheOnePickedUntilItLeavesThePile() {
+        let a = UUID(), b = UUID(), c = UUID()
+        #expect(TidyPile.shown(nil, in: [a, b]) == a)
+        #expect(TidyPile.shown(b, in: [a, b]) == b)
+        #expect(TidyPile.shown(b, in: [a, c]) == a, "kept or removed, it gives way to the next")
+        #expect(TidyPile.shown(b, in: []) == nil)
+    }
 }

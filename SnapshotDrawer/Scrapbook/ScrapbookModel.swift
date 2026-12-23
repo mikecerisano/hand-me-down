@@ -91,14 +91,46 @@ final class DrawerLayout {
     }
 }
 
+/// The prints the viewer is going through, in order. Worked out once and kept until the drawer changes, because
+/// the viewer asks on every frame of a push. The same pile is the same object.
+final class PrintPile: Sendable {
+    let records: [PhotoRecord]
+    let positions: [UUID: Int]
+
+    init(_ records: [PhotoRecord]) {
+        self.records = records
+        positions = Dictionary(records.enumerated().map { ($0.element.id, $0.offset) }) { first, _ in first }
+    }
+
+    func record(_ id: UUID) -> PhotoRecord? { positions[id].map { records[$0] } }
+}
+
 /// What the photo drawer knows: the pictures and videos, their rendered images, and which have just arrived.
 @MainActor @Observable final class ScrapbookModel {
     var storageError: String?
-    enum CopyKind { case finished, original }
+    /// The picture as the print shows it, the picture as the phone saw it, or the whole print on its paper.
+    enum CopyKind { case finished, original, paper }
     private(set) var saving: [UUID: CopyKind] = [:]
     private(set) var records: [PhotoRecord] = [] {
-        didSet { cachedLayout = nil }
+        didSet {
+            cachedLayout = nil
+            cachedPile = nil
+        }
     }
+    @ObservationIgnored private var cachedPile: (camera: String?, starred: Bool, pile: PrintPile)?
+
+    func pile(camera: String?, starred: Bool) -> PrintPile {
+        // Read even when the pile is kept, so that the viewer hears of every change.
+        let snapshot = records
+        if let cachedPile, cachedPile.camera == camera, cachedPile.starred == starred { return cachedPile.pile }
+        let everything = camera == nil && !starred
+        let pile = PrintPile(everything ? snapshot : snapshot.filter {
+            (camera == nil || $0.cameraID == camera) && (!starred || $0.starred == true)
+        })
+        cachedPile = (camera, starred, pile)
+        return pile
+    }
+
     @ObservationIgnored private var cachedLayout: DrawerLayout?
 
     func layout(camera: String?, starred: Bool, calendar: Calendar, now: Date) -> DrawerLayout {
@@ -111,9 +143,30 @@ final class DrawerLayout {
         return layout
     }
     private(set) var cameraFilters: [DrawerCameraFilter] = []
+
+    /// The print the viewer is showing, and after it closes, the one it showed last. The drawer goes back to it.
+    var lastViewed: PhotoRecord.ID?
+
+    /// What can be undone at the bench, print by print, for as long as the drawer is open.
+    private(set) var histories: [UUID: EditHistory] = [:]
+
     /// Bigger renders for viewing one picture at a time.
     private(set) var large: [UUID: (key: String, image: CGImage)] = [:]
+    /// Those prints, the longest unseen first.
+    @ObservationIgnored private var recent: [UUID] = []
+    private static let largeKept = 5
+    /// Nothing is drawn ahead for a while after the phone has said it is short of memory.
+    @ObservationIgnored private var shortOfMemoryUntil: ContinuousClock.Instant?
+    @ObservationIgnored var memoryRest = Duration.seconds(60)
+    private var hasRoomToPrepare: Bool { shortOfMemoryUntil.map { ContinuousClock.now >= $0 } ?? true }
     @ObservationIgnored private var redraws: [String: Task<Void, Never>] = [:]
+    /// Prints being drawn large for the first time, and who is waiting for each.
+    private struct FirstRender {
+        let id = UUID()
+        let task: Task<Void, Never>
+        var waiting: Set<UUID> = []
+    }
+    @ObservationIgnored private var firsts: [String: FirstRender] = [:]
 
     /// The viewer can keep displaying the previous picture during development, but Share
     /// can only send the version matching the controls and paper now in hand.
@@ -331,6 +384,7 @@ final class DrawerLayout {
 
     private(set) var tidyMoments: [TidyMoment] = []
     private(set) var tidyRejects: [UUID] = []
+    private(set) var tidyFaults: [UUID: TidyFault] = [:]
 
     /// Tidy analyses originals. Captions, numbering and visual edits leave the input unchanged.
     struct TidyCandidate: Equatable {
@@ -351,6 +405,7 @@ final class DrawerLayout {
         let eligible = Set(candidates.map(\.id))
         tidyMoments = result.moments.compactMap { $0.eligible(in: eligible) }
         let inMoments = Set(tidyMoments.flatMap { $0.prints.map(\.id) })
+        tidyFaults = result.faults
         tidyRejects = result.rejects.filter { eligible.contains($0) && !inMoments.contains($0) }
     }
 
@@ -364,7 +419,11 @@ final class DrawerLayout {
     private let bench = Thumbnailer()
     private static let seenKey = "drawerLastSeen"
 
-    init(library: PhotoLibrary, defaults: UserDefaults = .shelf) {
+    /// Pictures on their way in from Photos. The app keeps these, so they carry on when the drawer closes.
+    let imports: DrawerImports
+
+    init(library: PhotoLibrary, defaults: UserDefaults = .shelf, imports: DrawerImports = DrawerImports()) {
+        self.imports = imports
         sharePrinter = PhotoStripPrinter(library: library)
         self.library = library
         self.defaults = defaults
@@ -375,6 +434,8 @@ final class DrawerLayout {
             loadState = .unavailable
             return
         }
+        // One that was taken away before it had arrived is not still on its way.
+        fresh.formIntersection(all.map(\.id))
         let lastSeen = defaults.object(forKey: Self.seenKey) as? Date
         // Anything newer than the last look is fresh. The very first time, nothing is: a full drawer should not all rain down.
         if lastSeen == nil, !all.isEmpty, all.count <= 12 {
@@ -390,7 +451,9 @@ final class DrawerLayout {
             }.map(\.id)
             // A lone arrival is decided here, when it arrives: exactly one new picture and none still landing.
             // Counting later would mistake the last of a batch, as the others settle, for a picture on its own.
-            lone = fresh.isEmpty && arrived.count == 1 ? arrived[0] : (arrived.isEmpty ? lone : nil)
+            // Several pictures brought in together are never alone, though they land one at a time.
+            let alone = fresh.isEmpty && arrived.count == 1 && !imports.cameWithOthers(arrived[0])
+            lone = alone ? arrived[0] : (arrived.isEmpty ? lone : nil)
             fresh.formUnion(arrived)
         }
         records = all
@@ -415,10 +478,24 @@ final class DrawerLayout {
     /// Called once a fresh picture has finished arriving, so it settles in with the rest.
     func settled(_ id: UUID) { fresh.remove(id) }
 
+    /// Prints already in the drawer drop onto the desk as new ones do, each when it comes into view.
+    func deal(_ ids: Set<UUID>) { fresh.formUnion(ids.intersection(records.map(\.id))) }
+
+    /// Whether to bring up keeping a second copy of the drawer. Never while prints are still arriving, and
+    /// not for one or two, unless there is a backup from another phone to bring back.
+    enum ProtectionOffer: Equatable { case wait, onlyToRestore, now }
+    var protectionOffer: ProtectionOffer {
+        guard loadState == .ready, fresh.isEmpty, imports.printing == nil, imports.news == nil else { return .wait }
+        return records.count >= 5 ? .now : .onlyToRestore
+    }
+
     /// On a memory warning keep only what the open print needs, including an active comparison.
     func releasePreviews(keeping visible: UUID?) {
+        shortOfMemoryUntil = ContinuousClock.now + memoryRest
         large = large.filter { $0.key == visible }
-        asShot = asShot.filter { $0.key == visible }
+        recent.removeAll { $0 != visible }
+        if comparison?.key.original.id != visible { comparison = nil }
+        sharp = nil
         lookPreviews = lookPreviews.filter { $0.key == visible }
         previewStates = previewStates.filter { $0.key == visible }
         if whole?.source.original.id != visible { whole = nil }
@@ -477,28 +554,94 @@ final class DrawerLayout {
         pictureSizes[record.id] = sideways ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
     }
 
-    /// Each photo as the phone saw it, with no camera's look and nothing fixed: the same picture PLAIN COPY saves.
-    private(set) var asShot: [UUID: CGImage] = [:]
+    /// The print in hand as the phone saw it, with no camera's look and its light as it was, in the same crop
+    /// as the print, so that only the treatment changes when the two are compared.
+    private var comparison: (key: ComparisonKey, image: CGImage)?
+    /// The print last asked about. An earlier one may take longer to draw, and must not take its place.
+    @ObservationIgnored private var comparisonWanted: UUID?
+
+    private struct ComparisonKey: Equatable {
+        let original: SampleSource
+        let look: String
+        let framing: Edits
+        /// Width over height of the print, whose camera may have trimmed it further.
+        let shape: Double
+
+        init?(_ record: PhotoRecord, print: CGImage?) {
+            guard let print, print.height > 0 else { return nil }
+            original = SampleSource(record)
+            look = record.lookID
+            framing = (record.edits ?? Edits()).framing
+            shape = Double(print.width) / Double(print.height)
+        }
+    }
+
+    func asShot(for record: PhotoRecord) -> CGImage? {
+        guard let comparison, comparison.key == ComparisonKey(record, print: shareImage(for: record)) else { return nil }
+        return comparison.image
+    }
 
     func loadAsShot(for record: PhotoRecord) async {
-        guard asShot[record.id] == nil, !record.isVideo else { return }
+        guard !record.isVideo else { return }
+        comparisonWanted = record.id
+        // The finished print says what shape to match.
+        await loadLarge(for: record)
+        guard !Task.isCancelled, comparisonWanted == record.id, let key = ComparisonKey(record, print: shareImage(for: record)), comparison?.key != key else { return }
         let url = await library.originalURL(for: record)
         let renderer = renderer
-        let drawn = await Task.detached(priority: .userInitiated) { () -> CGImage? in
-            guard let original = try? renderer.develop(originalAt: url, longEdge: 1800) else { return nil }
-            let scale = min(1, 1800 / max(original.extent.width, original.extent.height))
-            let small = original.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-            return LookRenderer.context.createCGImage(small, from: small.extent)
+        let drawn = await Task.detached(priority: .userInitiated) {
+            try? renderer.asShot(record, originalAt: url, shape: key.shape, longEdge: 1800)
         }.value
-        guard !Task.isCancelled, records.contains(where: { $0.id == record.id }) else { return }
-        asShot = [record.id: drawn].compactMapValues { $0 }
+        guard !Task.isCancelled, comparisonWanted == record.id, let drawn, stillShows(record) else { return }
+        comparison = (key, drawn)
+    }
+
+    /// The one print being looked at closely, at the size it would be saved.
+    private var sharp: (key: String, image: CGImage)?
+
+    func sharpImage(for record: PhotoRecord) -> CGImage? {
+        guard let sharp, sharp.key == PrintCache.key(record) else { return nil }
+        return sharp.image
+    }
+
+    func loadSharp(for record: PhotoRecord) async {
+        let key = PrintCache.key(record)
+        guard !record.isVideo, sharp?.key != key else { return }
+        let url = await library.originalURL(for: record)
+        guard !Task.isCancelled else { return }
+        let renderer = renderer
+        let drawn = await Task.detached(priority: .userInitiated) { try? renderer.print(of: record, originalAt: url) }.value
+        guard !Task.isCancelled, let drawn, stillShows(record) else { return }
+        sharp = (key, drawn)
+    }
+
+    func dropSharp() { sharp = nil }
+
+    /// The photos to have ready: the next one the way the person is going, then the one behind.
+    static func neighbours(of id: UUID, heading: Int, in records: [PhotoRecord]) -> [PhotoRecord] {
+        guard let index = records.firstIndex(where: { $0.id == id }) else { return [] }
+        let way = heading < 0 ? -1 : 1
+        return [index + way, index - way].filter { records.indices.contains($0) }.map { records[$0] }.filter { !$0.isVideo }
+    }
+
+    /// Draws the prints either side while the one in hand is being looked at. Cancelled when it is put down.
+    func prepare(around id: UUID, heading: Int, in records: [PhotoRecord]) async {
+        for record in Self.neighbours(of: id, heading: heading, in: records) {
+            guard hasRoomToPrepare, !Task.isCancelled else { return }
+            await loadLarge(for: record)
+        }
+    }
+
+    private func seen(_ id: UUID) {
+        recent.removeAll { $0 == id }
+        recent.append(id)
     }
 
     func loadLarge(for record: PhotoRecord) async {
         guard !record.isVideo, !Task.isCancelled, stillShows(record) else { return }
-        // First loads belong to the page, so a fast swipe can still cancel them.
+        if large[record.id] != nil { seen(record.id) }
         guard let previous = large[record.id] else {
-            await developLarge(record)
+            await loadFirst(record)
             return
         }
         let key = PrintCache.key(record)
@@ -515,23 +658,87 @@ final class DrawerLayout {
         redraws[key] = nil
     }
 
+    /// A print being got ready when it is swiped to goes on being drawn, and the page waits for that. One that
+    /// nobody wants any more is stopped, so a fast swipe still leaves nothing behind it.
+    private func loadFirst(_ record: PhotoRecord) async {
+        let key = PrintCache.key(record), me = UUID()
+        if firsts[key] == nil {
+            firsts[key] = FirstRender(task: Task {
+                await developLarge(record)
+                // One stopped early has been taken off the list already, and another may have its place.
+                if !Task.isCancelled { firsts[key] = nil }
+            })
+        }
+        firsts[key]?.waiting.insert(me)
+        guard let task = firsts[key]?.task else { return }
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            Task { @MainActor in await self.stopWaiting(me, for: key) }
+        }
+    }
+
+    private func stopWaiting(_ who: UUID, for key: String) async {
+        guard let render = firsts[key], render.waiting.contains(who) else { return }
+        firsts[key]?.waiting.remove(who)
+        // The page just turned to may be about to ask for this very print.
+        try? await Task.sleep(for: .milliseconds(60))
+        guard let now = firsts[key], now.id == render.id, now.waiting.isEmpty else { return }
+        firsts[key] = nil
+        now.task.cancel()
+    }
+
+    /// Which first drawing of a print is under way, if one is.
+    func firstRender(of record: PhotoRecord) -> UUID? { firsts[PrintCache.key(record)]?.id }
+
     private func developLarge(_ record: PhotoRecord) async {
         guard !Task.isCancelled, stillShows(record) else { return }
         let url = await library.originalURL(for: record)
         let drawn = await thumbnailer.render(record: record, originalAt: url, longEdge: 1800)
         // Only the print in hand and its neighbours are kept at this size; a long look through the drawer must not fill the phone.
         guard !Task.isCancelled, stillShows(record) else { return }
-        if large.count >= 5, large[record.id] == nil { large = [:] }
         large[record.id] = drawn.map { (PrintCache.key(record), $0) }
+        guard drawn != nil else { return }
+        seen(record.id)
+        while recent.count > Self.largeKept, let oldest = recent.first(where: { $0 != lastViewed }) {
+            recent.removeAll { $0 == oldest }
+            large[oldest] = nil
+        }
     }
 
-    /// Changes a photo's look or edits, saves it, and has its pictures redrawn.
-    func change(_ id: UUID, _ change: (inout PhotoRecord) -> Void) async {
-        guard let index = records.firstIndex(where: { $0.id == id }), !records[index].isVideo else { return }
+    /// Takes back the last thing done to this print at the bench.
+    func undo(_ id: UUID) async { await retrace(id, "Undid") { $0.undo(from: $1) } }
+    /// Does again what was just undone.
+    func redo(_ id: UUID) async { await retrace(id, "Redid") { $0.redo(from: $1) } }
+
+    private func retrace(_ id: UUID, _ word: String, _ move: (inout EditHistory, PrintSettings) -> EditHistory.Step?) async {
+        guard let record = records.first(where: { $0.id == id }), let before = histories[id] else { return }
+        var history = before
+        let step = move(&history, PrintSettings(record))
+        histories[id] = history
+        guard let step else { return }
+        stopTrying()
+        guard await change(id, { step.settings.apply(to: &$0) }) else {
+            histories[id] = before
+            return
+        }
+        UIAccessibility.post(notification: .announcement, argument: "\(word) \(step.name)")
+    }
+
+    /// Changes a photo's look or edits, saves it, and has its pictures redrawn. A change with a name can be undone.
+    @discardableResult func change(_ id: UUID, as name: String? = nil, _ change: (inout PhotoRecord) -> Void) async -> Bool {
+        guard let index = records.firstIndex(where: { $0.id == id }), !records[index].isVideo else { return false }
         var record = records[index]
         let before = record
         change(&record)
         if record.edits?.isUntouched == true { record.edits = nil }
+        var step: EditHistory.Step?
+        let earlier = histories[id]
+        if let name, PrintSettings(record) != PrintSettings(before) {
+            let made = EditHistory.Step(name: name, settings: PrintSettings(before))
+            histories[id, default: EditHistory()].add(made)
+            step = made
+        }
         let revision = trialRevision
         // Kept here at once, so a second change made while this one is being saved starts from it and not from the old print.
         records[index] = record
@@ -539,15 +746,16 @@ final class DrawerLayout {
             try await library.update(record, from: before)
         } catch {
             if revision == trialRevision { stopTrying() }
+            if let step { histories[id]?.forget(step.id, restoring: earlier) }
             storageError = "Couldn’t save the change to this print."
             await reload()
-            return
+            return false
         }
         // A change of paper alone leaves the picture as it is: nothing to redraw.
         if record.edits == before.edits, record.lookID == before.lookID, record.dateStampOn == before.dateStampOn {
             if record == before, revision == trialRevision { stopTrying() }
             await reload()
-            return
+            return true
         }
         if large[id] != nil { await loadLarge(for: record) }
         // The real print is here: the quick one steps aside, unless the sliders have moved on since.
@@ -555,6 +763,7 @@ final class DrawerLayout {
         // A crop or a change of light changes every look's preview; a change of look alone does not.
         // They stay on the mat until their replacements are drawn: blanking them made every one flicker grey.
         await reload()
+        return true
     }
 
     /// Writes on a print. Works for videos too, and redraws nothing.
@@ -642,17 +851,22 @@ final class DrawerLayout {
     /// Prints a picture from somewhere else as the given camera would have taken it. It keeps the day it was
     /// really taken, where the file says, so it lands among that day's prints.
     @discardableResult func bringIn(_ data: Data, fileExtension: String, camera: ImportCamera) async -> PhotoRecord? {
+        let record = await Self.add(data, fileExtension: fileExtension, camera: camera, to: library)
+        if record != nil { await reload() }
+        return record
+    }
+
+    fileprivate static func add(_ data: Data, fileExtension: String, camera: ImportCamera, to library: PhotoLibrary) async -> PhotoRecord? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0 else { return nil }
         let coordinate = PrintLocation.shared.authorized ? Self.coordinate(source) : nil
         let record = try? await library.add(original: data, fileExtension: fileExtension.lowercased(), capturedAt: Self.dateTaken(source) ?? .now,
                                             cameraID: camera.id, flashFired: false, dateStampOn: false,
                                             edits: camera.edits, coordinate: coordinate, workshopData: camera.workshopData, imported: true)
         if let record {
-            Task(priority: .utility) { [library] in
+            Task(priority: .utility) {
                 try? await library.numberPrint(record.id)
             }
         }
-        await reload()
         return record
     }
 
@@ -716,11 +930,14 @@ final class DrawerLayout {
         await reload()
     }
 
-    /// The looks a print can be given: the cameras found so far, and always its own.
-    static func looks(for record: PhotoRecord, choices: LookChoices = LookChoices()) -> [CameraSpec] {
-        var found = Set(Finds.shared.cameras.map(\.id)).union([record.cameraID, record.lookID])
-        if let starting = choices.startingLook(on: record) { found.insert(starting) }
-        let standard = CameraCatalog.all.filter { found.contains($0.id) }
+    /// The looks a print can be given: the cameras in the bag, in their order there, and always the print's
+    /// own, first, where that camera is not in the bag.
+    static func looks(for record: PhotoRecord, choices: LookChoices = LookChoices(),
+                      bag: [CameraSpec] = Finds.shared.carried) -> [CameraSpec] {
+        // A handmade camera's recipe is on its own prints, and no other print can wear it.
+        let carried = bag.filter { $0.workshopRevision == nil }
+        let own = Set([record.cameraID, record.lookID, choices.startingLook(on: record)].compactMap { $0 })
+        let standard = CameraCatalog.all.filter { own.contains($0.id) && !carried.contains($0) } + carried
         if let custom = record.handmadeSpec {return [custom] + standard}
         return standard
     }
@@ -802,7 +1019,11 @@ final class DrawerLayout {
     private func didRemove(_ removed: Set<UUID>) async {
         for id in removed {
             large[id] = nil
-            asShot[id] = nil
+            recent.removeAll { $0 == id }
+            histories[id] = nil
+            if comparison?.key.original.id == id { comparison = nil }
+            if sharp?.key.hasPrefix(id.uuidString) == true { sharp = nil }
+            if lastViewed == id { lastViewed = nil }
             pictureSizes[id] = nil
             lookPreviews[id] = nil
             previewStates[id] = nil
@@ -812,21 +1033,98 @@ final class DrawerLayout {
             fresh.remove(id)
         }
         if !removed.isEmpty {
-            await thumbnailer.discardDeveloped()
-            await bench.discardDeveloped()
+            // These wait for whatever is being drawn. The viewer, turning to the next print, must not.
+            Task { [bench, thumbnailer] in
+                await thumbnailer.discardDeveloped()
+                await bench.discardDeveloped()
+            }
         }
         await reload()
+        offerToPutBack(removed)
+    }
+
+    /// The prints just deleted, for as long as PUT BACK is on offer.
+    struct PutBackOffer: Equatable {
+        let changes: [DrawerChange]
+        /// On their way back now, which takes a while for a drawer full.
+        var working = false
+        var label: String { working ? "PUTTING BACK…" : changes.count == 1 ? "UNDO DELETE" : "UNDO DELETE \(changes.count)" }
+    }
+    private(set) var putBackOffer: PutBackOffer?
+    @ObservationIgnored var putBackTime = Duration.seconds(8)
+
+    /// Looking up what can come back reads every receipt in Recently Deleted. The viewer is waiting to turn
+    /// to the next print, so a delete never waits for this.
+    @ObservationIgnored private(set) var offering: Task<Void, Never>?
+
+    private func offerToPutBack(_ removed: Set<UUID>) {
+        guard !removed.isEmpty else { return }
+        offering?.cancel()
+        offering = Task { await findPutBack(removed) }
+    }
+
+    private func findPutBack(_ removed: Set<UUID>) async {
+        // Only what Recently Deleted really holds: a print whose original had already gone cannot come back.
+        let kept = (try? await library.recentlyDeleted()) ?? []
+        // Only the latest delete is on offer.
+        guard !Task.isCancelled else { return }
+        let changes = kept.filter { removed.contains($0.id) }.map(\.change)
+        guard !changes.isEmpty else { putBackOffer = nil; return }
+        let offer = PutBackOffer(changes: changes)
+        putBackOffer = offer
+        UIAccessibility.post(notification: .announcement, argument: "Deleted. You can put it back.")
+        // Finding a button by ear takes longer than seeing it.
+        let time = UIAccessibility.isVoiceOverRunning ? max(putBackTime, .seconds(30)) : putBackTime
+        Task { [weak self] in
+            try? await Task.sleep(for: time)
+            if self?.putBackOffer == offer { self?.putBackOffer = nil }
+        }
+    }
+
+    /// Another print is being opened. The offer would lie on that one as if it were about it.
+    func dropPutBackOffer() {
+        guard putBackOffer?.working != true else { return }
+        offering?.cancel()
+        putBackOffer = nil
+    }
+
+    /// Undoes the last delete. The prints come back from Recently Deleted with their writing, edits and stars.
+    @discardableResult func putBackDeleted() async -> Bool {
+        guard var offer = putBackOffer, !offer.working else { return false }
+        offer.working = true
+        let working = offer
+        putBackOffer = working
+        // Something else may have been deleted, and be on offer, by the time these are back.
+        defer { if putBackOffer == working { putBackOffer = nil } }
+        let ids = Set(offer.changes.map(\.id))
+        // They drop back among the others. A lone one does not come out of the slot a second time.
+        if let lone, ids.contains(lone) { self.lone = nil }
+        fresh.formUnion(ids)
+        do {
+            try await library.resolveDeleted(offer.changes, permanently: false)
+            await reload()
+            return true
+        } catch {
+            await reload()
+            fresh.formIntersection(records.map(\.id))
+            storageError = "Couldn’t put that back. Look in Recently Deleted, under MORE."
+            return false
+        }
     }
 
     /// Keep permission failures separate from missing originals and failed Photos writes.
     /// `plain` saves the picture as the phone saw it, with no camera's look and no fixes: the safe copy.
     func saveToPhotos(_ record: PhotoRecord, plain: Bool = false) async -> PhotoSaveResult {
+        await saveToPhotos(record, as: plain ? .original : .finished)
+    }
+
+    func saveToPhotos(_ record: PhotoRecord, as kind: CopyKind) async -> PhotoSaveResult {
         guard saving[record.id] == nil else { return .busy }
-        saving[record.id] = plain ? .original : .finished
+        saving[record.id] = kind
         defer { saving[record.id] = nil }
         do {
             return try await library.withExport(of: record.id) { [renderer] url in
-                await Self.copyToPhotos(record, plain: plain, url: url, renderer: renderer)
+                await Self.copyToPhotos(record, as: kind, url: url, renderer: renderer)
             }
         } catch LibraryError.exportInProgress {
             return .busy
@@ -835,21 +1133,28 @@ final class DrawerLayout {
         }
     }
 
-    private nonisolated static func copyToPhotos(_ record: PhotoRecord, plain: Bool, url: URL, renderer: LookRenderer) async -> PhotoSaveResult {
+    private nonisolated static func copyToPhotos(_ record: PhotoRecord, as kind: CopyKind, url: URL, renderer: LookRenderer) async -> PhotoSaveResult {
         let access = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard access == .authorized || access == .limited else { return .noAccess }
         if record.isVideo {
             return await Self.addToPhotos(taken: record.capturedAt) { $0.addResource(with: .video, fileURL: url, options: nil) }
         }
-        let data = await Task.detached(priority: .userInitiated) { () -> Data? in
-            if plain {
-                guard let original = try? renderer.develop(originalAt: url) else { return nil }
-                // Imported originals can carry GPS and camera metadata. Export only the developed pixels.
-                return LookRenderer.context.jpegRepresentation(of: original.settingProperties([:]),
-                                                               colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!, options: [:])
-            }
-            return try? renderer.jpeg(of: record, originalAt: url)
-        }.value
+        let data: Data?
+        if kind == .paper {
+            let picture = await Task.detached(priority: .userInitiated) { try? renderer.print(of: record, originalAt: url) }.value
+            guard let picture else { return .unreadable }
+            data = await PaperCopy.jpeg(of: record, picture: picture)
+        } else {
+            data = await Task.detached(priority: .userInitiated) { () -> Data? in
+                if kind == .original {
+                    guard let original = try? renderer.develop(originalAt: url) else { return nil }
+                    // Imported originals can carry GPS and camera metadata. Export only the developed pixels.
+                    return LookRenderer.context.jpegRepresentation(of: original.settingProperties([:]),
+                                                                   colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!, options: [:])
+                }
+                return try? renderer.jpeg(of: record, originalAt: url)
+            }.value
+        }
         guard let data else { return .unreadable }
         return await Self.addToPhotos(taken: record.capturedAt) { $0.addResource(with: .photo, data: data, options: nil) }
     }
@@ -877,18 +1182,27 @@ enum PhotoSaveResult: Sendable {
         switch self {
         case .saved: "Saved to Photos."
         case .busy: "This item is already being saved to Photos."
-        case .noAccess: "Allow HandMeDown to add to Photos in Settings."
+        case .noAccess: "HandMeDown can’t add to Photos yet. Turn it on in Settings, then try again."
         case .unreadable: "Couldn’t open the original."
         case .failed: "Photos couldn’t save the copy. Try again."
         }
     }
 }
 
-/// Remember only successful saves for this selection. A retry skips those items.
 /// A fold removes the drawer, but must not cancel a Photos write or forget its receipt.
 @MainActor @Observable final class DrawerExports {
+    let imports = DrawerImports()
     private(set) var batch: PhotoSaveBatch?
     private(set) var progress: String?
+    /// Asked to stop, and finishing the one in hand.
+    private(set) var stopping = false
+
+    /// Ends the batch after the one in hand, whose copy cannot be called back. The rest can be saved with RETRY.
+    func stop() {
+        guard progress != nil, !stopping else { return }
+        stopping = true
+        progress = "Stopping…"
+    }
 
     func clearIfFinished() {
         if progress == nil { batch = nil }
@@ -914,6 +1228,10 @@ enum PhotoSaveResult: Sendable {
         progress = "\(action) 1 of \(pending.count)…"
         Task {
             for (index, record) in pending.enumerated() {
+                if stopping {
+                    current.stop()
+                    break
+                }
                 progress = "\(action) \(index + 1) of \(pending.count)…"
                 let result = await save(record, kind == .originals)
                 current.record(result, for: record.id, isVideo: record.isVideo)
@@ -921,11 +1239,93 @@ enum PhotoSaveResult: Sendable {
             }
             batch = current
             progress = nil
+            stopping = false
             UIAccessibility.post(notification: .announcement, argument: current.message)
         }
     }
 }
 
+/// Pictures being brought in from Photos. Closing the drawer to take a picture must not stop them, lose
+/// count of them, or hide that some never came.
+@MainActor @Observable final class DrawerImports {
+    /// How far the batch has got.
+    struct Printing: Equatable {
+        let number: Int
+        let count: Int
+        var message: String { count == 1 ? "Printing your picture…" : "Printing \(number) of \(count)…" }
+    }
+    private(set) var printing: Printing?
+
+    /// What became of a batch.
+    struct BroughtIn: Equatable {
+        let count: Int
+        var prints: Set<UUID> = []
+        /// Batches before this one whose misses nobody has seen. Only their numbers: their prints have landed already.
+        var earlierCount = 0
+        var earlierMissed = 0
+        var missed: Int { count - prints.count }
+
+        /// Said, never passed over. A picture still in iCloud with no signal is the usual reason, not the only one.
+        var trouble: String? {
+            let lost = missed + earlierMissed, all = count + earlierCount
+            return switch (lost, all) {
+            case (0, _): nil
+            case (_, 1): "Couldn’t get that picture. If it’s in iCloud, check your connection and try again."
+            case (all, _): "Couldn’t get those pictures. If they’re in iCloud, check your connection and try again."
+            default: "\(lost) of \(all) didn’t make it. If they’re in iCloud, check your connection and try those again."
+            }
+        }
+    }
+    /// A finished batch the drawer has not yet shown. It waits here if the drawer is closed.
+    private(set) var news: BroughtIn?
+    @ObservationIgnored private var last: BroughtIn?
+    /// Whether the news has been in view long enough to notice. Kept apart from it, as it changes nothing on screen.
+    @ObservationIgnored private var seen = false
+
+    func newsSeen() { seen = true }
+    func newsRead() { news = nil }
+
+    /// Several pictures brought in together land one at a time, but none of them came alone.
+    func cameWithOthers(_ id: UUID) -> Bool {
+        if let printing { return printing.count > 1 }
+        guard let last, last.count > 1 else { return false }
+        return last.prints.contains(id)
+    }
+
+    /// Prints any number of pictures, holding only one of them in memory at a time.
+    func start(count: Int, camera: ScrapbookModel.ImportCamera, library: PhotoLibrary,
+               load: @escaping @MainActor (Int) async -> (data: Data, fileExtension: String)?) {
+        guard printing == nil, count > 0 else { return }
+        // Misses nobody has seen are told with this batch's. Once seen, they may be the very ones being tried again.
+        let untold = seen || news?.trouble == nil ? nil : news
+        news = nil
+        seen = false
+        printing = Printing(number: 1, count: count)
+        Task {
+            var batch = BroughtIn(count: count)
+            if let untold {
+                batch.earlierCount = untold.count + untold.earlierCount
+                batch.earlierMissed = untold.missed + untold.earlierMissed
+            }
+            for index in 0..<count {
+                printing = Printing(number: index + 1, count: count)
+                // An open drawer hears of each print from the library. A closed one must not count them as seen.
+                guard let picture = await load(index),
+                      let print = await ScrapbookModel.add(picture.data, fileExtension: picture.fileExtension,
+                                                           camera: camera, to: library) else { continue }
+                batch.prints.insert(print.id)
+            }
+            last = batch
+            news = batch
+            printing = nil
+            let printed = batch.prints.count
+            UIAccessibility.post(notification: .announcement,
+                                 argument: batch.trouble ?? "\(printed) picture\(printed == 1 ? "" : "s") printed")
+        }
+    }
+}
+
+/// Remember only successful saves for this selection. A retry skips those items.
 struct PhotoSaveBatch {
     enum Kind { case prints, originals }
     let selection: Set<UUID>
@@ -935,6 +1335,7 @@ struct PhotoSaveBatch {
     private var videos: Set<UUID> = []
     private var attempted: Set<Kind> = []
     private(set) var failure: PhotoSaveResult?
+    private var stopped = false
 
     init(selection: Set<UUID>) { self.selection = selection }
 
@@ -952,7 +1353,10 @@ struct PhotoSaveBatch {
         self.kind = kind
         attempted.insert(kind)
         failure = nil
+        stopped = false
     }
+
+    mutating func stop() { stopped = true }
 
     mutating func record(_ result: PhotoSaveResult, for id: UUID, isVideo: Bool = false) {
         guard selection.contains(id) else { return }
@@ -969,6 +1373,7 @@ struct PhotoSaveBatch {
     var message: String {
         let copies = kind == .originals && videos.isEmpty ? (saved.count == 1 ? " unfiltered JPEG" : " unfiltered JPEGs") : ""
         if saved == selection { return "Saved \(saved.count)\(copies) to Photos." }
+        if stopped { return "Stopped. Saved \(saved.count) of \(selection.count)." + (failure.map { " " + $0.message } ?? "") }
         let reason = failure?.message ?? "Try again."
         return "Saved \(saved.count) of \(selection.count). \(reason)"
     }
@@ -1010,6 +1415,31 @@ enum DeleteWords {
         }
     }
 
+    /// Where to find it again, said under the question.
+    static func recovery(count: Int) -> String {
+        "Changed your mind later? Find \(count == 1 ? "it" : "them") in Recently Deleted, under MORE, for 30 days."
+    }
+
     static func question(_ records: [PhotoRecord]) -> String { question(videos: records.filter(\.isVideo).count, photos: records.filter { !$0.isVideo }.count) }
     static func answer(_ records: [PhotoRecord]) -> String { answer(videos: records.filter(\.isVideo).count, photos: records.filter { !$0.isVideo }.count) }
+}
+
+/// What VoiceOver says about a print lying in the drawer.
+enum PrintWords {
+    static func label(_ record: PhotoRecord) -> String {
+        let when = record.capturedAt.formatted(date: .abbreviated, time: .shortened)
+        let camera = record.handmade.map { " with \($0.name)" }
+            ?? CameraCatalog.all.first { $0.id == record.cameraID }.map { " with the \($0.name)" } ?? ""
+        let taken = "\(record.isVideo ? "Video" : "Photo") taken \(when)\(camera)"
+        guard record.showsCaption, let caption = record.caption else { return taken }
+        return "\(caption). \(taken)"
+    }
+
+    static func value(_ record: PhotoRecord) -> String {
+        var parts = record.starred == true ? ["Starred"] : []
+        if record.isVideo, let duration = record.duration, duration > 0, let seconds = Int(exactly: duration.rounded()) {
+            parts.append(Duration.seconds(max(1, seconds)).formatted(.units(allowed: [.minutes, .seconds], width: .wide)))
+        }
+        return parts.joined(separator: ", ")
+    }
 }

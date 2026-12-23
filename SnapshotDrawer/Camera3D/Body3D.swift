@@ -183,6 +183,12 @@ struct Control {
     var turned: ((CGFloat) -> Bool)?
     /// What a wheel or dial does at each click, in place of the usual tap.
     var clicked: (() -> Void)?
+    /// The camera whose video this control starts and stops, for anyone who cannot hold a button down.
+    var films: CameraModel?
+    /// The piece of a cross pad this is, or nil for a button that stands alone.
+    var padArea: PadArea?
+    /// Left out of VoiceOver because another control already does the same thing.
+    var unspoken = false
 
     init(_ label: String, part: String? = nil, at: CGPoint, radius: CGFloat, click: Bool = true, action: @escaping () -> Void) {
         self.part = part; self.label = label; self.at = at
@@ -198,13 +204,53 @@ struct Control {
     @MainActor static func shutter(part: String, at: CGPoint, radius: CGFloat, model: CameraModel) -> Control {
         // A very quick tap can finish without ever reporting "down", so a tap on its own also takes a picture.
         var control = Control("Shutter", part: part, at: at, radius: radius, click: false) {
-            if !model.shutterPressIsBeingHandled { Task { await model.shutter() } }
+            guard model.takesShutterTap() else { return }
+            Task {
+                // A video started by name has no finger to lift: a plain press ends it.
+                if model.status == .recording { await model.toggleRecording() } else { await model.shutter() }
+            }
         }
+        control.films = model
         let count = model.exposures(on: model.camera.id)
         control.accessibilityValue = count == 1 ? "1 photo taken" : "\(count) photos taken"
         control.held = { down in
             if down { model.shutterDown() } else { Task { await model.shutterUp() } }
         }
+        return control
+    }
+
+    /// The flash switch of a body whose knob slides in a `track`. The knob follows the thumb, and which way it is pushed counts.
+    @MainActor static func flashSlide(track: CGRect, touch: CGRect, model: CameraModel) -> Control {
+        var control = Control("Flash", part: "knob", frame: touch, click: false) {
+            model.flashOn.toggle()
+            Feedback.button()
+        }
+        // The knob's middle stops this far short of either end of its track.
+        control.slider = SlideSwitch(isOn: model.flashOn, travel: track.width / 2 - 3.4)
+        return control
+    }
+
+    /// Makes this a zoom button: a tap is one step, and the lens keeps moving for as long as it is held.
+    @MainActor func zooms(_ way: ZoomGlide.Way, _ model: CameraModel) -> Control {
+        var control = self
+        // The click belongs to the button going down, when the lens starts.
+        control.click = false
+        control.held = { down in
+            if down {
+                Feedback.button()
+                model.zoomPressed(way)
+            } else {
+                model.zoomReleased()
+            }
+        }
+        control.action = { if model.zoomTapped(way) { Feedback.button() } }
+        return control
+    }
+
+    /// The same control, left out of VoiceOver.
+    var silent: Control {
+        var control = self
+        control.unspoken = true
         return control
     }
 
@@ -223,6 +269,108 @@ struct Control {
         control.turned = turned
         control.clicked = clicked
         return control
+    }
+}
+
+/// A cross pad is one piece of plastic under one thumb, so its arms share one square between them and never
+/// overlap: the arm pressed is whichever way the touch lies from the middle.
+struct CrossPad {
+    enum Arm: CaseIterable { case up, right, down, left }
+
+    var centre: CGPoint
+    /// How far out from the middle a touch still counts.
+    var reach: CGFloat
+    /// The radius of the middle, which is a button of its own or does nothing.
+    var middle: CGFloat
+
+    func arm(_ arm: Arm, _ label: String, part: String, action: @escaping () -> Void) -> Control {
+        let x = centre.x, y = centre.y
+        let frame = switch arm {
+        case .up: CGRect(x: x - reach, y: y - reach, width: reach * 2, height: reach)
+        case .down: CGRect(x: x - reach, y: y, width: reach * 2, height: reach)
+        case .left: CGRect(x: x - reach, y: y - reach, width: reach, height: reach * 2)
+        case .right: CGRect(x: x, y: y - reach, width: reach, height: reach * 2)
+        }
+        var control = Control(label, part: part, frame: frame, action: action)
+        control.padArea = PadArea(arm: arm, middle: middle / reach)
+        return control
+    }
+
+    func centreButton(_ label: String, part: String, action: @escaping () -> Void) -> Control {
+        var control = Control(label, part: part, at: centre, radius: middle, action: action)
+        control.padArea = PadArea(arm: nil, middle: 1)
+        return control
+    }
+}
+
+/// Where one arm of a cross pad can be pressed: a quarter of the square, short of the middle. No arm is the middle itself.
+struct PadArea: Shape {
+    var arm: CrossPad.Arm?
+    /// The radius of the middle as a share of the pad's reach.
+    var middle: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        guard let arm else { return Path(ellipseIn: rect) }
+        let tip: CGPoint, a: CGPoint, b: CGPoint, reach: CGFloat
+        switch arm {
+        case .up:
+            tip = CGPoint(x: rect.midX, y: rect.maxY); reach = rect.height
+            a = CGPoint(x: rect.minX, y: rect.minY); b = CGPoint(x: rect.maxX, y: rect.minY)
+        case .down:
+            tip = CGPoint(x: rect.midX, y: rect.minY); reach = rect.height
+            a = CGPoint(x: rect.maxX, y: rect.maxY); b = CGPoint(x: rect.minX, y: rect.maxY)
+        case .left:
+            tip = CGPoint(x: rect.maxX, y: rect.midY); reach = rect.width
+            a = CGPoint(x: rect.minX, y: rect.maxY); b = CGPoint(x: rect.minX, y: rect.minY)
+        case .right:
+            tip = CGPoint(x: rect.minX, y: rect.midY); reach = rect.width
+            a = CGPoint(x: rect.maxX, y: rect.minY); b = CGPoint(x: rect.maxX, y: rect.maxY)
+        }
+        let quarter = Path { p in
+            p.move(to: tip); p.addLine(to: a); p.addLine(to: b); p.closeSubpath()
+        }
+        let r = middle * reach
+        return quarter.subtracting(Path(ellipseIn: CGRect(x: tip.x - r, y: tip.y - r, width: r * 2, height: r * 2)))
+    }
+}
+
+extension CameraModel {
+    /// What a double tap on the shutter does now, and where filming is found by anyone who cannot hold it down.
+    var shutterHint: String {
+        status == .recording ? "Stops the video" : "Takes a picture. To film, choose Start a video from the actions."
+    }
+
+    /// What VoiceOver reads after the name of each control, so a press can be heard to have done something.
+    var spokenValues: [String: String] {
+        let zoomed = zoom == 1 ? "Not zoomed" : String(format: "%.1f times", zoom)
+        return [
+            "Date stamp": dateStampOn ? "On" : "Off",
+            "Framing lines": showsGrid ? "On" : "Off",
+            "Screen readouts": showsReadouts ? "On" : "Off",
+            "Self-timer": timerRemaining.map { $0 == 1 ? "1 second left" : "\($0) seconds left" } ?? "Off",
+            "W": zoomed, "T": zoomed,
+        ]
+    }
+}
+
+extension EnvironmentValues {
+    /// What each control of the camera in hand is set to, by the control's label.
+    @Entry var controlValues: [String: String] = [:]
+}
+
+/// Holding a button down is not something VoiceOver can do: a video is started and stopped by name.
+/// The words follow the camera, so they are right even after a call has cut the video short.
+private struct FilmsByName: ViewModifier {
+    let model: CameraModel?
+
+    func body(content: Content) -> some View {
+        content.accessibilityHint(model?.shutterHint ?? "").accessibilityActions {
+            if let model {
+                Button(model.status == .recording ? "Stop the video" : "Start a video") {
+                    Task { await model.toggleRecording() }
+                }
+            }
+        }
     }
 }
 
@@ -591,6 +739,12 @@ struct RecentBodies<Value> {
 
     private static var scenes: [String: () -> BodyScene?] = [:]
 
+    /// Whether a body on screen has been drawn at its present size and shape.
+    static func hasDrawn(_ id: String) -> Bool {
+        guard let view = views[id]?() as? SceneLayer.StageView, view.window != nil else { return false }
+        return view.hasDrawn
+    }
+
     static func note(_ scene: BodyScene, for id: String) {
         scenes[id] = { [weak scene] in scene }
     }
@@ -649,12 +803,29 @@ private struct SceneLayer: UIViewRepresentable {
 
     /// A scene view that redraws when its size changes. It otherwise draws only when the scene changes, and
     /// after the phone was opened and closed it kept showing its last frame stretched to the new shape.
-    final class StageView: SCNView {
+    final class StageView: SCNView, SCNSceneRendererDelegate {
         private var drawnSize = CGSize.zero
+        /// False until SceneKit has drawn the scene as it now is. The camera screen lifts its curtain on this.
+        private(set) var hasDrawn = false
+
+        func awaitDrawing() {
+            hasDrawn = false
+            delegate = self
+        }
+
+        /// Called on SceneKit's own thread, for every frame while anyone is listening: once is enough.
+        nonisolated func renderer(_ renderer: any SCNSceneRenderer, didRenderScene scene: SCNScene, atTime time: TimeInterval) {
+            Task { @MainActor in
+                self.hasDrawn = true
+                self.delegate = nil
+            }
+        }
+
         override func layoutSubviews() {
             super.layoutSubviews()
             guard bounds.size != drawnSize else { return }
             drawnSize = bounds.size
+            awaitDrawing()
             setNeedsDisplay()
             // Nudging the scene makes SceneKit render a fresh frame at the new size.
             let root = scene?.rootNode
@@ -678,7 +849,10 @@ private struct SceneLayer: UIViewRepresentable {
     }
 
     func updateUIView(_ view: SCNView, context: Context) {
-        if view.scene !== scene { view.scene = scene }
+        if view.scene !== scene {
+            view.scene = scene
+            (view as? StageView)?.awaitDrawing()
+        }
         if let freezer { freezer.view = view }
         else if !onShow { BodyStills.register(view, for: id) }
     }
@@ -733,6 +907,7 @@ struct Body3D<Print: View, Live: View>: View {
     @State private var tiltToken: UUID?
     @Environment(\.bodyIsActive) private var isActive
     @Environment(\.flashIsOn) private var flashIsOn
+    @Environment(\.controlValues) private var controlValues
     @Environment(\.bodyFreezer) private var freezer
     @Environment(\.bodyOnShow) private var onShow
     @Environment(\.bagPictureProbe) private var probe
@@ -809,9 +984,11 @@ struct Body3D<Print: View, Live: View>: View {
                 scene.tilt(x: fixed[0], y: fixed[1])
             }
             #endif
-            // A fast swipe or resize can retire this view before it has drawn.
-            try? await Task.sleep(for: .milliseconds(500))
-            guard !Task.isCancelled else { return }
+            // A fast swipe or resize can retire this view before it has drawn. Taking its picture holds up the
+            // finder, so that waits until nothing is being taken. A swipe that comes first takes its own.
+            repeat {
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            } while modelInUse?.handsFull == true
             BodyStills.capture(id)
         }
         .onChange(of: isActive) { _, active in follow(active) }
@@ -837,6 +1014,9 @@ struct Body3D<Print: View, Live: View>: View {
             tiltToken = nil
         }
     }
+
+    /// The camera at work behind this body, known by its shutter. Bodies with none are only for show.
+    private var modelInUse: CameraModel? { controls.lazy.compactMap(\.films).first }
 
     /// Builds the body only long enough to take its picture. Nothing the camera in hand uses is touched.
     private func freeze(_ key: String, into freezer: BodyFreezer, width: CGFloat, hole: CGRect) async {
@@ -884,11 +1064,10 @@ struct Body3D<Print: View, Live: View>: View {
         tiltToken = Tilt.shared.listen { [weak scene] x, y in scene?.tilt(x: x, y: y) }
     }
 
-    @State private var voiceHolding = false
-
     @ViewBuilder private func target(_ control: Control, u: CGFloat) -> some View {
-        // The touch is never smaller than a fingertip, however small the button is drawn.
-        let least: CGFloat = control.kind == .press ? 44 : 0
+        // The touch is never smaller than a fingertip, however small the button is drawn. The arms of a
+        // cross pad already divide a fingertip's worth between them, and must not grow over each other.
+        let least: CGFloat = control.kind == .press && control.padArea == nil ? 44 : 0
         let frame = CGSize(width: max(least, control.size.width * u), height: max(least, control.size.height * u))
         if let slider = control.slider, let part = control.part {
             ThumbSwitch(control: control, slider: slider, unit: u) { offset, animated in
@@ -902,7 +1081,7 @@ struct Body3D<Print: View, Live: View>: View {
                 if control.click { Feedback.button() }
                 control.action()
             } label: {
-                Color.clear.contentShape(Rectangle())
+                Color.clear.contentShape(control.padArea.map { AnyShape($0) } ?? AnyShape(Rectangle()))
             }
             .buttonStyle(PressReporting { down in
                 if let part = control.part { stage?.press(part, down: down) }
@@ -911,17 +1090,10 @@ struct Body3D<Print: View, Live: View>: View {
             .frame(width: frame.width, height: frame.height)
             .position(x: control.at.x * u, y: control.at.y * u)
             .accessibilityIdentifier(control.label)
-            .accessibilityValue(control.label == "Flash" ? (flashIsOn ? "On" : "Off") : control.accessibilityValue)
+            .accessibilityValue(control.label == "Flash" ? (flashIsOn ? "On" : "Off") : controlValues[control.label] ?? control.accessibilityValue)
             .accessibilityLabel(control.label == "W" ? "Zoom out" : control.label == "T" ? "Zoom in" : control.label)
-            // Holding a button down is not something VoiceOver can do: the video is started and stopped by name.
-            .accessibilityActions {
-                if let held = control.held {
-                    Button(voiceHolding ? "Stop the video" : "Start a video") {
-                        voiceHolding.toggle()
-                        held(voiceHolding)
-                    }
-                }
-            }
+            .modifier(FilmsByName(model: control.films))
+            .accessibilityHidden(control.unspoken)
         } else {
             Turner(control: control, size: frame) { angle in
                 if let part = control.part { stage?.turn(part, by: angle, roller: control.kind == .wheel, animated: false) }

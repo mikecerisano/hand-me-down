@@ -21,6 +21,7 @@ function showPrint(value){proof=value;refresh()}
 function snapshot(){
   if(JSON.stringify(undo.at(-1))!==JSON.stringify(model)) undo.push({...model});
   if(undo.length>35) undo.shift();
+  window.benchStep?.(undo.at(-1));
   $("undo").disabled=false;$("stepBack").disabled=false;
   say("");
 }
@@ -427,9 +428,9 @@ function controls(){
     line("Flare",model.streak?model.flare+" · "+model.streak+"%":"Off");
     line("Format","Workshop "+model.format.split("-").pop());
     const share=item("div",overview,undefined,"recipeActions");
-    button(share,"Share recipe",()=>$("save").click());
+    button(share,"Share recipe",()=>shareCamera());
     button(share,"Transfer",()=>$("transfer").click());
-    item("p",overview,"Sharing includes your design and credit. Your photos stay on this device.","note");
+    item("p",overview,"Sharing sends a picture of your camera and a link with its design and credit. Your photos stay on this device.","note");
     const code=toolGroup("Edit JSON");
     item("p",code,"Edit or paste a recipe, then apply it to preview the camera.","note");
     const area=item("textarea",code);area.value=dirty?draft:JSON.stringify(model,null,2);
@@ -524,7 +525,8 @@ $("save").onclick=()=>{
 $("undo").onclick=()=>{
   if(blocked()||!undo.length)return;
   if(boundaries.has(undo.at(-1)))return switchDesign(undo.at(-1),true,true);
-  model=undo.pop();original=false;controls();refresh();say("")
+  model=undo.pop();window.benchOpened?.(model,window.benchOriginOf?.(model));
+  original=false;controls();refresh();say("")
 };
 $("reset").onclick=()=>{
   if(blocked())return;

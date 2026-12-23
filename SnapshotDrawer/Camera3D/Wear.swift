@@ -26,11 +26,37 @@ import SwiftUI
         defaults.set(shots(for: camera, defaults: defaults) + 1, forKey: key(camera))
     }
 
-    /// The first time this runs, cameras are given credit for the pictures already in the drawer.
+    /// Every built-in camera's count.
+    static func counts(defaults: UserDefaults = .shelf) -> [String: Int] {
+        defaults.dictionaryRepresentation().reduce(into: [:]) { counts, entry in
+            guard entry.key.hasPrefix("shots-"), !entry.key.hasPrefix("shots-workshop."),
+                  let count = entry.value as? Int, count > 0 else { return }
+            counts[String(entry.key.dropFirst("shots-".count))] = count
+        }
+    }
+
+    /// A count only ever goes up.
+    @discardableResult static func raise(_ camera: String, to count: Int, defaults: UserDefaults = .shelf) -> Bool {
+        guard !camera.isEmpty, !camera.hasPrefix("workshop."), count > shots(for: camera, defaults: defaults) else { return false }
+        defaults.set(count, forKey: key(camera))
+        return true
+    }
+
+    /// The pictures each built-in camera took, among these prints. One brought in from Photos has no arrival
+    /// date, and only looks like that camera's. Neither has one from a backup, so `shot` says which of those
+    /// a camera took.
+    nonisolated static func taken(in records: [PhotoRecord], shot: Set<UUID> = []) -> [String: Int] {
+        records.reduce(into: [:]) { taken, record in
+            guard record.arrivedAt != nil || shot.contains(record.id), !record.isVideo, record.workshopData == nil, record.cameraID != "unknown",
+                  !record.cameraID.hasPrefix("workshop.") else { return }
+            taken[record.cameraID, default: 0] += 1
+        }
+    }
+
+    /// Cameras are given credit for the pictures in the drawer: on opening the app, and after a restore,
+    /// when a drawer full of prints arrives on a phone that has counted none of them.
     static func catchUp(taken: [String: Int], defaults: UserDefaults = .shelf) {
-        guard !defaults.bool(forKey: "wearCaughtUp") else { return }
-        defaults.set(true, forKey: "wearCaughtUp")
-        for (camera, count) in taken where count > shots(for: camera, defaults: defaults) { defaults.set(count, forKey: key(camera)) }
+        for (camera, count) in taken { raise(camera, to: count, defaults: defaults) }
     }
 }
 

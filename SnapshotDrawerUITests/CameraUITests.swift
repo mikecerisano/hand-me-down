@@ -7,7 +7,7 @@ import XCTest
     private func launch(hinge: String, library: String, camera: String = "pink-compact") -> XCUIApplication {
         let app = XCUIApplication()
         // A failed drag in a previous test must not silently substitute a different camera.
-        app.launchArguments = ["-hinge", hinge, "-library", library, "-camera", camera, "-camerasShelved", "()"]
+        app.launchArguments = ["-hinge", hinge, "-library", library, "-camera", camera, "-camerasShelved", "()", "-cameraOrder", "()"]
         app.launch()
         return app
     }
@@ -121,7 +121,9 @@ import XCTest
         XCTAssertTrue(app.buttons["Save to Photos"].exists, "still in the viewer after swiping to the next photo")
         app.swipeLeft()
         app.swipeRight()
-        XCTAssertTrue(app.buttons["Done"].exists)
+        XCTAssertTrue(app.buttons["Back to the drawer"].exists)
+        // Looked up while the next print is still sliding in, the label was given to XCTest in the wrong place.
+        sleep(1)
         app.buttons["Delete"].tap()
         // Deleting asks first, because the original goes too.
         XCTAssertTrue(app.buttons["Delete Print"].waitForExistence(timeout: 5))
@@ -129,7 +131,7 @@ import XCTest
         // The next print is held up in its place; the drawer comes back only when asked for.
         XCTAssertTrue(app.buttons["Delete Print"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Save to Photos"].waitForExistence(timeout: 5), "still in the viewer after deleting")
-        app.buttons["Done"].tap()
+        app.buttons["Back to the drawer"].tap()
         XCTAssertTrue(app.buttons["Save to Photos"].waitForNonExistence(timeout: 5))
         XCTAssertEqual(photos.count, 2)
         app.terminate()
@@ -215,7 +217,7 @@ import XCTest
         app.buttons["Caption"].tap()
         XCTAssertTrue(app.textFields.firstMatch.waitForExistence(timeout: 5))
         app.buttons["Cancel"].tap()
-        app.buttons["Done"].tap()
+        app.buttons["Back to the drawer"].tap()
         XCTAssertTrue(saved.wait(for: \.isHittable, toEqual: true, timeout: 5))
     }
 
@@ -228,8 +230,178 @@ import XCTest
         XCTAssertTrue(app.buttons["Delete Print"].waitForExistence(timeout: 5))
         app.buttons["Cancel"].tap()
         app.buttons["Edit this picture"].tap()
-        XCTAssertTrue(app.buttons["Put the editing bench away"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Done editing"].waitForExistence(timeout: 8))
         XCTAssertFalse(remove.exists)
+    }
+
+    /// An upright phone keeps the bench in tabs. Elsewhere everything is out at once and there is nothing to tap.
+    private func bench(_ tab: String, in app: XCUIApplication) {
+        let button = app.buttons["bench-\(tab)"]
+        if button.waitForExistence(timeout: 1.5) { button.tap() }
+    }
+
+    func testAnEditCanBeUndoneAndRedone() {
+        continueAfterFailure = false
+        let app = oneNewPrint(in: UUID().uuidString)
+        let edit = app.buttons["Edit this picture"]
+        XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        edit.tap()
+        let hide = app.buttons["Hide date stamp"], show = app.buttons["Show date stamp"]
+        bench("paper", in: app)
+        XCTAssertTrue(hide.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        saveScreenshot(named: "bench")
+        XCTAssertFalse(app.buttons["Undo"].isEnabled)
+        hide.tap()
+        XCTAssertTrue(show.waitForExistence(timeout: 5))
+        app.buttons["Undo"].tap()
+        XCTAssertTrue(hide.waitForExistence(timeout: 5))
+        app.buttons["Redo"].tap()
+        XCTAssertTrue(show.waitForExistence(timeout: 5))
+    }
+
+    func testDoubleTapLooksCloserAndThePinchComesBack() { lookCloserAndPinchBack(innerScreen: false) }
+
+    func testPinchComesBackOnTheInnerScreen() {
+        let device = XCUIDevice.shared, before = device.orientation
+        device.orientation = .landscapeLeft
+        defer { device.orientation = before }
+        lookCloserAndPinchBack(innerScreen: true)
+    }
+
+    private func lookCloserAndPinchBack(innerScreen: Bool) {
+        continueAfterFailure = false
+        let app = oneNewPrint(in: UUID().uuidString)
+        let edit = app.buttons["Edit this picture"]
+        XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        app.terminate()
+        if innerScreen { app.launchArguments += ["-canvas", "YES"] }
+        app.launch()
+        let photo = app.buttons.matching(identifier: "photo").firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 15))
+        photo.tap()
+        XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        let whole = app.buttons["WHOLE PRINT"]
+        let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42))
+        middle.doubleTap()
+        XCTAssertTrue(whole.waitForExistence(timeout: 5))
+        saveScreenshot(named: "looking-closer")
+        app.pinch(withScale: 0.3, velocity: -2)
+        XCTAssertTrue(whole.waitForNonExistence(timeout: 6))
+        XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 6), "the print is not left stuck")
+    }
+
+    func testADeletedPrintCanBePutBack() {
+        continueAfterFailure = false
+        let app = oneNewPrint(in: UUID().uuidString)
+        let remove = app.buttons["Delete this picture"]
+        XCTAssertTrue(remove.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        remove.tap()
+        app.buttons["Delete Print"].tap()
+        let back = app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] 'undo delete'")).firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        saveScreenshot(named: "put-back")
+        back.tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'photo' OR label BEGINSWITH 'Photo taken'")).firstMatch.waitForExistence(timeout: 10))
+    }
+
+    func testTheCamerasAndTheLooksCanBePutAway() throws {
+        guard let folder = ProcessInfo.processInfo.environment["BRING"] else { throw XCTSkip("no test photos") }
+        let device = XCUIDevice.shared, orientation = device.orientation
+        device.orientation = .landscapeLeft
+        defer { device.orientation = orientation }
+        let library = UUID().uuidString, app = XCUIApplication()
+        app.launchArguments = ["-hinge", "open", "-library", library, "-bringIn", folder]
+        app.launch()
+        let count = try FileManager.default.contentsOfDirectory(atPath: folder).filter { $0.hasSuffix(".jpg") }.count
+        XCTAssertTrue(app.staticTexts["\(count) pictures"].waitForExistence(timeout: 90))
+        app.terminate()
+        // Two in the bag: the bench offers those and the print's own, and nothing else.
+        app.launchArguments = ["-hinge", "open", "-library", library, "-camera", "pink-compact",
+                               "-camerasShelved", "(silver-brick,disposable,bw-rangefinder,flip-phone,handheld,camcorder,tough,superzoom,instant)", "-canvas", "YES"]
+        app.launch()
+        func keepPicture(_ name: String) {
+            sleep(2)
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name; shot.lifetime = .keepAlways; add(shot)
+        }
+        let hide = app.buttons["Hide the cameras"], show = app.buttons["Show the cameras"]
+        guard hide.waitForExistence(timeout: 15) else { throw XCTSkip("the cameras lie along the top here") }
+        let photo = app.buttons.matching(identifier: "photo").firstMatch
+        XCTAssertTrue(photo.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        keepPicture("rail-out")
+        let before = photo.frame.minX
+        hide.tap()
+        XCTAssertTrue(show.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        keepPicture("rail-away")
+        XCTAssertLessThan(photo.frame.minX, before - 20, "the prints take the room")
+        photo.tap()
+        app.buttons["Edit this picture"].tap()
+        let looks = app.buttons["Print it as"], samples = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Look: '"))
+        XCTAssertTrue(looks.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        keepPicture("looks-out")
+        let offered = samples.allElementsBoundByIndex.map(\.label)
+        XCTAssertTrue((1...4).contains(offered.count), "\(offered)")
+        looks.tap()
+        XCTAssertTrue(samples.firstMatch.waitForNonExistence(timeout: 5))
+        keepPicture("looks-away")
+        looks.tap()
+        XCTAssertTrue(samples.firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Done editing"].tap()
+        app.buttons["Back to the drawer"].tap()
+        XCTAssertTrue(show.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        show.tap()
+        XCTAssertTrue(hide.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    }
+
+    func testUndoDeleteStaysTopRightAndGoesWhenAnotherPrintIsOpened() throws {
+        guard let folder = ProcessInfo.processInfo.environment["BRING"] else { throw XCTSkip("no test photos") }
+        continueAfterFailure = false
+        let library = UUID().uuidString, app = XCUIApplication()
+        app.launchArguments = ["-hinge", "open", "-library", library, "-bringIn", folder]
+        app.launch()
+        let count = try FileManager.default.contentsOfDirectory(atPath: folder).filter { $0.hasSuffix(".jpg") }.count
+        XCTAssertTrue(app.staticTexts["\(count) pictures"].waitForExistence(timeout: 90))
+        app.terminate()
+        app.launchArguments = ["-hinge", "open", "-library", library]
+        app.launch()
+        let photo = app.buttons.matching(identifier: "photo").firstMatch
+        XCTAssertTrue(photo.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        photo.tap()
+        let undo = app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] 'undo delete'")).firstMatch
+        let delete = app.buttons["Delete"], drawer = app.buttons["Back to the drawer"]
+        func remove() {
+            XCTAssertTrue(delete.wait(for: \.isHittable, toEqual: true, timeout: 10))
+            delete.tap()
+            app.buttons["Delete Print"].firstMatch.tap()
+            XCTAssertTrue(undo.waitForExistence(timeout: 8))
+        }
+        func keepPicture(_ name: String) {
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name; shot.lifetime = .keepAlways; add(shot)
+        }
+        func isTopRight() {
+            let screen = app.windows.firstMatch.frame
+            XCTAssertGreaterThan(undo.frame.midX, screen.midX)
+            XCTAssertLessThan(undo.frame.maxY, screen.minY + screen.height * 0.3)
+        }
+        // Over the next print, clear of DELETE.
+        remove()
+        keepPicture("undo-viewer")
+        isTopRight()
+        XCTAssertFalse(undo.frame.intersects(delete.frame), "\(undo.frame) lies on \(delete.frame)")
+        undo.tap()
+        XCTAssertTrue(undo.waitForNonExistence(timeout: 8))
+        // In the drawer, and gone once another print is opened.
+        remove()
+        drawer.tap()
+        XCTAssertTrue(photo.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        keepPicture("undo-drawer")
+        isTopRight()
+        let select = app.buttons["Select pictures"]
+        XCTAssertEqual(undo.frame.midY, select.frame.midY, accuracy: 6, "beside SELECT")
+        XCTAssertFalse(undo.frame.intersects(select.frame))
+        photo.tap()
+        XCTAssertTrue(undo.waitForNonExistence(timeout: 2))
     }
 
     func testCaptionCannotBeSharedBeforeItIsSaved() {
@@ -238,17 +410,21 @@ import XCTest
         let edit = app.buttons["Edit this picture"]
         XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 15))
         edit.tap()
-        let closeBench = app.buttons["Put the editing bench away"]
+        let closeBench = app.buttons["Done editing"]
         XCTAssertTrue(closeBench.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        // The label glides across as the bench comes out. Press it once it lies still.
+        Thread.sleep(forTimeInterval: 1)
         closeBench.tap()
         let share = app.buttons.matching(NSPredicate(format: "label IN %@", ["Share", "Share print"])).firstMatch
         let caption = app.buttons["Caption"]
+        // An upright screen has no room for SHARE beside the bench, so it comes back once that is away.
+        XCTAssertTrue(share.waitForExistence(timeout: 10))
         XCTAssertTrue(share.wait(for: \.isEnabled, toEqual: true, timeout: 10))
         caption.tap()
         let field = app.textFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 6))
         field.typeText("Snow day")
-        XCTAssertFalse(share.isEnabled)
+        XCTAssertFalse(share.exists)
         app.buttons["Finish writing"].tap()
         XCTAssertTrue(share.wait(for: \.isEnabled, toEqual: true, timeout: 8))
         XCTAssertEqual(caption.value as? String, "Snow day")
@@ -280,7 +456,7 @@ import XCTest
         let rotated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'Rotation 90°'"), object: photo)
         wait(for: [rotated], timeout: 8)
         let date = app.buttons["Hide date stamp"]
-        if !date.isHittable { app.buttons["Look: Pixie P80"].swipeUp() }
+        bench("paper", in: app)
         XCTAssertTrue(date.wait(for: \.isHittable, toEqual: true, timeout: 8))
         date.tap()
         XCTAssertTrue(app.buttons["Show date stamp"].waitForExistence(timeout: 4))
@@ -297,7 +473,7 @@ import XCTest
         XCTAssertTrue(photo.waitForExistence(timeout: 8))
         XCTAssertEqual(photo.value as? String, "Rotation 90°")
         let restoreDate = app.buttons["Show date stamp"]
-        if !restoreDate.isHittable { app.buttons["Look: Pixie P80"].swipeUp() }
+        bench("paper", in: app)
         XCTAssertTrue(restoreDate.wait(for: \.isHittable, toEqual: true, timeout: 8))
         restoreDate.tap()
         XCTAssertTrue(date.waitForExistence(timeout: 4))
@@ -311,10 +487,8 @@ import XCTest
         edit.tap()
         let shadows = app.descendants(matching: .any)["Shadows"].firstMatch
         let highlights = app.descendants(matching: .any)["Highlights"].firstMatch
-        XCTAssertTrue(shadows.waitForExistence(timeout: 10))
-        if !shadows.isHittable {
-            app.buttons["Look: Pixie P80"].swipeUp()
-        }
+        bench("light", in: app)
+        XCTAssertTrue(shadows.wait(for: \.isHittable, toEqual: true, timeout: 10))
         func slide(_ ruler: XCUIElement, from: CGFloat, to: CGFloat) {
             let a = ruler.coordinate(withNormalizedOffset: CGVector(dx: from, dy: 0.78))
             let b = ruler.coordinate(withNormalizedOffset: CGVector(dx: to, dy: 0.78))
@@ -348,6 +522,7 @@ import XCTest
         let wide = app.buttons["Look: Marquee X"]
         XCTAssertTrue(wide.waitForExistence(timeout: 8))
         wide.tap()
+        bench("shape", in: app)
         let full = app.buttons["Full frame"]
         XCTAssertTrue(full.waitForExistence(timeout: 10))
         full.tap()
@@ -397,7 +572,7 @@ import XCTest
         XCTAssertTrue(app.buttons["Delete this picture"].isHittable)
         saveScreenshot(named: "regular-phone-arrival")
         edit.tap()
-        XCTAssertTrue(app.buttons["Put the editing bench away"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Done editing"].waitForExistence(timeout: 8))
     }
 
     func testInstantArrivalFitsTheOpenDuoAndCanGoInTheDrawer() throws {
@@ -482,7 +657,7 @@ import XCTest
         let library = UUID().uuidString
         let app = XCUIApplication()
         app.launchArguments = ["-hinge", "closed", "-library", library, "-cameraPacks", "all",
-                               "-camera", "superzoom", "-camerasShelved", "()"]
+                               "-camera", "superzoom", "-camerasShelved", "()", "-cameraOrder", "()"]
         app.launch()
         XCTAssertTrue(app.staticTexts["Vesper 35"].waitForExistence(timeout: 15))
         // Start on the body, clear of the buttons and dials that own their drags.
@@ -518,7 +693,7 @@ import XCTest
         for (id, title) in packCameras {
             let app = XCUIApplication()
             app.launchArguments = ["-hinge", "closed", "-library", UUID().uuidString,
-                                   "-cameraPacks", "all", "-camera", id, "-camerasShelved", "()"]
+                                   "-cameraPacks", "all", "-camera", id, "-camerasShelved", "()", "-cameraOrder", "()"]
             app.launch()
             XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 15), title)
             XCTAssertTrue(app.buttons["Shutter"].waitForExistence(timeout: 8))
@@ -540,7 +715,7 @@ import XCTest
     func testCinemaFlashSlidesAndFollowsTheOtherCameras() {
         let app = XCUIApplication()
         app.launchArguments = ["-hinge", "closed", "-library", UUID().uuidString,
-                               "-cameraPacks", "cinema", "-camera", "cinema-blockbuster", "-camerasShelved", "()"]
+                               "-cameraPacks", "cinema", "-camera", "cinema-blockbuster", "-camerasShelved", "()", "-cameraOrder", "()"]
         app.launch()
         let flash = app.buttons["Flash"]
         XCTAssertTrue(flash.waitForExistence(timeout: 15))
@@ -774,22 +949,27 @@ import XCTest
         let app = XCUIApplication()
         app.launchArguments = ["-library", UUID().uuidString, "-camera", "pink-compact",
                                "-hinge", "absent", "-padDrawer", "YES", "-bagFirst", "YES",
-                               "-camerasFound", "()", "-camerasShelved", "()"]
+                               "-camerasFound", "()", "-camerasShelved", "()", "-cameraOrder", "()"]
         app.launch()
         defer { app.terminate() }
-        let move = app.buttons["move-disposable"]
-        XCTAssertTrue(move.waitForExistence(timeout: 15))
+        let camera = app.buttons["bag-disposable"]
+        XCTAssertTrue(camera.waitForExistence(timeout: 15))
         saveScreenshot(named: "direct-bag-actions")
+        camera.tap()
+        let move = app.buttons["lifted-move"]
+        XCTAssertTrue(move.waitForExistence(timeout: 8))
+        saveScreenshot(named: "lifted-camera")
+        if !move.isHittable { app.swipeUp() }
         move.tap()
+        app.buttons["‹ BACK"].tap()
         // This fixture has all ten cameras. Its lazy grid does not create
         // the shelved row until we scroll down to it.
         let use = app.buttons["use-disposable"]
         for _ in 0..<6 {
-            if move.exists && move.label.hasPrefix("Carry ") && use.isHittable { break }
+            if camera.exists && camera.value as? String == "On the shelf" && use.isHittable { break }
             app.swipeUp()
         }
-        XCTAssertTrue(move.label.hasPrefix("Carry "))
-        XCTAssertEqual(app.descendants(matching: .any)["bag-disposable"].value as? String, "On the shelf")
+        XCTAssertEqual(camera.value as? String, "On the shelf")
         XCTAssertTrue(use.isHittable)
         use.tap()
         XCTAssertTrue(app.buttons["Film wheel"].waitForExistence(timeout: 10))
@@ -821,7 +1001,7 @@ import XCTest
     func testACameraIsDraggedToTheShelfAndBackToTheBag() {
         let app = XCUIApplication()
         app.launchArguments = ["-hinge", "open", "-library", UUID().uuidString, "-bagFirst", "YES",
-                               "-camerasFound", "()", "-camerasShelved", "()"]
+                               "-camerasFound", "()", "-camerasShelved", "()", "-cameraOrder", "()"]
         app.launch()
         let camera = app.descendants(matching: .any)["bag-disposable"]
         XCTAssertTrue(camera.waitForExistence(timeout: 15), "the cameras lie in the bag")
@@ -834,7 +1014,7 @@ import XCTest
         camera.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
             .press(forDuration: 0.7, thenDragTo: down.screenPoint.y < bottom.screenPoint.y ? down : bottom)
         XCTAssertEqual(camera.value as? String, "On the shelf", "held and dragged below the shelf's label, it is left at home")
-        XCTAssertTrue(camera.label.contains("Default"))
+        XCTAssertFalse(camera.label.contains("Default"), "with no packs, every camera is a default one")
         // The camera can be partially visible on a shallow screen. Reveal it
         // before starting the return drag, then aim at the bag or its top strip.
         print("Shelved camera \(camera.frame), visible screen \(app.frame)")
@@ -852,7 +1032,7 @@ import XCTest
         // putting it down: a touch in the instant a camera is let go is taken as part of letting go.)
         sleep(1)
         camera.tap()
-        XCTAssertTrue(app.buttons["SAVE FOR THIS CAMERA"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["‹ BACK"].waitForExistence(timeout: 5))
     }
 
     func testPrintBadgeFollowsTheAppliedLookAfterReopening() {

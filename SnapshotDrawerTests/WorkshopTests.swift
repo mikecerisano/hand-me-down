@@ -1,6 +1,7 @@
 import CoreImage
 import Foundation
 import Testing
+import UIKit
 @testable import SnapshotDrawer
 
 @Suite struct WorkshopTests {
@@ -234,6 +235,103 @@ import Testing
         #expect(HandmadeThumbnails.cached(record.cameraID) === picture)
     }
 
+    /// The same camera under another name is another body.
+    private func renamed(_ name: String) throws -> RecipeRevision {
+        var fields = try #require(JSONSerialization.jsonObject(with: gumdrop().data) as? [String: Any])
+        fields["name"] = name
+        return try RecipeRevision(JSONSerialization.data(withJSONObject: fields))
+    }
+
+    // Memory holds four bodies and nothing at all after a launch. Every camera that has been drawn once
+    // must be in the hand at once, with no page to load first.
+    @MainActor @Test func everyDrawnBodyIsReadyWithoutPaintingItAgain() async throws {
+        let cameras = try (1...6).map { try renamed("Kept body \($0)") }
+        for camera in cameras { _ = try await WorkshopBodyRenderer.render(camera) }
+        // Badges and swipes ask memory alone, so they never wait for a file.
+        #expect(cameras.contains { WorkshopBodyRenderer.cached("workshop." + $0.id) == nil })
+        for camera in cameras {
+            let body = WorkshopBodyRenderer.ready("workshop." + camera.id)
+            #expect(body?.revision.id == camera.id, "\(camera.id) has to be painted again")
+        }
+    }
+
+    @Test func aKeptBodyIsNeverShownDamagedOrOutOfDate() throws {
+        let root = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = WorkshopBodyStore(folder: root.appending(path: "Bodies"), painter: "one")
+        let body = ["recipe": "{}", "body": String(repeating: "a", count: 4000)]
+        #expect(store.load("pier") == nil)
+        store.save(body, for: "pier")
+        #expect(store.load("pier") == body)
+        let whole = try Data(contentsOf: store.file("pier"))
+        var flipped = whole
+        flipped[flipped.count / 2] ^= 1
+        for damaged in [Data(), whole.prefix(20), whole.dropLast(), flipped, Data("not a body".utf8)] {
+            try damaged.write(to: store.file("pier"))
+            #expect(store.load("pier") == nil)
+            #expect(!FileManager.default.fileExists(atPath: store.file("pier").path), "A damaged body is thrown away")
+        }
+        store.save(body, for: "pier")
+        // An update that draws differently starts afresh and clears the old drawings out.
+        let updated = WorkshopBodyStore(folder: store.folder, painter: "two")
+        #expect(updated.load("pier") == nil)
+        updated.save(body, for: "night")
+        #expect(updated.load("night") == body)
+        #expect(!FileManager.default.fileExists(atPath: store.file("pier").path))
+    }
+
+    @Test func keptBodiesStayWithinTheirRoomAndLoseTheLeastUsedFirst() throws {
+        let root = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = WorkshopBodyStore(folder: root.appending(path: "Bodies"), painter: "one", byteLimit: 10_000)
+        let body = ["body": String(repeating: "a", count: 4000)]
+        for (age, name) in [(300.0, "old"), (200.0, "other")] {
+            store.save(body, for: name)
+            try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(-age)],
+                                                  ofItemAtPath: store.file(name).path)
+        }
+        // Picking up the oldest makes the other one the least used.
+        #expect(store.load("old") != nil)
+        store.save(body, for: "new")
+        #expect(store.load("new") != nil)
+        #expect(store.load("old") != nil)
+        #expect(store.load("other") == nil)
+    }
+
+    // Before a body is painted, the camera shoots with a plain picture and shutter in the same places.
+    @MainActor @Test func theStandInLinesUpWithTheRealBody() async throws {
+        let revision = try gumdrop()
+        let body = try await WorkshopBodyRenderer.render(revision)
+        let places = WorkshopShell.places(for: revision)
+        #expect(abs(places.finder.minX - body.finder.minX) < 1 && abs(places.finder.minY - body.finder.minY) < 1)
+        #expect(abs(places.finder.maxX - body.finder.maxX) < 1 && abs(places.finder.maxY - body.finder.maxY) < 1)
+        #expect(abs(places.shutter.midX - body.shutter.midX) < 1 && abs(places.shutter.midY - body.shutter.midY) < 1)
+        // Designs from before movable parts have none of their own.
+        let row = try #require(JSONSerialization.jsonObject(with: revision.data) as? [String: Any])
+        var fields = row.filter { WorkshopRecipe.fields.contains($0.key) }
+        fields["format"] = "handmedown-workshop-3"
+        // Each of the three old bodies keeps its finder and shutter somewhere else.
+        for kind in ["Compact", "Instant", "Rangefinder"] {
+            fields["body"] = kind
+            let legacy = try RecipeRevision(JSONSerialization.data(withJSONObject: fields))
+            let painted = try await WorkshopBodyRenderer.render(legacy)
+            let plain = WorkshopShell.places(for: legacy)
+            #expect(abs(plain.finder.minX - painted.finder.minX) < 1 && abs(plain.finder.minY - painted.finder.minY) < 1, "\(kind)")
+            #expect(abs(plain.finder.width - painted.finder.width) < 1 && abs(plain.finder.height - painted.finder.height) < 1, "\(kind)")
+            #expect(abs(plain.shutter.midX - painted.shutter.midX) < 1 && abs(plain.shutter.midY - painted.shutter.midY) < 1, "\(kind)")
+        }
+    }
+
+    @Test func theEditorSpeaksToPhotographers() throws {
+        let page = try #require(Bundle.main.url(forResource: "Mobile", withExtension: "html"))
+        let text = try String(contentsOf: page, encoding: .utf8)
+        for line in ["Swift and Workshop match exactly", "channel differences. Largest gap", "Save Swift print",
+                     "<button>Swift</button>", "REC are decorative"] {
+            #expect(!text.contains(line), "The Workshop still says \(line)")
+        }
+        #expect(text.contains("REC films"))
+    }
+
     @Test func finderGrainDoesNotLeakBetweenRecipes() throws {
         let source = try gumdrop()
         var row = try #require(JSONSerialization.jsonObject(with: source.data) as? [String:Any])
@@ -308,6 +406,274 @@ import Testing
         for bad in ["https://camera/pier-88","handmedown://camera/foo/bar","handmedown://camera/foo?url=x","handmedown://camera/.."] {
             #expect(WorkshopCommunity.cameraID(URL(string:bad)!) == nil)
         }
+    }
+
+    private func variation(_ change: (inout [String: Any]) -> Void) throws -> RecipeRevision {
+        var row = try #require(JSONSerialization.jsonObject(with: gumdrop().data) as? [String: Any])
+        change(&row)
+        return try RecipeRevision(JSONSerialization.data(withJSONObject: row))
+    }
+
+    @Test func aTweakCanTakeTheOldCamerasPlaceInTheBag() async throws {
+        let root = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shelf = WorkshopShelf(root: root), library = PhotoLibrary(directory: root)
+        let folder = root.appending(path: "local.handmedown.workshop.desk/Bag")
+        func text(_ revision: RecipeRevision) -> String { String(decoding: revision.data, as: UTF8.self) }
+        let old = try gumdrop(), newer = try variation { $0["name"] = "Newer" }, tweak = try variation { $0["grain"] = 61 }
+        // The bag is in the order things were saved. Put a minute between them.
+        for (index, revision) in [old, newer].enumerated() {
+            _ = try await shelf.perform(["action": "add", "recipe": text(revision)], slot: UUID(), library: library)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_000 + Double(index) * 60)],
+                                                  ofItemAtPath: folder.appending(path: revision.id + ".json").path)
+        }
+        let slot = UUID()
+        _ = try await shelf.perform(["action": "draft", "recipe": text(tweak)], slot: slot, library: library)
+        _ = try await shelf.perform(["action": "replace", "recipe": text(tweak), "replacing": old.id], slot: slot, library: library)
+        #expect(try await shelf.cameras().map(\.id) == [newer.id, tweak.id])
+        #expect(try await shelf.savedDrafts().isEmpty)
+
+        // Replacing a camera with itself, or with one that has gone, never empties the bag.
+        _ = try await shelf.perform(["action": "replace", "recipe": text(tweak), "replacing": tweak.id], slot: slot, library: library)
+        _ = try await shelf.perform(["action": "replace", "recipe": text(tweak), "replacing": old.id], slot: slot, library: library)
+        #expect(try await shelf.cameras().map(\.id) == [newer.id, tweak.id])
+        // Two cameras that end up the same become one.
+        _ = try await shelf.perform(["action": "replace", "recipe": text(newer), "replacing": tweak.id], slot: slot, library: library)
+        #expect(try await shelf.cameras().map(\.id) == [newer.id])
+        for bad in ["", "../" + newer.id, String(newer.id.dropLast())] {
+            await #expect(throws: (any Error).self) {
+                _ = try await shelf.perform(["action": "replace", "recipe": text(old), "replacing": bad], slot: slot, library: library)
+            }
+        }
+        #expect(try await shelf.cameras().map(\.id) == [newer.id])
+    }
+
+    // The bag passes over a damaged file, so nobody could see it, replace it or take it out.
+    @Test func aDamagedCameraCanBeReplacedRemovedOrAddedAgain() throws {
+        let root = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let bag = CameraBagStore(folder: root.appending(path: "Bag"))
+        let old = try gumdrop(), tweak = try variation { $0["grain"] = 62 }
+        func file(_ revision: RecipeRevision) -> URL { bag.folder.appending(path: revision.id + ".json") }
+        func files() throws -> [String] { try FileManager.default.contentsOfDirectory(atPath: bag.folder.path) }
+        _ = try bag.apply("add", input: old.data)
+        try Data("damaged".utf8).write(to: file(old))
+        _ = try bag.apply("replace", input: tweak.data, replacing: old.id)
+        #expect(try files() == [tweak.id + ".json"])
+        #expect(try Data(contentsOf: file(tweak)) == tweak.data)
+
+        try Data("damaged".utf8).write(to: file(tweak))
+        _ = try bag.apply("add", input: tweak.data)
+        #expect(try Data(contentsOf: file(tweak)) == tweak.data)
+
+        try Data("damaged".utf8).write(to: file(tweak))
+        _ = try bag.apply("remove", input: tweak.data)
+        #expect(try files().isEmpty)
+    }
+
+    // "Couldn't save" has to mean just that, or trying again leaves two of them.
+    @Test func aReplacementThatFailsLeavesTheBagAsItWas() throws {
+        let root = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let bag = CameraBagStore(folder: root.appending(path: "Bag"))
+        let old = try gumdrop(), tweak = try variation { $0["grain"] = 62 }
+        // A folder in the old camera's place is never deleted, so the replacement cannot finish.
+        let stuck = bag.folder.appending(path: old.id + ".json")
+        try FileManager.default.createDirectory(at: stuck, withIntermediateDirectories: true)
+        #expect(throws: (any Error).self) { try bag.apply("replace", input: tweak.data, replacing: old.id) }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: bag.folder.path) == [old.id + ".json"])
+    }
+
+    @Test func aTweakFindsTheCameraItCameFrom() throws {
+        func camera(_ revision: RecipeRevision) throws -> HandmadeCamera {
+            HandmadeCamera(id: revision.id, json: String(decoding: revision.data, as: UTF8.self),
+                           name: try WorkshopRecipe(json: revision.data).name, illustration: nil)
+        }
+        let first = try gumdrop(), second = try variation { $0["grain"] = 61 }
+        let other = try variation { $0["name"] = "Bubblegum" }
+        let tweak = try variation { $0["grain"] = 62; $0["name"] = "GUMDROP" }
+        let bag = try [camera(other), camera(second), camera(first)]
+        #expect(BagPlace.of(tweak, openedFrom: nil, in: []) == .new)
+        #expect(BagPlace.of(second, openedFrom: first.id, in: bag) == .inBag)
+        #expect(BagPlace.of(tweak, openedFrom: first.id, in: bag) == .older(id: first.id, shared: true))
+        // Two share the name and neither is known to be the one that was opened. A guess could lose the other.
+        #expect(BagPlace.of(tweak, openedFrom: nil, in: bag) == .new)
+        #expect(BagPlace.of(tweak, openedFrom: other.id, in: bag) == .new)
+        // Only one has the name, so there is no doubt.
+        #expect(BagPlace.of(tweak, openedFrom: nil, in: Array(bag.dropLast())) == .older(id: second.id))
+        // A different name is a different camera, wherever it started.
+        let renamed = try variation { $0["name"] = "Carousel" }
+        #expect(BagPlace.of(renamed, openedFrom: first.id, in: bag) == .new)
+    }
+
+    @Test func aDraftRemembersTheCameraItCameFrom() async throws {
+        let root = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shelf = WorkshopShelf(root: root), library = PhotoLibrary(directory: root), slot = UUID()
+        func text(_ revision: RecipeRevision) -> String { String(decoding: revision.data, as: UTF8.self) }
+        let old = try gumdrop(), tweak = try variation { $0["grain"] = 62 }
+        _ = try await shelf.perform(["action": "draft", "recipe": text(tweak), "origin": text(old)], slot: slot, library: library)
+        let reopened = try await WorkshopShelf(root: root).savedDrafts()
+        #expect(reopened.map(\.camera.id) == [tweak.id])
+        #expect(reopened.first?.camera.openedFrom == text(old))
+        // A draft without an original, or with a damaged one, is still a draft. An old hint never lingers.
+        for origin in [nil, "not a camera"] as [String?] {
+            var request = ["action": "draft", "recipe": text(tweak)]
+            request["origin"] = origin
+            _ = try await shelf.perform(request, slot: slot, library: library)
+            let drafts = try await shelf.savedDrafts()
+            #expect(drafts.count == 1 && drafts.first?.camera.openedFrom == nil)
+        }
+        _ = try await shelf.perform(["action": "draft", "recipe": text(tweak), "origin": text(old)], slot: slot, library: library)
+        let kept = try await shelf.savedDrafts()
+        let draft = try #require(kept.first)
+        try await shelf.discardDraft(draft)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.appending(path: "HandmadeDrafts").path).isEmpty)
+
+        var recovery = WorkshopRecovery()
+        recovery.didSave(["action": "draft", "recipe": "Tweak", "origin": "Gumdrop"])
+        #expect(recovery.lastOrigin == "Gumdrop")
+        recovery.didSave(["action": "draft", "recipe": "Another"])
+        #expect(recovery.lastOrigin == nil)
+    }
+
+    @Test func tryOnlyAsksWhenThereIsSomethingToAsk() {
+        #expect(!BagOffer.needed(for: .new, film: false))
+        #expect(BagOffer.needed(for: .new, film: true))
+        #expect(BagOffer.needed(for: .inBag, film: true))
+        #expect(BagOffer.needed(for: .older(id: "a"), film: false))
+        let tweak = BagOffer(place: .older(id: "a"), film: false, closesPhone: true)
+        #expect(tweak.choices.map(\.replacing) == ["a", nil])
+        #expect(!tweak.message.contains("the one you opened"))
+        let oneOfTwo = BagOffer(place: .older(id: "a", shared: true), film: false, closesPhone: false)
+        #expect(oneOfTwo.message.contains("the one you opened"))
+        #expect(!tweak.message.contains("REC") && !tweak.message.contains("Close the phone"))
+        #expect(BagOffer(place: .new, film: true, closesPhone: true).message.contains("Close the phone"))
+        #expect(!BagOffer(place: .new, film: true, closesPhone: false).message.contains("Close the phone"))
+        #expect(BagOffer(place: .inBag, film: true, closesPhone: false).choices.map(\.replacing) == [nil])
+    }
+
+    @MainActor @Test func leavingToFilmClosesTheBagAndTheDrawer() {
+        let router = WorkshopRouter()
+        router.open(camera: nil)
+        router.close(.camera)
+        #expect(router.returnToDrawer && router.returnToCamera)
+        router.didDismiss()
+        router.open(camera: nil)
+        #expect(!router.returnToCamera)
+        router.close(.drawer)
+        #expect(router.returnToDrawer && !router.returnToCamera)
+        router.didDismiss()
+        router.open(camera: nil)
+        router.close(.bag)
+        #expect(!router.returnToDrawer && !router.returnToCamera)
+    }
+
+    @MainActor @Test func aCameraAddedInTryHasItsOwnPictureInTheBag() async throws {
+        let root = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let revision = try gumdrop(), shelf = WorkshopShelf(root: root)
+        let tile = await WorkshopTile.encoded(try await WorkshopBodyRenderer.render(revision))
+        _ = try await shelf.perform(["action": "add", "recipe": String(decoding: revision.data, as: UTF8.self), "tile": tile],
+                                    slot: UUID(), library: PhotoLibrary(directory: root))
+        // The shelf only keeps a picture of exactly the size the bag expects.
+        #expect(try await shelf.cameras().first?.illustration == Data(base64Encoded: tile))
+        #expect(!tile.isEmpty)
+    }
+
+    @MainActor @Test func aReplacedCameraIsNamedInTheBagChange() throws {
+        let router = WorkshopRouter(), revision = try gumdrop()
+        router.bagChanged(added: revision, replacing: "old")
+        #expect(router.change.added == "workshop." + revision.id)
+        #expect(router.change.replaced == "workshop.old")
+        router.bagChanged()
+        #expect(router.change.replaced == nil)
+        // The bag was only read once for both, and nothing about the first is lost.
+        let news = router.takeChanges()
+        #expect(news.added == "workshop." + revision.id)
+        #expect(news.replaced.map(\.old) == ["workshop.old"] && news.replaced.map(\.new) == ["workshop." + revision.id])
+        let after = router.takeChanges()
+        #expect(after.added == nil && after.replaced.isEmpty)
+    }
+
+    @MainActor @Test func everyMomentTheEditorSendsCanBeFelt() throws {
+        let page = try #require(Bundle.main.url(forResource: "Mobile", withExtension: "html"))
+        let text = try String(contentsOf: page, encoding: .utf8)
+        let sent = Set(text.matches(of: /feel\("([a-z]+)"\)/).map { String($0.1) })
+        #expect(sent == ["lift", "snap", "blocked", "placed"])
+        for moment in sent { #expect(PartFeel.Moment(rawValue: moment) != nil) }
+    }
+
+    @Test func aSharedCameraTravelsWholeInsideItsLink() throws {
+        // Every length of padding, and letters outside ASCII.
+        for name in ["Gumdrop", "Gumdrops", "Gumdrops!", "Été à Nice"] {
+            let camera = try variation { $0["name"] = name }
+            let web = CameraLink.web(camera)
+            #expect(web.host == "handmedown.camera" && web.path == "/workshop" && web.query == nil)
+            let fragment = try #require(web.fragment)
+            #expect(fragment.wholeMatch(of: /camera=[A-Za-z0-9_\-]+/) != nil)
+            let app = try #require(URL(string: "handmedown://workshop#" + fragment))
+            let waiting = try #require(CameraLink.waiting(app))
+            let received = try CameraLink.camera(waiting)
+            #expect(received.id == camera.id && received.name == name)
+            #expect(WorkshopCommunity.cameraID(app) == nil)
+        }
+        let camera = try gumdrop(), id = "c-" + String(repeating: "a", count: 20)
+        #expect(CameraLink.web(camera, communityID: id).absoluteString == "https://handmedown.camera/cameras/\(id)/")
+        #expect(CameraLink.web(camera, communityID: "../admin").path == "/workshop")
+    }
+
+    @Test func aBadCameraLinkIsRefused() throws {
+        let code = CameraLink.code(try gumdrop())
+        for bad in ["https://workshop#camera=" + code, "handmedown://workshop/x#camera=" + code, "handmedown://workshop?a=b#camera=" + code,
+                    "handmedown://workshop#try=" + code, "handmedown://workshop", "handmedown://camera/pier-88"] {
+            let url = try #require(URL(string: bad))
+            #expect(CameraLink.waiting(url) == nil, "\(bad)")
+        }
+        for bad in ["camera=", "camera=" + String(code.dropLast(9)), "camera=" + code + "!", "camera=e30", "pier-88"] {
+            #expect(throws: WorkshopCommunity.LinkError.self) { try CameraLink.camera(bad) }
+        }
+    }
+
+    @MainActor @Test func aSentCameraIsIntroducedButAGalleryLinkIsNot() throws {
+        let router = WorkshopRouter()
+        let sent = "camera=" + CameraLink.code(try gumdrop())
+        let camera = try CameraLink.camera(sent)
+        router.enqueue(sent)
+        router.finishLink(sent, camera: camera)
+        #expect(router.session?.camera?.id == camera.id)
+        #expect(router.session?.notice?.contains("Add to bag") == true)
+        router.close(.bag)
+        router.didDismiss()
+        router.enqueue("pier-88")
+        router.finishLink("pier-88", camera: camera)
+        #expect(router.session != nil && router.session?.notice == nil)
+    }
+
+    @MainActor @Test func sharingACameraSendsAPictureAndALink() async throws {
+        let camera = try gumdrop()
+        let items = await CameraShare.items(camera)
+        #expect(items.count == 2)
+        let picture = try #require(items.first as? UIImage)
+        #expect(picture.size == CGSize(width: 600, height: 510))
+        #expect(items.last as? URL == CameraLink.web(camera))
+    }
+
+    @Test func aReportedCameraStaysHiddenUntilItIsShownAgain() throws {
+        let suite = "workshop-hidden-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let one = "c-" + String(repeating: "a", count: 20), two = "c-" + String(repeating: "b", count: 20)
+        #expect(try HiddenCameras(defaults: defaults).perform("hidden", id: nil).isEmpty)
+        _ = try HiddenCameras(defaults: defaults).perform("hide", id: one)
+        _ = try HiddenCameras(defaults: defaults).perform("hide", id: one)
+        #expect(try HiddenCameras(defaults: defaults).perform("hide", id: two) == [one, two])
+        for bad in [nil, "", "rink-rat-98", one + "0"] {
+            #expect(throws: ProofError.self) { try HiddenCameras(defaults: defaults).perform("hide", id: bad) }
+        }
+        #expect(try HiddenCameras(defaults: defaults).perform("hidden", id: nil) == [one, two])
+        #expect(try HiddenCameras(defaults: defaults).perform("unhide", id: nil).isEmpty)
+        #expect(HiddenCameras(defaults: defaults).ids.isEmpty)
     }
 
     private func gumdrop() throws -> RecipeRevision {
@@ -453,7 +819,51 @@ import Testing
         let camera = try #require(cameras.first)
         try await reopened.removeCamera(camera)
         #expect(try await reopened.cameras().isEmpty)
-        #expect(try await reopened.savedDrafts().count == 1)
+        // Its hidden twin goes with it, and doesn't come back as something to resume.
+        #expect(try await reopened.savedDrafts().isEmpty)
+    }
+
+    @Test func onlyTheExactTwinOfACameraLeavesWithIt() async throws {
+        let root = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shelf = WorkshopShelf(root: root), library = PhotoLibrary(directory: root)
+        func text(_ revision: RecipeRevision) -> String { String(decoding: revision.data, as: UTF8.self) }
+        let old = try gumdrop(), tweak = try variation { $0["grain"] = 62 }, other = try variation { $0["grain"] = 63 }
+        let twin = UUID(), changed = UUID()
+        _ = try await shelf.perform(["action": "add", "recipe": text(old)], slot: UUID(), library: library)
+        _ = try await shelf.perform(["action": "draft", "recipe": text(old)], slot: twin, library: library)
+        _ = try await shelf.perform(["action": "draft", "recipe": text(other)], slot: changed, library: library)
+        _ = try await shelf.perform(["action": "replace", "recipe": text(tweak), "replacing": old.id], slot: UUID(), library: library)
+        #expect(try await shelf.savedDrafts().map(\.id) == [changed])
+        // Taken out while it is on the bench, its own draft stays.
+        _ = try await shelf.perform(["action": "draft", "recipe": text(tweak)], slot: twin, library: library)
+        _ = try await shelf.perform(["action": "remove", "recipe": text(tweak)], slot: twin, library: library)
+        #expect(try await Set(shelf.savedDrafts().map(\.id)) == [twin, changed])
+    }
+
+    @Test func aCameraSomebodySentIsWrittenDownOnce() async throws {
+        let root = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shelf = WorkshopShelf(root: root), revision = try gumdrop()
+        let sent = try CameraLink.camera("camera=" + CameraLink.code(revision))
+        let slot = await shelf.keepSent(sent), again = await shelf.keepSent(sent)
+        #expect(slot == again)
+        #expect(try await shelf.savedDrafts().map(\.id) == [slot])
+        _ = try await shelf.perform(["action": "add", "recipe": sent.json], slot: slot, library: PhotoLibrary(directory: root))
+        _ = await shelf.keepSent(sent)
+        #expect(try await shelf.savedDrafts().isEmpty)
+    }
+
+    @Test func aRememberedRecipeStillHasToMatchItsPrint() throws {
+        let revision = try gumdrop()
+        var record = PhotoRecord(id: UUID(), capturedAt: .now, cameraID: "workshop." + revision.id, lookID: "workshop." + revision.id,
+                                 flashFired: false, dateStampOn: false, originalFilename: "a.heic")
+        record.workshopData = revision.data
+        #expect(record.handmade?.name == "Gumdrop")
+        record.workshopData = try variation { $0["grain"] = 64 }.data
+        #expect(record.handmade == nil)
+        record.workshopData = revision.data
+        #expect(record.handmade?.name == "Gumdrop")
     }
 
     @Test func sampleShutterCannotCreateLibraryRecords() async throws {

@@ -34,13 +34,13 @@
 	<key>NSCameraUsageDescription</key>
 	<string>HandMeDown uses the camera to take photos and videos.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>HandMeDown remembers where you took a picture.</string>
+	<string>HandMeDown saves where you took a picture and writes the place on the back of the print. It's optional, and every camera works without it.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>HandMeDown uses the microphone to record sound with your videos.</string>
 	<key>NSMotionUsageDescription</key>
 	<string>HandMeDown tilts the camera in your hand as you move the phone.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>HandMeDown adds the originals, finished prints and videos you choose to Photos.</string>
+	<string>This lets you save prints, originals and videos to Photos. HandMeDown can only add to your library. It can't look through it.</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UIRequiresFullScreen</key>

@@ -49,7 +49,7 @@
 <aside>
 <h2 id="rollLabel"></h2><p class="note" id="rollHint"></p>
 <div id="strip" role="group" aria-label="Sample scenes"></div>
-<div id="engines" role="group" aria-label="Print source"><button>Original</button><button>Workshop</button><button>Swift</button></div>
+<div id="engines" role="group" aria-label="Print source"><button>Original</button><button>My look</button><button>Swift</button></div>
 <p id="rollStatus" class="note" role="status"></p>
 <button id="saveProof" disabled>Save print</button><p role="status" id="saveNote"></p>
 </aside></div></dialog>
@@ -68,13 +68,13 @@
   <div class="filters"><button id="outbound">Send</button><button id="inbound">Receive</button></div>
   <div id="receiveTools" hidden>
     <button id="browseRecipe">Choose recipe file</button>
-    <textarea id="incoming" placeholder="Or paste a recipe here" aria-label="Paste camera recipe" spellcheck="false" maxlength="8193"></textarea>
+    <textarea id="incoming" placeholder="Or paste a link or recipe here" aria-label="Paste camera link or recipe" spellcheck="false" maxlength="12000"></textarea>
   </div>
   <figure id="parcel" hidden><div class="mat"><canvas id="parcelCamera" width="660" height="435"></canvas></div>
     <figcaption><strong id="parcelName"></strong><span id="parcelInfo"></span></figcaption>
   </figure>
   <div id="sendTools">
-    <p>On your phone, open Workshop and choose Files → Transfer → Receive. The recipe carries your camera name, credit and settings. Photos stay here.</p>
+    <p>On your phone, open the print drawer, then Camera Bag → + Workshop. Choose Files → Transfer → Receive. The recipe carries your camera name, credit and settings. Photos stay here.</p>
     <div class="actions"><button id="shareFile">Share file</button><button id="downloadFile">Save file</button><button id="copyText">Copy recipe</button><button id="copyLink" hidden>Copy link</button></div>
     <textarea id="manualCopy" aria-label="Copy selected text" readonly hidden></textarea>
   </div>
@@ -87,5 +87,5 @@
 <p>HandMeDown by Mike Cerisano. The pier scene is an AI-generated test image. Portrait of Leland Melvin with Jake and Scout by NASA, public domain. English pub by 55belgianbeerfan and Dotonbori night scene by Tokumeigakarinoaoshima, CC0. Cropped and processed here. Typography uses Bricolage Grotesque and Gochi Hand.</p>
 <pre id="licenses">See the two OFL licenses in the assets folder.</pre></details></footer>
 <input hidden type="file" id="recipeFile" accept=".json,application/json"><input hidden type="file" id="imageFile" accept="image/jpeg,image/png,image/webp">
-<script src="layout.js"></script><script src="recipe.js"></script><script src="legacy.js"></script><script src="flare.js"></script><script src="look.js"></script><script src="body.js"></script><script src="parts.js"></script><script src="phone.js"></script><script src="editor.js"></script><script src="proof.js"></script><script src="roll.js"></script><script src="catalog.js"></script><script src="bag.js"></script><script src="transfer.js"></script>
+<script src="layout.js"></script><script src="recipe.js"></script><script src="legacy.js"></script><script src="flare.js"></script><script src="look.js"></script><script src="body.js"></script><script src="parts.js"></script><script src="phone.js"></script><script src="editor.js"></script><script src="proof.js"></script><script src="roll.js"></script><script src="catalog.js"></script><script src="bag.js"></script><script src="draft.js"></script><script src="transfer.js"></script>
 </body></html>

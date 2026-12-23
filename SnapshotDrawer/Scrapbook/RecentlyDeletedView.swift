@@ -73,7 +73,9 @@ struct RecentlyDeletedView: View {
             while !Task.isCancelled {
                 await reload()
                 guard let first = items.last else { break }
-                do { try await Task.sleep(for: .seconds(max(1, min(3600, first.change.expiry.timeIntervalSinceNow)))) }
+                // One past its time is only still here because the phone's date can't be believed yet.
+                let left = first.change.expiry.timeIntervalSinceNow
+                do { try await Task.sleep(for: .seconds(left > 0 ? max(1, min(3600, left)) : 3600)) }
                 catch { break }
             }
         }

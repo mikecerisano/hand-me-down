@@ -39,11 +39,20 @@ struct CameraScreen: View {
     /// Set once the drawer has been opened with a print in it. Until then each picture says where it went.
     @AppStorage("printsSeen") private var printsSeen = false
     @State private var pointing = false
+    /// Filming is a held shutter, which nothing on the camera says.
+    @AppStorage("hasFilmed") private var hasFilmed = false
+    @AppStorage("picturesBeforeFilming") private var picturesTaken = 0
+    @State private var filmTip = false
+    @State private var filmingSince: Date?
+    #if !LOCKSCREEN
+    @State private var turn = ScreenTurning()
+    #endif
 
     #if LOCKSCREEN
     @State private var savedCount = 0
 
     private var lockedHint: String? {
+        if model.status == .permissionNeeded { return "Unlock and allow Camera in Settings" }
         if model.needsStartRetry { return "Press shutter to restart" }
         if model.status == .ready && model.needsFreshPress { return "Ready · Press again to shoot" }
         if model.status == .saving { return "Saving…" }
@@ -76,6 +85,8 @@ struct CameraScreen: View {
             let missing = sliding && drag != 0 && stills[incoming.id] == nil ? incoming.id : nil
             // Keep the current camera in place until there's something to slide in beside it.
             let travel = sliding && missing == nil ? drag : 0
+            // Neighbours wait for the curtain, so that none is built over the first sight of the camera.
+            let awaited: [String] = revealed ? nearby : []
             // The list of built bodies is only brought up to date a beat after a swap settles, so building
             // the next neighbour along never lands in the middle of the slide.
             let mounted = ([current.id] + mountedIDs.filter { $0 != current.id }).compactMap { model.finds.resolve($0) }
@@ -101,6 +112,7 @@ struct CameraScreen: View {
                     }
                         .environment(\.bodyIsActive, isCurrent)
                         .environment(\.flashIsOn, model.flashOn && camera.hasFlash)
+                        .environment(\.controlValues, model.spokenValues)
                         // A partial swipe can be cancelled. Leave the outgoing finder running until the handoff.
                         .environment(\.bodyIsLive, isCurrent)
                         .environment(\.screenCutout, cutout)
@@ -109,30 +121,6 @@ struct CameraScreen: View {
                         .accessibilityHidden(!isCurrent)
                 }
                 }
-                #if LOCKSCREEN
-                if let lockedHint {
-                    Text(lockedHint.uppercased())
-                        .modifier(Taped(tape: .red, size: 12, lean: 0.7))
-                        .frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, 12)
-                        .allowsHitTesting(false)
-                        .onChange(of: lockedHint, initial: true) { _, text in
-                            UIAccessibility.post(notification: .announcement, argument: text)
-                        }
-                }
-                #else
-                if pointing, !printsSeen, landscape {
-                    Text(Device.say(duo: "IT'S IN THE DRAWER  ·  OPEN THE PHONE", phone: "IT'S IN THE DRAWER", pad: "IT'S IN THE DRAWER"))
-                        .modifier(Taped(tape: .red, size: 12, lean: 0.7))
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                        .frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, 12)
-                        .allowsHitTesting(false)
-                }
-                if hinting, !knowsTheWay, !pointing, landscape {
-                    WayHint(showDrawer: !printsSeen).transition(.move(edge: .bottom).combined(with: .opacity))
-                        .frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, 12)
-                        .allowsHitTesting(false)
-                }
-                #endif
                 // Place the two sides independently. A bag with two cameras has the same neighbour on both sides.
                 if sliding || dissolving {
                     ZStack {
@@ -162,6 +150,9 @@ struct CameraScreen: View {
                     #endif
                     .opacity(revealed ? 0 : 1).allowsHitTesting(false).accessibilityHidden(true)
             }
+            .overlay(alignment: .bottom) {
+                if landscape { tapes }
+            }
             .task(id: landscape) {
                 guard landscape else {
                     revealed = false
@@ -175,9 +166,12 @@ struct CameraScreen: View {
                 guard !Task.isCancelled else { return }
                 withAnimation(.easeOut(duration: 0.15)) { revealed = true }
                 #else
-                try? await Task.sleep(for: .milliseconds(500))
-                guard !Task.isCancelled else { return }
-                withAnimation(.easeOut(duration: 0.35)) { revealed = true }
+                var cue = CurtainCue()
+                let began = ContinuousClock.now
+                while !cue.lifts(turning: turn.isTurning, drawn: isDrawn(model.camera), waited: began.duration(to: .now)) {
+                    do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+                }
+                withAnimation(.easeOut(duration: 0.12)) { revealed = true }
                 #endif
             }
             #if LOCKSCREEN
@@ -201,18 +195,18 @@ struct CameraScreen: View {
                 if !mountedIDs.contains(missing) { mountedIDs = nearby }
                 await prepareSlide(to: missing, width: width)
             }
-            .task(id: nearby) {
-                // Let the swap finish moving before spending time building the next neighbour.
-                try? await Task.sleep(for: .milliseconds(450))
-                guard !Task.isCancelled else { return }
+            .task(id: awaited) {
+                guard revealed else { return }
+                // Let the curtain or the swap finish moving before spending time building the next neighbour. They
+                // are built one at a time, because each one holds up the finder of the camera in hand.
+                guard await rest(for: .milliseconds(450)) else { return }
+                mountedIDs = nearby.filter { mountedIDs.contains($0) || $0 == next.id }
+                guard await rest(for: .milliseconds(500)) else { return }
                 mountedIDs = nearby
                 // With the hand at rest, take the neighbours' pictures for the next swipe, lit as things are now.
-                try? await Task.sleep(for: .milliseconds(700))
-                guard !sliding, !Task.isCancelled else { return }
-                guard previous.id != current.id else { return }
+                guard await rest(for: .milliseconds(700)), previous.id != current.id else { return }
                 if previous.workshopRevision == nil { BodyStills.matched(previous.id) }
-                await Task.yield()
-                guard !sliding, !Task.isCancelled, next.id != previous.id else { return }
+                guard await rest(for: .milliseconds(50)), next.id != previous.id else { return }
                 if next.workshopRevision == nil { BodyStills.matched(next.id) }
             }
             .simultaneousGesture(
@@ -221,7 +215,7 @@ struct CameraScreen: View {
                 DragGesture(minimumDistance: 8, coordinateSpace: .named("cameraScreen"))
                     .onChanged { value in
                         // Not while a picture is being taken or a video is running: the camera cannot change then.
-                        guard next.id != current.id, !settling, model.canSwipeCamera,
+                        guard next.id != current.id, !settling, model.canBrowse,
                               !TurnGuard.recentlyTurning, !TurnGuard.isOnAControl(value.startLocation) else { return }
                         let dx = value.translation.width, dy = value.translation.height
                         // Only a clearly sideways drag picks the camera up; a press that wandered does not.
@@ -264,6 +258,10 @@ struct CameraScreen: View {
             case .cancelled: Task { await model.cancelPress(from: .hardware) }
             }
         })
+        #if !LOCKSCREEN
+        .background(TurnWatch(turn: turn))
+        .modifier(KeepsPhoneAwake(model: model))
+        #endif
         .coordinateSpace(.named("cameraScreen"))
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
@@ -303,7 +301,7 @@ struct CameraScreen: View {
             OrientationLock.set(OrientationLock.free)
             Task { await model.disappear() }
         }
-        .onChange(of: model.canSwipeCamera) { _, allowed in
+        .onChange(of: model.canBrowse) { _, allowed in
             if !allowed, sliding || dissolving { stopSliding() }
         }
         .onChange(of: scenePhase) { _, phase in
@@ -333,34 +331,120 @@ struct CameraScreen: View {
         }
         .onChange(of: model.status) { old, status in
             switch (old, status) {
-            case (.recording, _): Feedback.recordStop()
-            case (_, .recording): Feedback.recordStart()
+            case (.recording, _):
+                Feedback.recordStop()
+                if FilmTip.learned(from: filmingSince) { hasFilmed = true }
+                filmingSince = nil
+            case (_, .recording):
+                Feedback.recordStart()
+                filmingSince = .now
             #if LOCKSCREEN
             case (_, .saving): savedCount = 0
             case (.saving, .reviewing): Feedback.shutter()
             #else
             case (_, .saving): Feedback.shutter()
-            case (.saving, .reviewing) where !printsSeen:
-                // Never in the way: it shows after the picture is taken, and takes no touches.
-                Task {
-                    withAnimation(.spring(duration: 0.45, bounce: 0.25)) { pointing = true }
-                    try? await Task.sleep(for: .seconds(4))
-                    withAnimation(.easeOut(duration: 0.4)) { pointing = false }
+            case (.saving, .reviewing):
+                if !hasFilmed { picturesTaken += 1 }
+                // Never in the way: a tape shows after the picture is taken, and takes no touches.
+                if FilmTip.shows(after: picturesTaken, hasFilmed: hasFilmed) {
+                    showTape($filmTip, saying: "To film, hold the shutter")
+                } else {
+                    sayWhereItWent()
                 }
             #endif
             case (_, .failed): Feedback.error()
             default: break
             }
         }
+        #if !LOCKSCREEN
+        // A clip is not shown back as a picture is, so it says where it went as soon as it is safe.
+        .onChange(of: model.clipsSaved) { sayWhereItWent() }
+        #endif
         .onChange(of: model.camera.id, initial: true) { _, _ in Feedback.pickUp(model.camera) }
         // A second, firmer tap when a slow picture is safely taken: the hands can move again.
         .onChange(of: model.holdStill) { _, holding in
             if holding { UIAccessibility.post(notification: .announcement, argument: "Hold still") } else { Feedback.released() }
         }
-        .onChange(of: model.zoom) { _, _ in Feedback.zoom() }
+        .modifier(LensFeel(model: model))
         .onChange(of: model.timerRemaining) { _, remaining in
             if remaining != nil { Feedback.beep() }
         }
+    }
+
+    /// Words on tape along the bottom of the camera. They lie over it, so however wide they are they never push it aside.
+    private var tapes: some View {
+        Group {
+            #if LOCKSCREEN
+            if let lockedHint {
+                Text(lockedHint.uppercased())
+                    .modifier(Taped(tape: .red, size: 12, lean: 0.7))
+                    .allowsHitTesting(false)
+                    .onChange(of: lockedHint, initial: true) { _, text in
+                        UIAccessibility.post(notification: .announcement, argument: text)
+                    }
+            }
+            #else
+            if model.status == .permissionNeeded {
+                if revealed {
+                    Button("OPEN SETTINGS") { OrientationLock.openSettings() }
+                        .buttonStyle(LabelTape(tape: .red, size: 14, lean: 0.7))
+                        .accessibilityLabel("Open Settings")
+                }
+            } else if filmTip, !hasFilmed {
+                Text("HOLD THE SHUTTER TO FILM")
+                    .modifier(Taped(tape: .black, size: 12, lean: -0.8))
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .allowsHitTesting(false)
+            } else if pointing, !printsSeen {
+                Text("IT'S IN THE DRAWER  ·  OPEN THE PHONE")
+                    .modifier(Taped(tape: .red, size: 12, lean: 0.7))
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .allowsHitTesting(false)
+            } else if hinting, !knowsTheWay {
+                WayHint(showDrawer: !printsSeen && Device.hasHinge)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .allowsHitTesting(false)
+            }
+            #endif
+        }
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .padding(.bottom, 12)
+    }
+
+    #if !LOCKSCREEN
+    /// Whether the camera in hand is on the screen and drawn, not still being put together.
+    private func isDrawn(_ camera: CameraSpec) -> Bool {
+        camera.workshopRevision == nil ? BodyStills.hasDrawn(camera.id) : WorkshopBodyRenderer.cached(camera.id) != nil
+    }
+
+    /// Until the drawer has been opened with something in it.
+    private func sayWhereItWent() {
+        guard !printsSeen else { return }
+        if Device.hasHinge {
+            showTape($pointing, saying: "It's in the drawer. Open the phone.")
+        } else {
+            // Beside a real DRAWER label more red tape looks like another button. The label shows it itself.
+            UIAccessibility.post(notification: .announcement, argument: "It's in the drawer")
+        }
+    }
+
+    private func showTape(_ tape: Binding<Bool>, saying words: String) {
+        UIAccessibility.post(notification: .announcement, argument: words)
+        Task {
+            withAnimation(.spring(duration: 0.45, bounce: 0.25)) { tape.wrappedValue = true }
+            try? await Task.sleep(for: .seconds(4))
+            withAnimation(.easeOut(duration: 0.4)) { tape.wrappedValue = false }
+        }
+    }
+    #endif
+
+    /// Waits for a quiet moment to do something that would hold up the finder: never while a picture or a
+    /// video is being taken, the lens is moving, or a camera is being swapped. False if there is no longer any need.
+    private func rest(for pause: Duration) async -> Bool {
+        repeat {
+            do { try await Task.sleep(for: pause) } catch { return false }
+        } while model.handsFull || sliding
+        return true
     }
 
     private func restoreBrightness() {
@@ -427,7 +511,7 @@ struct CameraScreen: View {
         // provided one, honor the completed swipe on the live camera instead.
         guard !Task.isCancelled, sliding, let step = pendingStep else { return }
         let before = model.camera.id
-        if model.canSwipeCamera, model.finds.camera(after: before, by: step).id == id {
+        if model.canBrowse, model.finds.camera(after: before, by: step).id == id {
             model.step(step)
         }
         stopSliding()
@@ -436,7 +520,7 @@ struct CameraScreen: View {
 
     /// Slides the neighbouring camera fully into place, then makes it the one in hand.
     private func finish(_ offset: Int, width: CGFloat) {
-        guard model.canSwipeCamera else { stopSliding(); return }
+        guard model.canBrowse else { stopSliding(); return }
         let generation = slideGeneration
         let target = model.finds.camera(after: model.camera.id, by: offset)
         if !settling { model.prepareFinder(for: target) }
@@ -450,7 +534,7 @@ struct CameraScreen: View {
         } completion: {
             guard generation == slideGeneration, sliding, settling else { return }
             let before = model.camera.id
-            guard model.canSwipeCamera, model.finds.camera(after: before, by: offset).id == target.id else {
+            guard model.canBrowse, model.finds.camera(after: before, by: offset).id == target.id else {
                 stopSliding()
                 return
             }
@@ -478,6 +562,11 @@ struct CameraScreen: View {
         knowsTheWay = true
         withAnimation(.easeOut(duration: 0.25)) { hinting = false }
         Feedback.swap()
+        // The control VoiceOver was on has gone with the last camera. Said firmly, or the move to a new one talks over it.
+        let name = NSAttributedString(string: model.camera.name, attributes: [
+            .accessibilitySpeechAnnouncementPriority: UIAccessibilityPriority.high.rawValue,
+        ])
+        UIAccessibility.post(notification: .announcement, argument: name)
     }
 
     /// Give a newcomer a second chance after a pause. The task belongs to the
@@ -489,7 +578,7 @@ struct CameraScreen: View {
         for delay in [1.6, 18.0] {
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             guard !knowsTheWay else { return }
-            guard model.canSwipeCamera, !sliding, !pointing else { continue }
+            guard model.canBrowse, !sliding, !pointing, !filmTip else { continue }
             withAnimation(.spring(duration: 0.45, bounce: 0.25)) { hinting = true }
             do { try await Task.sleep(for: .seconds(8)) } catch { return }
             withAnimation(.easeOut(duration: 0.4)) { hinting = false }
@@ -499,12 +588,82 @@ struct CameraScreen: View {
     /// For assistive actions, which have no drag: slide the next camera in as a swipe would.
     private func swap(by offset: Int) {
         let next = model.finds.camera(after: model.camera.id, by: 1).id
-        guard model.canSwipeCamera, !settling, !tracking, screenWidth > 0, next != model.camera.id else { return }
+        guard model.canBrowse, !settling, !tracking, screenWidth > 0, next != model.camera.id else { return }
         beginSliding(previous: model.finds.camera(after: model.camera.id, by: -1).id, next: next)
         drag = offset > 0 ? -1 : 1
         finish(offset, width: screenWidth)
     }
 }
+
+/// The lens motor runs while somebody moves the zoom, and the end of its travel is felt.
+private struct LensFeel: ViewModifier {
+    let model: CameraModel
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: model.zoomMoves) { Feedback.zoom() }
+            .onChange(of: model.zoomStops) { Feedback.zoomStop() }
+    }
+}
+
+#if !LOCKSCREEN
+/// Whether the screen is part way through turning, which SwiftUI does not say: it reports the new shape at once.
+@MainActor final class ScreenTurning {
+    fileprivate(set) var isTurning = false
+}
+
+/// Keeps the phone from locking while it films, counts down or waits for the moment. Any use starts the wait again.
+private struct KeepsPhoneAwake: ViewModifier {
+    let model: CameraModel
+    @Environment(\.scenePhase) private var scenePhase
+
+    func body(content: Content) -> some View {
+        let awake = StayAwake(active: scenePhase == .active, status: model.status, counting: model.timerRemaining != nil)
+        // A restore keeps the same switch while it runs, so each says only what it wants for itself.
+        content
+            .task(id: "\(awake) \(StayAwake.use(of: model))") {
+                ScreenAwake.keep(awake != .no, for: .camera)
+                guard awake == .forAWhile else { return }
+                do { try await Task.sleep(for: StayAwake.framing) } catch { return }
+                ScreenAwake.keep(false, for: .camera)
+            }
+            .onDisappear { ScreenAwake.keep(false, for: .camera) }
+    }
+}
+
+private struct TurnWatch: UIViewControllerRepresentable {
+    let turn: ScreenTurning
+
+    func makeUIViewController(context: Context) -> Controller { Controller(turn: turn) }
+    func updateUIViewController(_ controller: Controller, context: Context) {}
+
+    final class Controller: UIViewController {
+        private let turn: ScreenTurning
+
+        init(turn: ScreenTurning) {
+            self.turn = turn
+            super.init(nibName: nil, bundle: nil)
+            view.isUserInteractionEnabled = false
+        }
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            // The camera can be put on the screen when the turn has already begun.
+            if let transitionCoordinator { follow(transitionCoordinator) }
+        }
+        override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {
+            super.viewWillTransition(to: size, with: coordinator)
+            follow(coordinator)
+        }
+
+        private func follow(_ coordinator: any UIViewControllerTransitionCoordinator) {
+            turn.isTurning = true
+            coordinator.animate(alongsideTransition: nil) { [turn] _ in turn.isTurning = false }
+        }
+    }
+}
+#endif
 
 /// Which body goes with which camera.
 @MainActor enum CameraBodies {
@@ -529,13 +688,18 @@ struct CameraScreen: View {
 private struct WayHint: View {
     let showDrawer: Bool
     var body: some View {
-        HStack(spacing: 10) {
-            Text("‹  SWIPE FOR ANOTHER CAMERA  ›").modifier(Taped(tape: .black, size: 12, lean: -0.8))
-            if showDrawer {
-                Text(Device.say(duo: "OPEN THE PHONE FOR YOUR PRINTS", phone: "TAP DRAWER FOR YOUR PRINTS", pad: "TAP DRAWER FOR YOUR PRINTS"))
-                    .modifier(Taped(tape: .red, size: 12, lean: 0.7))
-            }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) { words }
+            VStack(spacing: 6) { words }
         }
         .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var words: some View {
+        Text("‹  SWIPE FOR ANOTHER CAMERA  ›").modifier(Taped(tape: .black, size: 12, lean: -0.8))
+        if showDrawer {
+            Text("OPEN THE PHONE FOR YOUR PRINTS")
+                .modifier(Taped(tape: .red, size: 12, lean: 0.7))
+        }
     }
 }

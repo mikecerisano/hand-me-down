@@ -9,7 +9,7 @@ const Parts=(()=>{
   if(!model.flare)model={...model,format:"handmedown-workshop-5",flare:"Blue",streak:0,span:55}
  }
  let index=1,gesture=null,group='All',paint=0;
- let pointer=null,snap=true;
+ let pointer=null,snap=true,browsingLayouts=false;
  const lines={};
  function guides(coords={}){
   for(const axis of ["x","y"]){
@@ -23,6 +23,11 @@ const Parts=(()=>{
    line.style[axis==="x"?"left":"top"]=coords[axis]/(axis==="x"?12:7.9)+"%"
   }
  }
+ // Adding, removing or choosing a layout rebuilds the panel under the button that was pressed.
+ // Put the keyboard and VoiceOver somewhere useful instead of back at the top of the page.
+ const touch=matchMedia("(pointer:coarse)").matches;
+ function settle(target,text){target?.focus({preventScroll:true});say(text)}
+ function added(kind){settle(back,kind+" added. "+(touch?"Drag it into place.":"Use the arrow keys to place it."))}
  function credit(){
   const label=item("label",desk,"Made by (optional)","label");label.htmlFor="by";
   const name=item("input",desk);name.type="text";name.id="by";name.value=model.by||"";name.maxLength=64;
@@ -91,8 +96,9 @@ const Parts=(()=>{
   chooser.onchange=()=>select(Number(chooser.value));
   const remove=button(head,"Remove",()=>{
    if(["Finder","Shutter"].includes(parts()[index].kind))return;
+   const {kind}=parts()[index];
    snapshot();upgrade();model.parts=parts().filter((_,i)=>i!==index);
-   index=Math.max(0,index-1);controls();refresh()
+   index=Math.max(0,index-1);controls();refresh();settle($("partName"),kind+" removed")
   });remove.id="removePart";
   const row=item("label",desk,undefined,"row");item("span",row,"Part size");
   const slider=item("input",row);slider.type="range";slider.id="partSize";item("output",row).id="scaleRead";
@@ -118,7 +124,8 @@ const Parts=(()=>{
   for(const key of Object.keys(Layout.presets)){
    const arr=Layout.preset(key);
    const b=button(presets,key,()=>{
-    snapshot();latest();model.parts=arr;index=1;proof=false;controls();refresh()
+    snapshot();latest();model.parts=arr;index=1;proof=false;controls();refresh();
+    settle([...desk.querySelectorAll(".presets button")].find(b=>b.textContent===key),key+" layout in place")
    });
    const c=document.createElement("canvas");c.width=300;c.height=198;c.className="mini";b.prepend(c);
    swatchCanvas.push({canvas:c,key:"parts",v:arr})
@@ -140,7 +147,7 @@ const Parts=(()=>{
    const b=button(drawer,"+ "+kind,()=>{
     const next=Layout.add(parts(),kind);
     if(!next){say(parts().length===24?"Remove a part first. A camera can have up to 24 pieces.":"Make space by shrinking or removing a part first.");$("room").textContent=$("msg").textContent;return}
-    snapshot();latest();model.parts=next;index=next.length-1;proof=false;controls();refresh()
+    snapshot();latest();model.parts=next;index=next.length-1;proof=false;controls();refresh();added(kind)
    });
    b.dataset.group=Object.keys(groups).find(g=>groups[g].split(" ").includes(kind))||"Body";
    const c=document.createElement("canvas");c.width=210;c.height=114;c.previewPart=kind;b.prepend(c);
@@ -149,13 +156,14 @@ const Parts=(()=>{
   for(const b of filters.children)if(b.textContent!=="All")b.disabled=![...drawer.children].some(c=>c.dataset.group===b.textContent);
   filter([...filters.children].some(b=>b.textContent===group&&!b.disabled)?group:"All");
   function show(spares){
+    browsingLayouts=!spares;
     pressed(add,spares);pressed(templates,!spares);
     presets.hidden=explain.hidden=spares;drawer.hidden=filters.hidden=!spares;
     if(!spares&&image)for(const {canvas,v} of swatchCanvas)Surface(canvas,{...model,parts:v},$("photo"))
   }
-  show(true);
+  show(!browsingLayouts);
   item("p",desk,"","note").id="room";
-  item("p",desk,"Try the shutter in Camera view. The other buttons are for styling.","note");
+  item("p",desk,"Try the shutter in Camera view. Flash, zoom, REC and the other buttons work once the camera is on your phone.","note");
   outline()
  }
  function position(e){

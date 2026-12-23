@@ -60,13 +60,13 @@ struct SilverBrick3DBody: View {
                 return (alu, parts)
             }, controls: [
                 .shutter(part: "shutter", at: shutter, radius: 7.5, model: model),
-                Control("W", part: "wide", frame: wide) { model.zoom -= 0.5 },
-                Control("T", part: "tele", frame: tele) { model.zoom += 0.5 },
+                Control("W", part: "wide", frame: wide) {}.zooms(.wider, model),
+                Control("T", part: "tele", frame: tele) {}.zooms(.closer, model),
                 Control("Front camera", part: "key0", frame: keys[0]) { Task { await model.flipCamera() } },
                 Control("Review last picture", part: "key1", frame: keys[1]) { Task { await model.reviewLast() } },
                 Control("Date stamp", part: "key2", frame: keys[2]) { model.dateStampOn.toggle() },
                 Control("Self-timer", part: "key3", frame: keys[3]) { Task { await model.selfTimer(seconds: 10) } },
-                Control("Flash", frame: track.insetBy(dx: -4, dy: -3)) { model.flashOn.toggle() },
+                .flashSlide(track: track, touch: track.insetBy(dx: -4, dy: -3), model: model),
             ], poses: ["knob": model.flashOn ? knobOn : knobOff], flashPart: "knob") {
                 let navy = Color(red: 0.12, green: 0.16, blue: 0.32)
                 Mark.text("ARGENTA 2.0", at: pt(finder.housing.maxX + 20, 9), size: 4.2, u: u, weight: .heavy, color: navy)
@@ -326,7 +326,7 @@ struct Instant3DBody: View {
                 return (mint, parts)
             }, controls: [
                 .shutter(part: "shutter", at: shutter, radius: 12, model: model),
-                Control("Flash", frame: track.insetBy(dx: -5, dy: -4)) { model.flashOn.toggle() },
+                .flashSlide(track: track, touch: track.insetBy(dx: -5, dy: -4), model: model),
                 Control("Self-timer", part: "timer", at: timer, radius: 6) { Task { await model.selfTimer(seconds: 10) } },
                 Control("Front camera", part: "flip", at: flip, radius: 6) { Task { await model.flipCamera() } },
             ], poses: ["knob": model.flashOn ? knobOn : knobOff], flashPart: "knob") {
@@ -370,6 +370,7 @@ struct Handheld3DBody: View {
             // The thumbs fall half way between the screen and each end.
             let lx = max(17, bezel.minX / 2), rx = min(W - 17, (bezel.maxX + W) / 2)
             let pad = pt(lx, 55), arm: CGFloat = 8.6, thick: CGFloat = 5.6
+            let cross = CrossPad(centre: pad, reach: arm + 3, middle: 1.2)
             let a = pt(rx + 6.2, 49.5), b = pt(rx - 6.2, 57.5)
             let select = box(lx - 9.5, 80, 8, 3.4), start = box(lx + 1.5, 80, 8, 3.4)
             let eye = pt(hole.midX, hole.midY), eyeRadius = max(hole.width, hole.height) / 2 + 2.6
@@ -416,10 +417,11 @@ struct Handheld3DBody: View {
             }, controls: [
                 .shutter(part: "a", at: a, radius: 6.2, model: model),
                 Control("Review last picture", part: "b", at: b, radius: 6.2) { Task { await model.reviewLast() } },
-                Control("T", part: "pad-up", at: pt(pad.x, pad.y - arm + 2.6), radius: 3.6) { model.zoom += 0.5 },
-                Control("W", part: "pad-up", at: pt(pad.x, pad.y + arm - 2.6), radius: 3.6) { model.zoom -= 0.5 },
-                Control("Zoom out", part: "pad", at: pt(pad.x - arm + 2.6, pad.y), radius: 3.6) { model.zoom -= 0.5 },
-                Control("Zoom in", part: "pad", at: pt(pad.x + arm - 2.6, pad.y), radius: 3.6) { model.zoom += 0.5 },
+                cross.arm(.up, "T", part: "pad-up") {}.zooms(.closer, model),
+                cross.arm(.down, "W", part: "pad-up") {}.zooms(.wider, model),
+                // Left and right do the same again, and are said only once.
+                cross.arm(.left, "Zoom out", part: "pad") {}.zooms(.wider, model).silent,
+                cross.arm(.right, "Zoom in", part: "pad") {}.zooms(.closer, model).silent,
                 Control("Front camera", part: "select", frame: select.insetBy(dx: -1, dy: -2.5)) { Task { await model.flipCamera() } },
                 Control("Self-timer", part: "start", frame: start.insetBy(dx: -1, dy: -2.5)) { Task { await model.selfTimer(seconds: 10) } },
             ]) {
@@ -491,9 +493,9 @@ struct Camcorder3DBody: View {
                 return (body, parts)
             }, controls: [
                 .shutter(part: "shutter", at: photo, radius: 8.5, model: model),
-                Control("T", part: "tele", frame: tele) { model.zoom += 0.5 },
-                Control("W", part: "wide", frame: wide) { model.zoom -= 0.5 },
-                Control("Flash", part: "key0", frame: keys[0]) { model.flashOn.toggle() },
+                Control("T", part: "tele", frame: tele) {}.zooms(.closer, model),
+                Control("W", part: "wide", frame: wide) {}.zooms(.wider, model),
+                Control("Flash", part: "key0", frame: keys[0]) { model.toggleLight() },
                 Control("Date stamp", part: "key1", frame: keys[1]) { model.dateStampOn.toggle() },
                 Control("Review last picture", part: "key2", frame: keys[2]) { Task { await model.reviewLast() } },
                 Control("Self-timer", part: "key3", frame: keys[3]) { Task { await model.selfTimer(seconds: 10) } },

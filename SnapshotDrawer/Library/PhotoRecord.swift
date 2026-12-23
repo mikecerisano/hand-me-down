@@ -21,6 +21,12 @@ struct PhotoRecord: Codable, Identifiable, Equatable, Sendable {
     /// A recording can start before the drawer opens and finish saving afterwards.
     /// The original capture date still controls sorting, captions and exports.
     var arrivedAt: Date? = nil
+    /// When someone last wrote on this print, starred it or changed its picture. Two devices can both
+    /// back up a print, and the one that really changed it has the details worth restoring.
+    var editedAt: Date? = nil
+    /// Seconds from GMT where it was taken, so a date back goes on printing that day after a flight.
+    /// Nil for older prints and pictures from Photos, which are stamped with the day it is here.
+    var captureZone: Int? = nil
     /// Validated camera settings retained independently of the bag.
     var workshopData: Data? = nil
     /// Length in seconds for a video; nil for a photo.
@@ -74,6 +80,31 @@ struct PhotoRecord: Codable, Identifiable, Equatable, Sendable {
     var balanceBacklight: Bool? = nil
     var finderLight: FinderLight? = nil
 
+    /// Always later than the last change, even if the clock has gone back.
+    mutating func markEdited(at now: Date = .now) {
+        editedAt = max(now, (editedAt ?? .distantPast).addingTimeInterval(0.001))
+    }
+
+    /// The date to print on the picture. Reading it in the calendar here gives the day it was where the
+    /// picture was taken.
+    func stampDate(in calendar: Calendar = .current) -> Date {
+        guard let captureZone, captureZone != calendar.timeZone.secondsFromGMT(for: capturedAt),
+              let zone = TimeZone(secondsFromGMT: captureZone) else { return capturedAt }
+        var there = calendar
+        there.timeZone = zone
+        var day = there.dateComponents([.era, .year, .month, .day], from: capturedAt)
+        // Midday is the same day whatever the clocks do.
+        day.hour = 12
+        return calendar.date(from: day) ?? capturedAt
+    }
+
+    /// When it was taken, by the clock where it was taken, so the words on the paper agree with the stamp.
+    func taken(date: Date.FormatStyle.DateStyle, time: Date.FormatStyle.TimeStyle) -> String {
+        var style = Date.FormatStyle(date: date, time: time)
+        if let captureZone, let zone = TimeZone(secondsFromGMT: captureZone) { style.timeZone = zone }
+        return capturedAt.formatted(style)
+    }
+
     // The original survives an index rebuild even when its recorded length is lost.
     var isVideo: Bool { duration != nil || originalFilename.lowercased().hasSuffix(".mov") }
 
@@ -126,7 +157,7 @@ extension PhotoRecord {
         let bytes = id.uuid
         let seed = [bytes.0, bytes.1, bytes.2, bytes.3, bytes.4, bytes.5, bytes.6, bytes.7]
             .reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
-        var request = RenderRequest(flashFired: flashFired, dateStamp: dateStampOn ? capturedAt : nil, seed: seed, effect: edits?.effect ?? 0)
+        var request = RenderRequest(flashFired: flashFired, dateStamp: dateStampOn ? stampDate() : nil, seed: seed, effect: edits?.effect ?? 0)
         // A shape chosen at the bench wins over the camera's own: without this the Popprint stayed square
         // on screen whatever was picked, though the saved picture obeyed.
         request.keepsShape = edits?.aspect != nil
@@ -185,6 +216,18 @@ struct Edits: Codable, Equatable, Sendable {
 
     var isUntouched: Bool { self == Edits() }
 
+    /// The turn and the crop alone, with the light and the look's ruler at rest.
+    var framing: Edits {
+        var out = Edits()
+        out.quarterTurns = quarterTurns
+        out.straighten = straighten
+        out.aspect = aspect
+        out.zoom = zoom
+        out.centreX = centreX
+        out.centreY = centreY
+        return out
+    }
+
     /// The crop after the fingers have pinched and dragged the picture on the print. `shown` is the size the
     /// cropped picture is drawn at; `picture` is the whole (turned) picture. Dragging the picture one way
     /// brings in what lay the other way, and nothing can be pushed past the picture's edge.
@@ -207,6 +250,28 @@ struct Edits: Codable, Equatable, Sendable {
     func hasRoomToMove(in picture: CGSize) -> Bool {
         let rect = cropRect(in: picture)
         return rect.width < picture.width - 1 || rect.height < picture.height - 1
+    }
+
+    /// True if the crop is this shape, lying down or stood on end.
+    func isShaped(_ shape: Double) -> Bool {
+        guard let aspect, aspect > 0, shape > 0 else { return false }
+        return abs(max(aspect, 1 / aspect) - max(shape, 1 / shape)) < 0.0001
+    }
+
+    /// The way up a shape lands when it is picked: the picture's own way first,
+    /// then on its other side each time the same shape is picked again.
+    func nextAspect(_ shape: Double, picture: CGSize?) -> Double {
+        let long = max(shape, 1 / shape)
+        let upright: Bool
+        if isShaped(shape), let aspect {
+            upright = aspect > 1
+        } else if let picture {
+            let turned = !quarterTurns.isMultiple(of: 2)
+            upright = turned ? picture.width > picture.height : picture.height > picture.width
+        } else {
+            upright = false
+        }
+        return upright ? 1 / long : long
     }
 
     /// A restored original turns with the photo. Keep deliberate crops
@@ -272,5 +337,63 @@ struct Edits: Codable, Equatable, Sendable {
         return CGRect(x: min(x.rounded(), floor(size.width) - pixelsWide),
                       y: min(y.rounded(), floor(size.height) - pixelsHigh),
                       width: pixelsWide, height: pixelsHigh)
+    }
+}
+
+/// One small change to a crop, for anybody who does not pinch, drag and twist it.
+enum CropStep: CaseIterable, Sendable {
+    case closer, wider, left, right, up, down, tiltLeft, tiltRight
+
+    var name: String {
+        switch self {
+        case .closer: "Crop closer"
+        case .wider: "Crop wider"
+        case .left: "Show more on the left"
+        case .right: "Show more on the right"
+        case .up: "Show more at the top"
+        case .down: "Show more at the bottom"
+        case .tiltLeft: "Tilt left one degree"
+        case .tiltRight: "Tilt right one degree"
+        }
+    }
+}
+
+extension Edits {
+    /// The crop after one step, held to the picture's edges as the fingers' own crop is.
+    func stepped(_ step: CropStep, in picture: CGSize) -> Edits {
+        func gesture(pinch: Double = 1, x: Double = 0, y: Double = 0) -> Edits {
+            // The picture moves the other way from the view of it.
+            gestured(pinch: pinch, drag: CGSize(width: -x, height: -y), shown: CGSize(width: 1, height: 1), picture: picture)
+        }
+        func tilted(_ degrees: Double) -> Edits {
+            var after = self
+            after.twist(by: degrees)
+            return after
+        }
+        return switch step {
+        case .closer: gesture(pinch: 1.25)
+        case .wider: gesture(pinch: 0.8)
+        case .left: gesture(x: -0.1)
+        case .right: gesture(x: 0.1)
+        case .up: gesture(y: -0.1)
+        case .down: gesture(y: 0.1)
+        case .tiltLeft: tilted(-1)
+        case .tiltRight: tilted(1)
+        }
+    }
+
+    /// The crop in words, to be read aloud after a step.
+    func cropWords(in picture: CGSize) -> String {
+        var words = ["Zoom \(zoom.formatted(.number.precision(.fractionLength(0...1))))"]
+        let rect = cropRect(in: picture)
+        if picture.width > 0, picture.height > 0 {
+            let x = rect.midX / picture.width, y = rect.midY / picture.height
+            if x < 0.48 { words.append("left of centre") } else if x > 0.52 { words.append("right of centre") }
+            if y < 0.48 { words.append("above centre") } else if y > 0.52 { words.append("below centre") }
+        }
+        if straighten != 0 {
+            words.append("tilted \(abs(straighten).formatted(.number.precision(.fractionLength(0...1))))° \(straighten < 0 ? "left" : "right")")
+        }
+        return words.joined(separator: ", ")
     }
 }

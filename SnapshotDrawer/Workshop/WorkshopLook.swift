@@ -1,4 +1,5 @@
 import CoreImage
+import os
 
 extension WorkshopRecipe {
     /// Reuse the same quiet recordings as the corresponding built-in bodies.
@@ -23,12 +24,36 @@ extension WorkshopRecipe {
     }
 }
 
+/// Recipes already checked, by the camera's ID. The drawer asks about every handmade print each time it is
+/// laid out, and checking one means reading it three times over and hashing it.
+enum HandmadeRecipes {
+    private struct Kept: Sendable {
+        let data: Data
+        /// Nil when the print's data turned out not to be that camera.
+        let recipe: WorkshopRecipe?
+    }
+    private static let kept = OSAllocatedUnfairLock(initialState: [String: Kept]())
+
+    static func recipe(cameraID: String, data: Data) -> WorkshopRecipe? {
+        if let known = kept.withLock({ $0[cameraID] }), known.data == data { return known.recipe }
+        var recipe: WorkshopRecipe?
+        if let revision = try? RecipeRevision(data), cameraID == "workshop." + revision.id {
+            recipe = try? WorkshopRecipe(json: revision.data)
+        }
+        let found = Kept(data: data, recipe: recipe)
+        kept.withLock { all in
+            if all.count >= 256 { all.removeAll() }
+            all[cameraID] = found
+        }
+        return recipe
+    }
+}
+
 // A print owns its recipe. The mutable bag is never consulted to render it.
 extension PhotoRecord {
     var handmade: WorkshopRecipe? {
-        guard cameraID.hasPrefix("workshop."), let workshopData,
-              let rev = try? RecipeRevision(workshopData), cameraID == "workshop." + rev.id else { return nil }
-        return try? WorkshopRecipe(json: rev.data)
+        guard cameraID.hasPrefix("workshop."), let workshopData else { return nil }
+        return HandmadeRecipes.recipe(cameraID: cameraID, data: workshopData)
     }
 
     var handmadeSpec: CameraSpec? {
@@ -124,27 +149,6 @@ struct WorkshopLook: Look {
                                    bitmapInfo:CGBitmapInfo(rawValue:CGImageAlphaInfo.noneSkipLast.rawValue),
                                    provider:provider,decode:nil,shouldInterpolate:false,intent:.defaultIntent) else {return nil}
         return output
-    }
-}
-
-import CoreTransferable
-import UniformTypeIdentifiers
-
-// A print can give its camera back even when the bag no longer has it.
-// Only the approved field set travels. Never export the surrounding PhotoRecord.
-struct CameraRecipeFile: Transferable {
-    private let revision: RecipeRevision
-
-    init?(_ record: PhotoRecord) {
-        guard let data = record.workshopData,
-              let revision = try? RecipeRevision(data),
-              record.cameraID == "workshop." + revision.id else { return nil }
-        self.revision = revision
-    }
-
-    static var transferRepresentation: some TransferRepresentation {
-        DataRepresentation(exportedContentType: .json) { item in item.revision.data }
-            .suggestedFileName { "HandMeDown-Camera-\($0.revision.id.prefix(8)).json" }
     }
 }
 

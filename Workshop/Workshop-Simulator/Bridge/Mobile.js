@@ -7,10 +7,23 @@ const test=button(document.querySelector("header .actions"),"Try",()=>shootCamer
 test.id="testCamera";$("addBag").before(test);
 $("submitDesign").onclick=()=>{if(!blocked())requestReview(model)};
 let locked=false;
-function finishLive(review,saveFailed=false){
+// A picture and a link. A bare recipe file opens nothing on the phone it is sent to.
+let handing=false;
+async function shareCamera(){
+ if(handing||blocked())return;
+ if(model.format.endsWith("-2"))return $("proofs").click();
+ let recipe,communityID;
+ try{const p=Recipe.check(model);recipe=JSON.stringify(p);({communityID}=window.benchSource?.(p)||{})}
+ catch(e){say(e.message);return}
+ handing=true;say("Getting your camera ready…");
+ try{await post("share",{recipe,...(communityID&&{communityID})});say("")}
+ catch{say("Couldn’t share this camera. Try Save recipe instead.")}
+ finally{handing=false}
+}
+function finishLive(added,saveFailed=false){
  test.focus({preventScroll:true});
- if(saveFailed)say("Your last photo didn’t save. Tap Try to take it again.");
- if(review)requestReview(model)
+ if(added)window.bagChanged?.(model);
+ if(saveFailed)say("Your last photo didn’t save. Tap Try to take it again.")
 }
 function tileFor(p){
  // Always use the sample as the tiny finder. Never cache someone's personal photo.
@@ -22,7 +35,7 @@ function tileFor(p){
  Surface(tile,p,finder);
  return tile.toDataURL("image/png").split(",")[1]
 }
-async function bootMobile(recipe,mode,resume=false,gallery=false){
+async function bootMobile(recipe,mode,resume=false,gallery=false,origin=""){
  let timer;
  const opening=$("opening");
  const main=document.querySelector("main"),head=document.querySelector("header");
@@ -30,6 +43,8 @@ async function bootMobile(recipe,mode,resume=false,gallery=false){
  try{
    if(recipe){
      model=Recipe.check(JSON.parse(recipe));
+     if(resume)window.benchResumed?.(model,origin);
+     else window.benchOpened?.(model);
      if(!resume){
        opening.querySelector("span").textContent="Opening camera…";
        await shootCamera()

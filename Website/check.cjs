@@ -43,7 +43,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve,ms));
       for(const path of width===1360?guide:[guide[0]]){
         await visit(path);
         assert.equal(await page.$eval('link[rel=canonical]',e=>e.href),'https://handmedown.camera'+path);
-        assert.equal(await page.$eval('.joinBeta',e=>e.href),'https://testflight.apple.com/join/16udURQ9');
+        assert.equal(await page.$eval('.joinBeta',e=>e.href),require('./invitation.cjs'));
         assert(await page.evaluate(()=>[...document.querySelectorAll('article img')].every(i=>i.complete&&i.naturalWidth)));
       }
       await visit('/community/');
@@ -55,10 +55,20 @@ const wait = ms => new Promise(resolve => setTimeout(resolve,ms));
       for(const path of width===1360?cameras:[cameras[0]]) {
         await visit(path);
         const expected=await page.$eval('h1',el=>el.textContent);
+        // The beta comes first, before the link that needs the app.
+        assert(await page.$eval('.takeHome',el=>el.querySelector('a').matches('.joinBeta')));
+        assert.equal(await page.$eval('.scan',el=>el.offsetWidth>0),width===1360);
+        assert.equal(await page.$eval('.openCamera',el=>el.offsetWidth>0),width!==1360);
+        if(width===1360&&path===cameras[0]){
+          // Half a computer screen has no room for the code, and still can't follow the app link.
+          await page.setViewport({width:800,height:880});
+          assert.deepEqual(await page.$$eval('.scan,.openCamera,.onDesk',els=>els.filter(el=>el.offsetWidth).map(el=>el.className)),['onDesk']);
+          await page.setViewport({width,height,hasTouch:false,isMobile:false});
+        }
         const recipe=await page.$eval('a[download]',el=>el.href);
         const data=await (await fetch(recipe)).json();
         assert.equal(data.name,expected);
-        await Promise.all([page.waitForNavigation(), page.click('.make')]);
+        await Promise.all([page.waitForNavigation(), page.click('.tryWorkshop')]);
         await page.waitForFunction(name=>typeof image!=='undefined'&&image&&source&&model.name===name,{},expected);
         assert.deepEqual(await page.evaluate(()=>JSON.parse(json())),data);
       }

@@ -112,3 +112,5 @@
 #handoff.fromLink #receiveTools,#handoff.fromLink .filters{display:none}
 #handoff.fromLink #parcel{margin-top:4px}
 #handoff.fromLink #loadTransfer{margin-top:18px}
+#openInApp{display:flex;align-items:center;justify-content:center;min-height:44px;margin-top:18px;padding:9px;border-radius:9px;font-weight:700;font-size:15px;text-decoration:none;color:white;background:var(--rust)}
+#handoff #openInApp[href]+#loadTransfer[id]{margin-top:9px;color:var(--green);background:#e4eae0}

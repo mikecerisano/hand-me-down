@@ -23,6 +23,8 @@ const Roll=(()=>{
   }
   let active=null;
   function current(run){return active===run&&dialog.open}
+  // The app develops the final print. Until it arrives, show the editor's own.
+  const finished=entry=>entry.print??entry.web;
   function present(run){
     if(!current(run))return;
     const entry=run.entries[run.index];
@@ -31,19 +33,18 @@ const Roll=(()=>{
     $("rollHint").textContent=entry.tip;
     $("rollStatus").textContent=entry.status;
     $("rollStatus").classList.toggle("warn",!!entry.warn);
-    const actual=run.mode===2&&!entry.swift?1:run.mode;
     modes.forEach((mode,i)=>{
-      pressed(mode,actual===i);
-      mode.disabled=!entry.web||(i===2&&!entry.swift)
+      pressed(mode,run.mode===i);
+      mode.disabled=!entry.web
     });
-    $("saveProof").disabled=run.saving||!entry.web||actual===0;
-    $("saveProof").textContent=run.saving?"Saving…":actual===2?"Save Swift print":"Save print";
+    $("saveProof").disabled=run.saving||!entry.web||run.mode===0;
+    $("saveProof").textContent=run.saving?"Saving…":"Save print";
     $("paperProof").hidden=!entry.web;
     $("emptyProof").hidden=!!entry.web;
     $("emptyProof").textContent=entry.error?"Couldn’t load this photo.":"Developing…";
     if(!entry.web)return;
-    const {base,web,swift}=entry;
-    const pixels=[base.pixels.data,web,swift][actual];
+    const {base}=entry;
+    const pixels=run.mode===0?base.pixels.data:finished(entry);
     if(canvas.width!==base.w||canvas.height!==base.h){canvas.width=base.w;canvas.height=base.h}
     ctx.putImageData(new ImageData(pixels,base.w,base.h),0,0)
   }
@@ -73,7 +74,7 @@ const Roll=(()=>{
       temp.getContext("2d").putImageData(new ImageData(entry.web,base.w,base.h),0,0);
       thumb.getContext("2d").drawImage(temp,0,0,thumb.width,thumb.height);
       temp.width=temp.height=1;
-      entry.status=native?"Checking the Swift print…":"Browser print · "+base.w+" × "+base.h;
+      entry.status=native?"Developing…":"";
     }catch{
       entry.error=true;entry.base=null;entry.warn=true;
       entry.status="Try another scene or reopen the roll."
@@ -95,16 +96,10 @@ const Roll=(()=>{
         const data=entry.base.pixels.data;
         const reply=await native.postMessage({action:"render",recipe:run.json,bytes:b64(data)});
         if(!current(run))return;
-        entry.swift=unpack(reply,data.length);
-        let count=0,peak=0;
-        for(let j=0;j<data.length;j++){
-          const d=Math.abs(entry.web[j]-entry.swift[j]);
-          if(d){count++;peak=Math.max(peak,d)}
-        }
-        entry.warn=count>0;
-        entry.status=count?count.toLocaleString()+" channel differences. Largest gap "+peak+" / 255.":"Swift and Workshop match exactly.";
+        entry.print=unpack(reply,data.length);
+        entry.status=""
       }catch{
-        entry.warn=true;entry.status="Swift check failed. Showing the browser print."
+        entry.status="This is a quick preview. The real print may look a touch different."
       }
       if(run.entries[run.index]===entry)present(run)
     }
@@ -120,14 +115,14 @@ const Roll=(()=>{
     const entries=samples.map(e=>({...e}));
     if($("cat").hidden)entries[0].base=source;
     else entries.unshift({name:"Your photo",base:source,tip:"Only your settings are included in a saved recipe."});
-    const run={recipe,json:JSON.stringify(recipe),entries,index:0,mode:native?2:1,saving:false};
+    const run={recipe,json:JSON.stringify(recipe),entries,index:0,mode:1,saving:false};
     active=run;
     $("rollHeading").textContent=recipe.name;
     $("rollSignature").textContent=recipe.name;
     $("saveNote").textContent="";
     $("strip").replaceChildren();
     for(const [i,entry] of entries.entries()){
-      entry.status="Preparing the print…";
+      entry.status="";
       entry.button=button($("strip"),entry.name,()=>select(run,i));
       const thumb=document.createElement("canvas");
       thumb.setAttribute("aria-hidden","true");
@@ -141,7 +136,7 @@ const Roll=(()=>{
     if(!run||run.saving||run.mode===0)return;
     const e=run.entries[run.index];
     if(!e.web)return;
-    const pixels=run.mode===2&&e.swift?e.swift:e.web;
+    const pixels=finished(e);
     const title=slug(run.recipe.name)+"-"+slug(e.name);
     run.saving=true;present(run);
     try{
@@ -152,10 +147,9 @@ const Roll=(()=>{
         const a=document.createElement("a");
         a.download=title+".png";a.href=canvas.toDataURL("image/png");a.click()
       }
-    }catch{if(current(run))$("saveNote").textContent="Couldn’t save the print. Try a new name."}
+    }catch{if(current(run))$("saveNote").textContent="Couldn’t save that print. Try again."}
     finally{run.saving=false;present(run)}
   };
-  modes[2].hidden=!native;
   modes.forEach((b,i)=>b.onclick=()=>{
     if(!active)return;
     active.mode=i;present(active)

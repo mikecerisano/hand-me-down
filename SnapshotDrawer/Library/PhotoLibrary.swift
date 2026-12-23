@@ -22,17 +22,25 @@ actor PhotoLibrary {
     private var originals: URL { directory.appending(path: "Originals") }
     private var indexURL: URL { directory.appending(path: "index.json") }
 
-    init(directory: URL, personalDrawer: Bool = false) {
+    /// `readsLater` leaves the index for whoever asks first, on this actor and off the main thread.
+    init(directory: URL, personalDrawer: Bool = false, readsLater: Bool = false) {
         self.personalDrawer = personalDrawer
         self.directory = directory
+        guard !readsLater else {
+            records = []
+            pending = []
+            indexAvailable = false
+            return
+        }
         let loaded = try? Self.load(from: directory)
         self.records = loaded?.records ?? []
         self.pending = loaded?.pending ?? []
         self.indexAvailable = loaded != nil
     }
 
+    /// Made before the camera can start, so it must not hold that up by reading thousands of prints.
     static func shared() -> PhotoLibrary {
-        PhotoLibrary(directory: URL.applicationSupportDirectory.appending(path: "Library"), personalDrawer: true)
+        PhotoLibrary(directory: URL.applicationSupportDirectory.appending(path: "Library"), personalDrawer: true, readsLater: true)
     }
 
     /// Debug launches with -library get a private drawer and thumbnail cache.
@@ -86,7 +94,11 @@ actor PhotoLibrary {
                                  flashFired: flashFired, dateStampOn: dateStampOn,
                                  originalFilename: "\(id.uuidString).\(fileExtension)")
         // A photo brought in from Photos still lands on its original day.
-        if !imported { record.arrivedAt = .now }
+        // Where it was taken is only known for a shot, so only a shot keeps its own time zone.
+        if !imported {
+            record.arrivedAt = .now
+            record.captureZone = TimeZone.current.secondsFromGMT(for: capturedAt)
+        }
         record.edits = edits
         record.captureAspect = edits?.aspect
         record.captureDateStamp = dateStampOn
@@ -156,6 +168,12 @@ actor PhotoLibrary {
             _ = try storeCapture(incoming) { target in
                 if !hasBytes { try copyOriginal(record.id, from: source, to: target) }
             }
+            #if !LOCKSCREEN
+            // The Lock Screen camera keeps its own counts and loses them. It is the same camera, so it wears here.
+            if personalDrawer, let camera = Wear.taken(in: [incoming]).keys.first {
+                Task { @MainActor in Wear.tookPicture(with: camera) }
+            }
+            #endif
             return true
         } catch {
             throw LibraryError.writeFailed
@@ -364,6 +382,7 @@ actor PhotoLibrary {
         return Self.hasOriginal(at: url)
     }
 
+    /// With no length to go by, it only lets go of the file, which is looked at again later and never thrown away here.
     func finishMovie(at url: URL, duration: Double) throws {
         guard let ticket = activeMovies.removeValue(forKey: url), duration.isFinite, duration > 0,
               Self.hasOriginal(at: url) else { throw LibraryError.writeFailed }
@@ -419,7 +438,8 @@ actor PhotoLibrary {
     /// Called on foreground, on the expiry timer, and before a snapshot. A
     /// committed journal is retried before examining either side of a move.
     /// One damaged entry is counted and left alone. It never hides the others.
-    func binSnapshot(now: Date = .now) throws -> (prints: [DeletedPrint], changes: [DrawerChange], unreadable: Int) {
+    /// Without a date it goes by the phone's clock, once that can be believed.
+    func binSnapshot(now given: Date? = nil) throws -> (prints: [DeletedPrint], changes: [DrawerChange], unreadable: Int) {
         try ensureIndexAvailable()
         let blocked = try Self.retryRemovals(in: directory)
         var unreadable = blocked.filter { files.fileExists(atPath: originals.appending(component: $0).path) }.count
@@ -428,6 +448,8 @@ actor PhotoLibrary {
         catch CocoaError.fileReadNoSuchFile { return ([], [], unreadable) }
         var prints = [DeletedPrint]()
         var changes = [DrawerChange]()
+        let now = given ?? .now
+        let believed = given != nil || urls.isEmpty || trustsClock(now: now)
         let live = Set(records.map(\.id))
         for url in urls where url.pathExtension == "json" {
             guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent),
@@ -441,7 +463,7 @@ actor PhotoLibrary {
             // An active record always wins over a stale deletion receipt.
             if live.contains(id), change.action != .recovered {
                 change = change.changing(to: .recovered, at: now)
-            } else if change.action == .deleted, now >= change.expiry {
+            } else if change.action == .deleted, believed, now >= change.expiry {
                 change = change.purging
             }
             if change != receipt.change {
@@ -457,6 +479,20 @@ actor PhotoLibrary {
             changes.append(change)
         }
         return (prints.sorted { $0.change.time > $1.change.time }, changes.sorted { $0.asset < $1.asset }, unreadable)
+    }
+
+    /// Whether the date can be believed enough to throw a print away for good. It can't for a day
+    /// after a leap forward, such as someone moving the date on for a game.
+    func trustsClock(now: Date = .now, uptime: TimeInterval = BinClock.uptime) -> Bool {
+        let url = directory.appending(path: "BinClock.json")
+        var clock: BinClock
+        do { clock = try JSONDecoder().decode(BinClock.self, from: Data(contentsOf: url)) }
+        catch CocoaError.fileReadNoSuchFile { clock = BinClock(seen: now, uptime: uptime) }
+        catch is DecodingError { clock = BinClock(seen: now, uptime: uptime, doubted: now) }
+        catch { return false }
+        let trusted = clock.trusts(now, uptime: uptime)
+        try? JSONEncoder().encode(clock).write(to: url, options: .atomic)
+        return trusted
     }
 
     private var lostFolder: URL { directory.appending(path: "RecentlyDeleted/Lost") }
@@ -479,31 +515,51 @@ actor PhotoLibrary {
         return lost
     }
 
-    func recentlyDeleted(now: Date = .now) throws -> [DeletedPrint] {
+    func recentlyDeleted(now: Date? = nil) throws -> [DeletedPrint] {
         try binSnapshot(now: now).prints
     }
 
     /// Use deletion generations so an old selection cannot purge a print that
     /// was recovered and deleted again while the sheet was open.
-    func resolveDeleted(_ selected: [DrawerChange], permanently: Bool, now: Date = .now) async throws {
-        let pending = try recentlyDeleted(now: now).filter { selected.contains($0.change) }
+    func resolveDeleted(_ selected: [DrawerChange], permanently: Bool, now given: Date? = nil) async throws {
+        let now = given ?? .now
+        let pending = try recentlyDeleted(now: given).filter { selected.contains($0.change) }
         guard pending.count == selected.count else { throw LibraryError.writeFailed }
         defer { notifyListeners() }
-        for item in pending {
-            if permanently {
+        if permanently {
+            for item in pending {
                 // Another choice may have been made while an earlier item was being read.
                 guard try BinReceipt.read(directory, id: item.id)?.change == item.change else { throw LibraryError.writeFailed }
                 let receipt = BinReceipt(change: item.change.purging, record: nil)
                 try receipt.write(directory)
                 try files.removeItem(at: item.url)
-            } else {
+            }
+            return
+        }
+        // Put every file back first, each with its own recovery marker, then write the index once for
+        // all of them. Writing it for each print made a large PUT BACK take minutes.
+        var back = [DeletedPrint]()
+        var failure: (any Error)?
+        for item in pending {
+            do {
                 guard try await Self.hex(Self.digestAway(item.url)) == item.change.digest,
                       try BinReceipt.read(directory, id: item.id)?.change == item.change,
                       try await restoreMissing(item.record, from: item.url, recovering: true)
                 else { throw LibraryError.writeFailed }
-                try BinReceipt(change: item.change.changing(to: .recovered, at: now), record: nil).write(directory)
+                back.append(item)
+            } catch {
+                failure = error
+                break
             }
         }
+        if !back.isEmpty { try? saveIndex(records) }
+        let live = Set(records.map(\.id))
+        for item in back where live.contains(item.id) {
+            // It may have been deleted again meanwhile. That is the newer choice.
+            guard try BinReceipt.read(directory, id: item.id)?.change == item.change else { continue }
+            try BinReceipt(change: item.change.changing(to: .recovered, at: now), record: nil).write(directory)
+        }
+        if let failure { throw failure }
     }
 
     private static func hex(_ digest: Data) -> String {
@@ -540,20 +596,55 @@ actor PhotoLibrary {
     /// Merge a verified file into a missing slot only. Never replace a local edit,
     /// reuse a path from the manifest, or export a restore as a new capture.
     /// A print still in the bin stays there. The caller decides about one deleted for good.
+    /// `recovering` is one of a batch from the bin, whose caller writes the index once at the end.
     func restoreMissing(_ record: PhotoRecord, from source: URL, recovering: Bool = false, known: Bool = false) async throws -> Bool {
         try ensureIndexAvailable()
         if !recovering, try deletion(of: record.id)?.action == .deleted { return false }
         if let existing = records.first(where: { $0.id == record.id }) {
-            return try await repair(existing, from: source, known: known)
+            let repaired = try await repair(existing, from: source, known: known)
+            return try restoreDetails(record) || repaired
         }
         let name = record.id.uuidString + "." + source.pathExtension.lowercased()
         let url = originals.appending(component: name)
         guard !files.fileExists(atPath: url.path), Self.hasOriginal(at: source) else { throw LibraryError.writeFailed }
         let restored = record.restored(filename: name)
-        _ = try storeCapture(restored) { target in
+        _ = try storeCapture(restored, indexing: !recovering) { target in
             try files.moveItem(at: source, to: target)
         }
         return true
+    }
+
+    /// A drawer rebuilt without its index knows its originals but not their camera, edits or
+    /// writing. Give those back. The caller has checked that the backup holds the same original.
+    func restoreDetails(_ backup: PhotoRecord) throws -> Bool {
+        try ensureIndexAvailable()
+        guard let existing = records.first(where: { $0.id == backup.id }),
+              Self.filling(existing, from: backup) != existing else { return false }
+        try addFacts(backup.id) { $0 = Self.filling($0, from: backup) }
+        return true
+    }
+
+    /// The backup's details under anything changed since the rebuild. A print that still
+    /// knows its camera is returned as it is.
+    static func filling(_ current: PhotoRecord, from backup: PhotoRecord) -> PhotoRecord {
+        guard current.id == backup.id, current.cameraID == "unknown", backup.cameraID != "unknown" else { return current }
+        var filled = backup.restored(filename: current.originalFilename, arrived: current.arrivedAt)
+        var bare = current
+        bare.lookID = "unknown"
+        bare.edits = nil
+        filled.applyEdits(current.edits, from: bare, choosing: current.lookID)
+        if !current.dateStampOn { filled.dateStampOn = false }
+        filled.caption = current.caption ?? backup.caption
+        filled.captionHidden = current.captionHidden ?? backup.captionHidden
+        if current.finish != nil || current.finishSeed != nil {
+            filled.finish = current.finish
+            filled.finishSeed = current.finishSeed
+        }
+        filled.starred = current.starred ?? backup.starred
+        filled.tidyKept = current.tidyKept ?? backup.tidyKept
+        filled.peopleCount = current.peopleCount ?? backup.peopleCount
+        filled.editedAt = [current.editedAt, backup.editedAt].compactMap { $0 }.max()
+        return filled
     }
 
     /// Put verified bytes back under a print whose own original is missing, empty
@@ -589,7 +680,7 @@ actor PhotoLibrary {
 
     /// Write the small record first. A crash before the atomic write or move leaves no
     /// original to recover. Afterwards both the bytes and their settings are on disk.
-    private func storeCapture(_ record: PhotoRecord, write: (URL) throws -> Void) throws -> PhotoRecord {
+    private func storeCapture(_ record: PhotoRecord, indexing: Bool = true, write: (URL) throws -> Void) throws -> PhotoRecord {
         let marker = pendingURL(record.id)
         do {
             try files.createDirectory(at: originals, withIntermediateDirectories: true)
@@ -608,6 +699,7 @@ actor PhotoLibrary {
         }
         records.append(record)
         pending.insert(record.id)
+        guard indexing else { return record }
         // A failed index rewrite can be retried. Never discard a finished photo or movie.
         try? saveIndex(records)
         notifyListeners()
@@ -619,6 +711,7 @@ actor PhotoLibrary {
     func update(_ edited: PhotoRecord, from before: PhotoRecord) throws {
         guard before.id == edited.id else { throw LibraryError.writeFailed }
         try addFacts(edited.id) { current in
+            let earlier = current
             if edited.lookID != before.lookID || edited.edits != before.edits {
                 current.applyEdits(edited.edits, from: before, choosing: edited.lookID)
             }
@@ -636,6 +729,7 @@ actor PhotoLibrary {
                 current.caption = edited.caption
                 if current.caption == nil && current.memoryTitle == nil { current.memoryComplete = nil }
             }
+            if current != earlier { current.markEdited() }
         }
     }
 
@@ -745,6 +839,7 @@ actor PhotoLibrary {
     /// Photos can keep reading a video after the viewer has closed. Reserve its
     /// original until the caller actually finishes, even across drawer instances.
     func withExport<T: Sendable>(of id: UUID, _ perform: @Sendable (URL) async -> T) async throws -> T {
+        try ensureIndexAvailable()
         guard let record = records.first(where: { $0.id == id }) else { throw LibraryError.writeFailed }
         guard exporting.insert(id).inserted else { throw LibraryError.exportInProgress }
         defer { exporting.remove(id) }
@@ -849,7 +944,10 @@ actor PhotoLibrary {
     func setStars(_ ids: Set<UUID>, to value: Bool) throws {
         try ensureIndexAvailable()
         var changed = records
-        for index in changed.indices where ids.contains(changed[index].id) { changed[index].starred = value }
+        for index in changed.indices where ids.contains(changed[index].id) && changed[index].starred != value {
+            changed[index].starred = value
+            changed[index].markEdited()
+        }
         guard changed != records else { return }
         try saveIndex(changed)
         records = changed

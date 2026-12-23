@@ -90,9 +90,12 @@
     add(text,'h1',p.name);
     add(text,'p',caption(p));
     add(text,'p',CameraGallery.caption(row),'counts');
-    link(text,'Try in Workshop',editor(p),'make');
-    link(text,'Open in HandMeDown','handmedown://camera/'+id,'download');
-    const file=link(text,'Download camera recipe','data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(p)),'download');
+    text.append($('takeHome').content.cloneNode(true));
+    $('betaLink').hidden=true; // The same button now sits beside the camera.
+    text.querySelector('.openCamera').href='handmedown://camera/'+id;
+    text.querySelector('.tryWorkshop').href=editor(p);
+    const file=text.querySelector('.recipeFile');
+    file.href='data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(p));
     file.download=id+'.json';
     file.addEventListener('click',()=>{
       // Never delay or cancel the actual file transfer for a counter.
@@ -100,9 +103,13 @@
         headers:{'Content-Type':'application/json'},
         body:JSON.stringify({action:'activity',id,kind:'downloads'})}).catch(()=>{});
     });
-    add(text,'p',p.stock ? 'Requires a version of HandMeDown with Darkroom support.' : p.grainStyle
-      ? 'Update to the latest HandMeDown beta to use this grain in the app.'
-      : 'Older betas can’t open camera links. Download the recipe and choose Workshop → Transfer → Receive in the app.','instructions');
+    // An older beta can come to the front and still not know these, so say it in the open.
+    const needsLatest=Boolean(p.stock||p.grainStyle);
+    text.querySelector('.needsLatest').hidden=!needsLatest;
+    text.querySelector('.instructions').textContent=(needsLatest
+      ? 'You can also add the recipe by hand once the app is up to date. In'
+      : 'On an older beta, camera links won’t open. Download the recipe instead. In')
+      +' the app, open the print drawer, then choose Camera Bag (just Bag on a narrow screen) → + Workshop → Files → Transfer → Receive.';
     action(text,'Report this camera',async button=>{
       if(!confirm('Flag this camera for another review?'))return;
       await api({action:'report',id});

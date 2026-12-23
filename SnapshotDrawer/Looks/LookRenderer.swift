@@ -80,9 +80,31 @@ struct LookRenderer: Sendable {
         return development.matchingFinder(image)
     }
 
+    /// The finished picture of a print, at the size it is saved.
+    func print(of record: PhotoRecord, originalAt url: URL) throws -> CGImage {
+        try finished(originalAt: url, look: record.printLook, request: record.renderRequest, edits: record.edits)
+    }
+
+    /// The same piece of the picture as a print shows, as the phone saw it: turned and cropped alike, with no
+    /// look and no change of light. `shape` is the finished print's, which its camera may have trimmed further.
+    func asShot(_ record: PhotoRecord, originalAt url: URL, shape: Double, longEdge: CGFloat) throws -> CGImage {
+        let edits = (record.printLook as? WorkshopLook)?.applyingGate(record.edits) ?? record.edits ?? Edits()
+        let framing = edits.framing
+        let needed = longEdge * CGFloat(framing.zoom) * (framing.aspect == nil ? 1 : 1.4)
+        var picture = Self.apply(framing, to: try develop(originalAt: url, longEdge: needed))
+        if shape.isFinite, shape > 0 {
+            // A camera trims what the crop left about its middle.
+            var gate = Edits()
+            gate.aspect = shape
+            picture = Self.apply(gate, to: picture)
+        }
+        if max(picture.extent.width, picture.extent.height) > longEdge { picture = Self.resize(picture, longEdge: longEdge) }
+        guard let image = Self.context.createCGImage(picture, from: picture.extent.integral) else { throw RenderError.renderFailed }
+        return image
+    }
+
     func jpeg(of record: PhotoRecord, originalAt url: URL) throws -> Data {
-        let image = try finished(originalAt: url, look: record.printLook,
-                                 request: record.renderRequest, edits: record.edits)
+        let image = try print(of: record, originalAt: url)
         guard let data = Self.context.jpegRepresentation(of: CIImage(cgImage: image),
                                                          colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!, options: [:]) else {
             throw RenderError.renderFailed

@@ -23,6 +23,15 @@ const Parts=(()=>{
    line.style[axis==="x"?"left":"top"]=coords[axis]/(axis==="x"?12:7.9)+"%"
   }
  }
+ // Adding, removing or choosing a layout rebuilds the panel under the button that was pressed.
+ // Put the keyboard and VoiceOver somewhere useful instead of back at the top of the page.
+ const touch=matchMedia("(pointer:coarse)").matches;
+ function settle(target,text){target?.focus({preventScroll:true});say(text)}
+ function added(kind){settle(back,kind+" added. "+(touch?"Drag it into place.":"Use the arrow keys to place it."))}
+ // Small taps in the hand while a part is moved. Only the app can make them.
+ function feel(kind){
+  try{window.webkit?.messageHandlers?.workshop?.postMessage({action:"feel",kind})?.catch?.(()=>{})}catch{}
+ }
  function credit(identity){
   const label=item("label",identity,"Made by (optional)","label");label.htmlFor="by";
   const name=item("input",identity);name.type="text";name.id="by";name.value=model.by||"";name.maxLength=64;
@@ -97,8 +106,11 @@ const Parts=(()=>{
   chooser.onchange=()=>select(Number(chooser.value));
   const remove=button(head,"Remove",()=>{
    if(["Finder","Shutter"].includes(parts()[index].kind))return;
+   const {kind}=parts()[index];
    snapshot();upgrade();model.parts=parts().filter((_,i)=>i!==index);
-   index=Math.max(0,index-1);controls();refresh()
+   index=Math.max(0,index-1);controls();refresh();
+   // Focusing a chooser opens its menu on a phone, and the next tap would only put that away.
+   settle(touch?back:$("partName"),kind+" removed")
   });remove.id="removePart";
   const row=item("label",selected,undefined,"row");item("span",row,"Part size");
   const slider=item("input",row);slider.type="range";slider.id="partSize";item("output",row).id="scaleRead";
@@ -117,6 +129,7 @@ const Parts=(()=>{
      const p=parts()[index],x=p.x,y=p.y;
      apply(Layout.move(parts(),index,x+8*dx,y+8*dy,p.size));outline();
      const next=parts()[index];
+     if(next.x===x&&next.y===y)feel("blocked");
      say(next.x===x&&next.y===y?"No more room":next.kind+" at "+next.x+", "+next.y)
     });
     move.setAttribute("aria-label","Move selected part "+title)
@@ -135,7 +148,8 @@ const Parts=(()=>{
   for(const key of Object.keys(Layout.presets)){
    const arr=Layout.preset(key);
    const b=button(presets,key,()=>{
-    snapshot();latest();model.parts=arr;index=1;proof=false;controls();refresh()
+    snapshot();latest();model.parts=arr;index=1;proof=false;controls();refresh();
+    settle([...desk.querySelectorAll(".presets button")].find(b=>b.textContent===key),key+" layout in place")
    });
    const c=document.createElement("canvas");c.width=300;c.height=198;c.className="mini";b.prepend(c);
    swatchCanvas.push({canvas:c,key:"parts",v:arr})
@@ -157,7 +171,8 @@ const Parts=(()=>{
    const b=button(drawer,"+ "+kind,()=>{
     const next=Layout.add(parts(),kind);
     if(!next){say(parts().length===24?"Remove a part first. A camera can have up to 24 pieces.":"Make space by shrinking or removing a part first.");$("room").textContent=$("msg").textContent;return}
-    snapshot();latest();model.parts=next;index=next.length-1;proof=false;activeTools.set("Parts","Selected");controls();refresh();Phone.top()
+    snapshot();latest();model.parts=next;index=next.length-1;proof=false;activeTools.set("Parts","Selected");controls();refresh();Phone.top();
+    feel("placed");added(kind)
    });
    b.dataset.group=Object.keys(groups).find(g=>groups[g].split(" ").includes(kind))||"Body";
    const c=document.createElement("canvas");c.width=210;c.height=114;c.previewPart=kind;b.prepend(c);
@@ -166,7 +181,7 @@ const Parts=(()=>{
   for(const b of filters.children)if(b.textContent!=="All")b.disabled=![...drawer.children].some(c=>c.dataset.group===b.textContent);
   filter([...filters.children].some(b=>b.textContent===group&&!b.disabled)?group:"All");
   item("p",spares,"","note").id="room";
-  item("p",spares,"W zooms out and T zooms in. Choose one flash switch or bulb. The mode dial and REC are decorative.","note");
+  item("p",spares,"W zooms out and T zooms in. Choose one flash switch or bulb. REC films once the camera is in your bag. The mode dial is just for looks.","note");
   outline()
  }
  function position(e){
@@ -186,7 +201,8 @@ const Parts=(()=>{
   e.preventDefault();back.focus({preventScroll:true});
   back.setPointerCapture(e.pointerId);pointer=e.pointerId;
   select(hit);
-  gesture={list:parts(),start:pt,saved:false}
+  gesture={list:parts(),start:pt,saved:false};
+  feel("lift")
  });
  back.addEventListener("pointermove",e=>{
   if(e.pointerId!==pointer||!active()||!gesture)return;
@@ -197,11 +213,19 @@ const Parts=(()=>{
   gesture.dragging=true;
   const tolerance=snap&&!e.altKey?Math.min(14,5*units):0;
   const result=Layout.align(list,index,p.x+dx,p.y+dy,tolerance,gesture.guides);
+  const before=gesture.guides||{};
   guides(gesture.guides=result.guides);
-  apply(result.next)
+  apply(result.next);
+  // One tap when a new guide takes hold, not for every pixel it is held.
+  if(["x","y"].some(axis=>result.guides[axis]!=null&&result.guides[axis]!==before[axis]))feel("snap");
+  // And one when the part stops while the finger goes on. It has to come free before it can stop again.
+  const now=result.next[index],away=Math.hypot(now.x-p.x-dx,now.y-p.y-dy);
+  if(!gesture.stuck&&away>40){gesture.stuck=true;feel("blocked")}
+  else if(away<20)gesture.stuck=false
  });
  function end(e){
   if(e.pointerId!==pointer)return;
+  if(gesture?.saved)feel("placed");
   pointer=null;gesture=null;guides();Phone.center(parts()[index])
  }
  for(const type of ["pointerup","pointercancel","lostpointercapture"])back.addEventListener(type,end);

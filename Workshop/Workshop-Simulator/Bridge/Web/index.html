@@ -62,7 +62,7 @@
 <aside>
 <h2 id="rollLabel"></h2><p class="note" id="rollHint"></p>
 <div id="strip" role="group" aria-label="Sample scenes"></div>
-<div id="engines" role="group" aria-label="Print source"><button>Original</button><button>Workshop</button><button>Swift</button></div>
+<div id="engines" role="group" aria-label="Print source"><button>Original</button><button>My look</button></div>
 <p id="rollStatus" class="note" role="status"></p>
 <button id="saveProof" disabled>Save print</button><p role="status" id="saveNote"></p>
 </aside></div></dialog>
@@ -81,13 +81,13 @@
   <div class="filters"><button id="outbound">Send</button><button id="inbound">Receive</button></div>
   <div id="receiveTools" hidden>
     <button id="browseRecipe">Choose recipe file</button>
-    <textarea id="incoming" placeholder="Or paste a recipe here" aria-label="Paste camera recipe" spellcheck="false" maxlength="8193"></textarea>
+    <textarea id="incoming" placeholder="Or paste a link or recipe here" aria-label="Paste camera link or recipe" spellcheck="false" maxlength="12000"></textarea>
   </div>
   <figure id="parcel" hidden><div class="mat"><canvas id="parcelCamera" width="660" height="435"></canvas></div>
     <figcaption><strong id="parcelName"></strong><span id="parcelInfo"></span></figcaption>
   </figure>
   <div id="sendTools">
-    <p>On your phone, open Workshop and choose Files → Transfer → Receive. The recipe carries your camera name, credit and settings. Photos stay here.</p>
+    <p>Share camera sends a picture and a link that opens it. You can also save the recipe and choose it under Transfer → Receive on another device. Both carry the name, credit and settings. Your photos stay here.</p>
     <div class="actions"><button id="shareFile">Share file</button><button id="downloadFile">Save file</button><button id="copyText">Copy recipe</button><button id="copyLink" hidden>Copy link</button></div>
     <textarea id="manualCopy" aria-label="Copy selected text" readonly hidden></textarea>
   </div>

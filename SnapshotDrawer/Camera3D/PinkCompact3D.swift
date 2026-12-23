@@ -19,6 +19,8 @@ struct PinkCompact3DBody: View {
             let cx = (bezel.maxX + W - 8) / 2
             // Kept clear of the bottom edge and the screen's rounded corners.
             let dial = CGPoint(x: cx, y: 33.5), pad = CGPoint(x: cx, y: 68.5), arm = 7.6
+            // Everything on the round pad but the button in the middle of it.
+            let fourWay = CrossPad(centre: pad, reach: 11.3, middle: 4.2)
             let menu = CGPoint(x: cx - 9.5, y: 51.5), home = CGPoint(x: cx + 9.5, y: 51.5)
             let trash = CGPoint(x: cx, y: 87)
             let shutter = CGPoint(x: W - 12, y: 10.5)
@@ -59,15 +61,15 @@ struct PinkCompact3DBody: View {
                 return (pink, parts)
             }, controls: [
                 .shutter(part: "shutter", at: shutter, radius: 6, model: model),
-                Control("W", part: "wide", frame: wide) { model.zoom -= 0.5 },
-                Control("T", part: "tele", frame: tele) { model.zoom += 0.5 },
+                Control("W", part: "wide", frame: wide) {}.zooms(.wider, model),
+                Control("T", part: "tele", frame: tele) {}.zooms(.closer, model),
                 Control("Framing lines", part: "menu", at: menu, radius: 4.5) { model.showsGrid.toggle() },
                 Control("Reset settings", part: "home", at: home, radius: 4.5) { Task { await model.resetSettings() } },
-                Control("Flash", part: "pad", at: CGPoint(x: pad.x, y: pad.y - arm), radius: 4.2) { model.flashOn.toggle() },
-                Control("Date stamp", part: "pad", at: CGPoint(x: pad.x, y: pad.y + arm), radius: 4.2) { model.dateStampOn.toggle() },
-                Control("Review last picture", part: "pad", at: CGPoint(x: pad.x - arm, y: pad.y), radius: 4.2) { Task { await model.reviewLast() } },
-                Control("Self-timer", part: "pad", at: CGPoint(x: pad.x + arm, y: pad.y), radius: 4.2) { Task { await model.selfTimer(seconds: 10) } },
-                Control("Screen readouts", part: "ok", at: pad, radius: 4.2) { model.showsReadouts.toggle() },
+                fourWay.arm(.up, "Flash", part: "pad") { model.flashOn.toggle() },
+                fourWay.arm(.down, "Date stamp", part: "pad") { model.dateStampOn.toggle() },
+                fourWay.arm(.left, "Review last picture", part: "pad") { Task { await model.reviewLast() } },
+                fourWay.arm(.right, "Self-timer", part: "pad") { Task { await model.selfTimer(seconds: 10) } },
+                fourWay.centreButton("Screen readouts", part: "ok") { model.showsReadouts.toggle() },
                 Control("Front camera", part: "trash", at: trash, radius: 4.5) { Task { await model.flipCamera() } },
                 .dial("Mode dial", part: "dial-face", at: dial, radius: 11.3),
             ]) {

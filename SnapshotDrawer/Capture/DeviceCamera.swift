@@ -26,12 +26,27 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
     private var front = false
     private var configured = false
     private var sessionRequested = false
+    /// Whether the last interruption came from another app sharing the screen.
+    private var crowded = false
+    /// Where the lens was as the last change of side began.
+    private var zoomLeft: CGFloat?
     private var inFlight: [Int64: PhotoDelegate] = [:]
 
     /// Rotation that makes the picture upright in the landscape the phone is held in.
     private let rotationAngle: CGFloat
     /// Set on an iPad, which is held every way up. Nil leaves the fixed turn above.
     private var turn: ScreenTurn?
+
+    /// Set on a phone that does not fold, whose front lens is mounted the other way up from the Duo's.
+    private var hingeless = false
+
+    func hinged(_ has: Bool) async {
+        _ = try? await onQueue {
+            guard self.hingeless == has else { return }
+            self.hingeless = !has
+            if self.configured { self.orientConnections() }
+        }
+    }
 
     func turned(to orientation: ScreenTurn) async {
         _ = try? await onQueue {
@@ -60,11 +75,13 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
 
     func setFront(_ wanted: Bool) async throws {
         try await onQueue {
+            self.zoomLeft = self.device?.videoZoomFactor
             guard self.configured, wanted != self.front else { return }
             guard let camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: wanted ? .front : .back) else {
                 throw DeviceCameraError.noCamera
             }
             let input = try AVCaptureDeviceInput(device: camera)
+            self.lampOut()
             self.session.beginConfiguration()
             defer { self.session.commitConfiguration() }
             if let old = self.videoInput { self.session.removeInput(old) }
@@ -101,7 +118,7 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
     }
 
     func startAudio() async -> Bool {
-        // Never ask here: a question appearing while the shutter is held freezes the shot. It is asked at first launch.
+        // Never ask here: a question appearing while the shutter is held freezes the shot. It is asked over the live finder.
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return false }
         return (try? await onQueue {
             guard self.audioInput == nil, let microphone = AVCaptureDevice.default(for: .audio) else { return self.audioInput != nil }
@@ -149,16 +166,28 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
         await AVCaptureDevice.requestAccess(for: .video) ? .allowed : .denied
     }
 
-    func askForEverythingElse() async {
-        // The camera on the lock screen may not put questions to anyone: they are asked in the app.
+    func isAnswered(_ question: CameraQuestion) async -> Bool {
         #if LOCKSCREEN
-        return
+        return true
         #else
-        if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
-            _ = await AVCaptureDevice.requestAccess(for: .audio)
+        switch question {
+        case .microphone: return AVCaptureDevice.authorizationStatus(for: .audio) != .notDetermined
+        case .location: return await MainActor.run { PrintLocation.shared.answered }
         }
-        await MainActor.run { PrintLocation.shared.request() }
+        #endif
+    }
+
+    func ask(_ question: CameraQuestion) async {
+        // The camera on the lock screen may not put questions to anyone: they are asked in the app.
         // Photos is asked for when a print is first saved there, not before the first picture.
+        #if !LOCKSCREEN
+        switch question {
+        case .microphone:
+            guard AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined else { return }
+            _ = await AVCaptureDevice.requestAccess(for: .audio)
+        case .location:
+            await MainActor.run { PrintLocation.shared.request() }
+        }
         #endif
     }
 
@@ -185,7 +214,18 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
         let center = NotificationCenter.default
         return center.publisher(for: AVCaptureSession.wasInterruptedNotification, object: session)
             .merge(with: center.publisher(for: AVCaptureSession.runtimeErrorNotification, object: session))
-            .sink { _ in handler() }
+            .sink { [weak self] note in
+                if note.name == AVCaptureSession.wasInterruptedNotification {
+                    let reason = note.userInfo?[AVCaptureSessionInterruptionReasonKey] as? Int
+                    let crowded = reason == AVCaptureSession.InterruptionReason.videoDeviceNotAvailableWithMultipleForegroundApps.rawValue
+                    self?.queue.async { [weak self] in self?.crowded = crowded }
+                }
+                handler()
+            }
+    }
+
+    var needsFullScreen: Bool {
+        get async { (try? await onQueue { self.crowded && self.session.isInterrupted }) ?? false }
     }
 
     func observeResumption(_ handler: @escaping @Sendable () -> Void) -> AnyCancellable {
@@ -206,10 +246,12 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
     func stop() async {
         try? await onQueue {
             self.sessionRequested = false
+            self.lampOut()
             self.horizonObservation = nil
             self.coordinator = nil
             self.horizonTurn = nil
-            if self.session.isRunning { self.session.stopRunning() }
+            // An interrupted session is not running, but starts itself again afterwards unless it is told to stop.
+            if self.session.isRunning || self.session.isInterrupted { self.session.stopRunning() }
         }
     }
 
@@ -247,6 +289,15 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
         }
     }
 
+    var zoomReach: CGFloat {
+        get async { (try? await onQueue { min(4, self.device?.maxAvailableVideoZoomFactor ?? 4) }) ?? 4 }
+    }
+
+    /// Where the lens was as `setFront` was last asked for, even if it was still moving.
+    func zoomLeftBehind() async -> CGFloat? {
+        try? await onQueue { self.zoomLeft }
+    }
+
     func setZoom(_ factor: CGFloat) async {
         _ = try? await applyZoom(factor)
     }
@@ -261,6 +312,79 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
             device.videoZoomFactor = min(limit, max(minimum, factor))
             return device.videoZoomFactor
         }
+    }
+
+    /// Lights the phone's lamp to film by, or puts it out. False if there is no lamp on this side, or the
+    /// phone is too hot to light it.
+    func setLamp(_ on: Bool) async -> Bool {
+        (try? await onQueue {
+            guard on else { self.lampOut(); return true }
+            guard self.sessionRequested, self.session.isRunning, !self.front, let device = self.device,
+                  device.hasTorch, device.isTorchAvailable, device.isTorchModeSupported(.on) else { return false }
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+            // Enough for a room, short of the glare and heat of full power.
+            try device.setTorchModeOn(level: 0.6)
+            return true
+        }) ?? false
+    }
+
+    /// Called only on the camera's queue.
+    private func lampOut() {
+        guard let device, device.hasTorch, device.torchMode != .off, (try? device.lockForConfiguration()) != nil else { return }
+        device.torchMode = .off
+        device.unlockForConfiguration()
+    }
+
+    // These three only join the camera's queue, so a press, a lift and a shutter keep the order they came in.
+
+    /// Runs the lens to `factor`, doubling or halving `rate` times a second. With no rate it goes straight there.
+    func moveLens(to factor: CGFloat, rate: Double?) {
+        queue.async {
+            guard let device = self.device, (try? device.lockForConfiguration()) != nil else { return }
+            defer { device.unlockForConfiguration() }
+            let minimum = max(1, device.minAvailableVideoZoomFactor)
+            let target = min(min(4, device.maxAvailableVideoZoomFactor), max(minimum, factor))
+            if let rate {
+                device.ramp(toVideoZoomFactor: target, withRate: Float(rate))
+            } else {
+                // Setting it also ends any move under way.
+                device.videoZoomFactor = target
+            }
+        }
+    }
+
+    /// Lets a moving lens slow to a stop where it is.
+    func easeLens() {
+        queue.async {
+            guard let device = self.device, device.isRampingVideoZoom,
+                  (try? device.lockForConfiguration()) != nil else { return }
+            defer { device.unlockForConfiguration() }
+            device.cancelVideoZoomRamp()
+        }
+    }
+
+    struct LensPosition: Sendable {
+        let zoom: CGFloat
+        let moving: Bool
+    }
+
+    /// Where the lens is now. Nil if there is no lens to ask.
+    func lensPosition() async -> LensPosition? {
+        try? await onQueue {
+            self.device.map { LensPosition(zoom: $0.videoZoomFactor, moving: $0.isRampingVideoZoom) }
+        }
+    }
+
+    /// Where the lens comes to rest, once it has. Longer than any lens takes to slow down, but not for ever:
+    /// a session stopped under it may never say so.
+    func settledLens() async -> CGFloat? {
+        for _ in 0..<200 {
+            guard let lens = await lensPosition() else { return nil }
+            if !lens.moving { return lens.zoom }
+            do { try await Task.sleep(for: .milliseconds(30)) } catch { return nil }
+        }
+        return nil
     }
 
     func capture(flash: Bool) async throws -> CapturedOriginal {
@@ -360,6 +484,8 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
         session.beginConfiguration()
         defer { session.commitConfiguration() }
         session.sessionPreset = .photo
+        // Where an iPad allows it, keep the camera running beside another app.
+        if session.isMultitaskingCameraAccessSupported { session.isMultitaskingCameraAccessEnabled = true }
         guard session.canAddInput(input), session.canAddOutput(photoOutput), session.canAddOutput(videoOutput) else {
             throw DeviceCameraError.cannotConfigure
         }
@@ -408,7 +534,8 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
 
     /// The phone UI stays landscape even when the photographer turns it.
     /// Sample the active lens once per shutter, before delivery can be delayed.
-    /// Leave the live stream, movies, Workshop Try and rotating iPad UI alone.
+    /// Leave the live stream, Workshop Try and rotating iPad UI alone. A movie keeps
+    /// the finder's frames and is turned in its file instead (see `finderPose`).
     private func prepareStill() -> FinderPose {
         let live = videoOutput.connection(with: .video)
         var pose = FinderPose(mirrored: live?.isVideoMirrored == true)
@@ -421,6 +548,19 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
         }
         pose.clockwiseTurns = Int(((photo.videoRotationAngle - live.videoRotationAngle) / 90).rounded())
         return pose
+    }
+
+    func finderPose() async -> FinderPose {
+        (try? await onQueue {
+            let live = self.videoOutput.connection(with: .video)
+            var pose = FinderPose(mirrored: live?.isVideoMirrored == true)
+            // An iPad's frames are already upright.
+            guard !self.workshopCapture, self.turn == nil, let coordinator = self.coordinator, let live else { return pose }
+            let angle = Self.quarterTurn(coordinator.videoRotationAngleForHorizonLevelCapture, previous: self.horizonTurn)
+            self.horizonTurn = angle
+            pose.clockwiseTurns = Int(((angle - live.videoRotationAngle) / 90).rounded())
+            return pose
+        }) ?? FinderPose()
     }
 
     /// Turns pictures upright for the way the phone is held, and mirrors the live view of the front camera
@@ -455,6 +595,10 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
             case .landscapeLeft: angle = front ? 0 : 180
             case .upsideDown: angle = 270
             }
+        } else if !workshopCapture, hingeless, let device {
+            // The screen is held landscape-right. Each lens knows what it needs for that.
+            angle = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
+                .videoRotationAngleRelative(toDeviceOrientation: .landscapeRight)
         }
         for connection in [photoOutput.connection(with: .video), videoOutput.connection(with: .video)].compactMap({ $0 })
         where connection.isVideoRotationAngleSupported(angle) {

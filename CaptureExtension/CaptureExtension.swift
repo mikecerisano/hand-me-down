@@ -31,8 +31,16 @@ private struct LockScreenCamera: View {
     @State private var drawer = LockScreenDrawer()
     @State private var opening = false
 
+    /// A Duo's is said in full once it is open. Anything else has a label beside the camera, as in the app.
+    private var offersDrawer: Bool {
+        hingeKnown && drawer.isOffered(hasHinge: Device.hasHinge, saved: model?.frameCount ?? 0)
+    }
+
+    /// Room for that label at the ends of the camera. An iPad never has a hinge, so it need not wait to know.
+    private var ends: CGFloat { Device.isPad || (hingeKnown && !Device.hasHinge) ? 108 : 0 }
+
     private var canOpen: Bool {
-        guard drawer.inside, phase == .active, !opening, let model else { return false }
+        guard offersDrawer, phase == .active, !opening, let model else { return false }
         return !model.captureInProgress
     }
 
@@ -65,7 +73,7 @@ private struct LockScreenCamera: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let layout = LockedCameraLayout(in: geometry.size)
+            let layout = LockedCameraLayout(in: geometry.size, ends: ends)
             let upright = layout.upright
             ZStack {
                 Color.black
@@ -85,7 +93,7 @@ private struct LockScreenCamera: View {
                     LockedCameraPlaceholder().rotationEffect(.degrees(upright ? 90 : 0))
                 }
                 if let still {
-                    let long = max(geometry.size.width, geometry.size.height), short = min(geometry.size.width, geometry.size.height)
+                    let long = max(geometry.size.width, geometry.size.height) - ends * 2, short = min(geometry.size.width, geometry.size.height)
                     let shape = still.size.width / max(1, still.size.height)
                     let width = min(long, short * shape)
                     Image(uiImage: still).resizable()
@@ -99,13 +107,30 @@ private struct LockScreenCamera: View {
         }
         .ignoresSafeArea()
         .overlay(alignment: .top) {
-            if drawer.inside, let model {
+            if offersDrawer, drawer.inside, let model {
                 Button(model.captureInProgress ? "Finish capture to unlock" : "Unlock for drawer") {
                     openDrawer()
                 }
                 .buttonStyle(LabelTape(tape: .red, size: 14, minimumHitHeight: 44))
                 .disabled(!canOpen)
                 .padding(.top, 6)
+            }
+        }
+        .overlay {
+            if offersDrawer, !drawer.inside {
+                GeometryReader { box in
+                    // It turns with the camera. The end by the top of the phone is the camera's left, away from the shutter.
+                    let upright = box.size.height > box.size.width
+                    Button("DRAWER ›") { openDrawer() }
+                        .buttonStyle(LabelTape(tape: .red, size: 12, lean: -0.8, minimumHitHeight: 44))
+                        .fixedSize()
+                        .dynamicTypeSize(...DynamicTypeSize.large)
+                        .accessibilityLabel("Unlock for drawer")
+                        .disabled(!canOpen)
+                        .rotationEffect(.degrees(upright ? 90 : 0))
+                        .frame(width: upright ? 44 : 84, height: upright ? 84 : 44)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: upright ? .top : .leading)
+                }
             }
         }
         // Changing screens can coincide with a hardware shutter release.
@@ -122,6 +147,7 @@ private struct LockScreenCamera: View {
                     drawer.observe(reading)
                     if reading != .absent || !hingeKnown { Device.hasHinge = reading != .absent }
                     hingeKnown = true
+                    model?.hinged(Device.hasHinge)
                 }
             }
         }
@@ -151,6 +177,7 @@ private struct LockScreenCamera: View {
             guard !Task.isCancelled, !hingeKnown else { return }
             Device.hasHinge = false
             hingeKnown = true
+            model?.hinged(false)
         }
     }
 
@@ -187,6 +214,7 @@ private struct LockScreenCamera: View {
             CameraDefaults.shared.reload()
             let library = PhotoLibrary(directory: session.sessionContentURL.appending(path: "Library"))
             model = CameraModel(camera: DeviceCamera(), library: library, lockedCapture: true)
+            if hingeKnown { model?.hinged(Device.hasHinge) }
             showHandedStill()
         }
     }

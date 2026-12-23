@@ -70,6 +70,37 @@ struct DrawerChange: Codable, Equatable, Sendable {
     }
 }
 
+/// What the phone's clock said the last time the bin was looked at. Expiry deletes for good, so a date
+/// that has leapt ahead of the time that really passed has to hold for another day first.
+struct BinClock: Codable, Equatable, Sendable {
+    var seen: Date
+    var uptime: TimeInterval
+    /// When the date was last seen to have leapt.
+    var doubted: Date? = nil
+
+    /// Seconds since the phone was started, asleep or not. Changing the date leaves it alone.
+    static var uptime: TimeInterval { TimeInterval(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000 }
+
+    mutating func trusts(_ now: Date, uptime running: TimeInterval) -> Bool {
+        let day: TimeInterval = 86_400
+        let ran = running - uptime
+        let restarted = ran < 0
+        let leapt = now.timeIntervalSince(seen) - max(0, ran) > day
+        seen = now
+        uptime = running
+        // After a restart nobody can say how long the phone was off. Waiting once is enough.
+        if leapt, !restarted || doubted == nil {
+            doubted = now
+            return false
+        }
+        guard let since = doubted else { return true }
+        // The date has held for a day, or has been put back.
+        guard abs(now.timeIntervalSince(since)) >= day else { return false }
+        doubted = nil
+        return true
+    }
+}
+
 struct DeletedPrint: Sendable, Identifiable {
     let record: PhotoRecord
     let change: DrawerChange

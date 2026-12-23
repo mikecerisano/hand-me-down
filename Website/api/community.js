@@ -2,6 +2,7 @@
 // exact version read. The browser and app only ever receive projections.
 const {get, put, BlobPreconditionFailedError} = require('@vercel/blob');
 const {randomBytes, createHash, createHmac} = require('node:crypto');
+const {isIP} = require('node:net');
 const Recipe = require('../public/workshop/recipe.js');
 const catalogue = 'workshop/catalogue-v1.json';
 // Keep the original bucket in the sum. New events spread across eight
@@ -51,7 +52,22 @@ function recipeOf(input) {
 // Activity is best effort. A busy counter must never prevent a review or install.
 // Count at most one of each action per camera and network per UTC day. The
 // daily tag is specific to one action and design, never a reusable visitor ID.
-const address=req=>String(req.headers['x-vercel-forwarded-for']||req.headers['x-real-ip']||req.socket.remoteAddress);
+// A home IPv6 connection can change address at will inside its own /64, so
+// every limit and daily count treats that whole block as one network.
+function network(ip,groups=4){
+  const plain=ip.split('%')[0];
+  if(isIP(plain)!==6)return plain;
+  const [head,tail='']=new URL('http://['+plain+']').hostname.slice(1,-1).split('::');
+  const start=head?head.split(':'):[],end=tail?tail.split(':'):[];
+  const full=[...start,...Array(8-start.length-end.length).fill('0'),...end];
+  if(full.slice(0,6).join(':')==='0:0:0:0:0:ffff'){ // IPv4 written as IPv6
+    const [a,b]=full.slice(6).map(h=>parseInt(h,16));
+    return [a>>8,a&255,b>>8,b&255].join('.');
+  }
+  return full.slice(0,groups).join(':')+'::/'+groups*16;
+}
+const client=req=>String(req.headers['x-vercel-forwarded-for']||req.headers['x-real-ip']||req.socket.remoteAddress);
+const address=req=>network(client(req));
 async function count(req,b){
   if(!['adds','downloads'].includes(b.kind)||typeof b.id!=='string'||!/^c-[a-f0-9]{20}$/.test(b.id))invalid();
   const {data}=await read();
@@ -178,12 +194,19 @@ async function moderate(b,req) {
     return {value:receipt(item)};
   });
 }
-function throttle(req,data,now){
-  const ip=address(req);
-  const bucket=createHmac('sha256', process.env.WORKSHOP_ADMIN_HASH).update(String(ip)).digest('hex').slice(0,24);
+// Reports keep their own allowance, so a flood of designs can't hold one back.
+// Some connections hold thousands of /64 blocks. The /48 is a second, wider cap.
+function throttle(req,data,now,kind='submit'){
+  const hash=text=>createHmac('sha256',process.env.WORKSHOP_ADMIN_HASH).update(text).digest('hex').slice(0,24);
+  const bucket=hash(address(req)), wide=network(client(req),3), site=wide===address(req)?undefined:hash(wide);
   data.rates=data.rates.filter(r=>r.at>now-3600000);
-  if(data.rates.length>=80||data.rates.filter(r=>r.bucket===bucket).length>=6)limit();
-  data.rates.push({at:now,bucket});
+  const recent=data.rates.filter(r=>(r.kind||'submit')===kind);
+  if(recent.length>=80||recent.filter(r=>r.bucket===bucket).length>=6||
+     (site&&recent.filter(r=>r.site===site).length>=20)){
+    if(kind==='report')error(429,'Too many reports right now. Please try again later or email support.');
+    limit();
+  }
+  data.rates.push({at:now,bucket,...(site&&{site}),...(kind!=='submit'&&{kind})});
 }
 async function handle(req){
   if(req.method==='GET'){
@@ -202,7 +225,7 @@ async function handle(req){
     const r=data.items.find(i=>i.state==='approved'&&i.id===b.id);
     if(!r)error(404,'Camera unavailable.');
     if(r.reported)return {unchanged:true,value:{reported:true}};
-    throttle(req,data,Date.now());
+    throttle(req,data,Date.now(),'report');
     r.reported=true;
     return {value:{reported:true}};
   });

@@ -23,6 +23,7 @@ import CoreLocation
               abs(location.timestamp.timeIntervalSinceNow) < 300 else { return nil }
         return (location.coordinate.latitude, location.coordinate.longitude)
     }
+    var answered: Bool { manager.authorizationStatus != .notDetermined }
     func request() {
         if manager.authorizationStatus == .notDetermined { manager.requestWhenInUseAuthorization() }
     }

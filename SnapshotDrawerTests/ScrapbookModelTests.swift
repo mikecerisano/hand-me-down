@@ -563,6 +563,33 @@ extension PhotoSaveBatchTests {
         #expect(exports.batch == nil)
     }
 
+    /// A slip with PICK ALL used to lock the drawer until every last copy was made.
+    @MainActor @Test func aStoppedSaveFinishesTheOneInHandAndKeepsTheRestForLater() async throws {
+        let library = PhotoLibrary(directory: tempDirectory())
+        var photos: [PhotoRecord] = []
+        for _ in 0..<3 {
+            photos.append(try await library.add(original: Data([1]), fileExtension: "heic", capturedAt: .now,
+                                                cameraID: "instant", flashFired: false, dateStampOn: false))
+        }
+        let exports = DrawerExports()
+        var writes: [UUID] = []
+        exports.stop()
+        #expect(!exports.stopping, "nothing is being saved")
+        exports.start(photos, kind: .prints) { record, _ in
+            writes.append(record.id)
+            exports.stop()
+            return .saved
+        }
+        while exports.progress != nil { await Task.yield() }
+        #expect(writes == [photos[0].id])
+        #expect(exports.batch?.message == "Stopped. Saved 1 of 3.")
+        #expect(exports.batch?.retryCount(for: .prints) == 2)
+        exports.start(photos, kind: .prints) { record, _ in writes.append(record.id); return .saved }
+        while exports.progress != nil { await Task.yield() }
+        #expect(writes == photos.map(\.id))
+        #expect(exports.batch?.message == "Saved 3 to Photos.")
+    }
+
     @Test func printKeyTracksLocalDayOnlyWithStampEnabled() throws {
         var utc = Calendar(identifier: .gregorian)
         utc.timeZone = try #require(TimeZone(secondsFromGMT: 0))
@@ -575,5 +602,344 @@ extension PhotoSaveBatchTests {
         #expect(PrintCache.key(print, calendar: utc) != PrintCache.key(print, calendar: west))
         print.dateStampOn = false
         #expect(PrintCache.key(print, calendar: utc) == PrintCache.key(print, calendar: west))
+    }
+}
+
+@MainActor @Suite struct LabelTapeTests {
+    /// A label left at its default was only as tall as its tape: about 24 points in the drawer.
+    @Test func everyLabelIsBigEnoughToPress() {
+        for (word, size) in [("BAG", 11.0), ("MORE", 11.0), ("SELECT", 12.0), ("DELETE", 14.0)] {
+            let label = UIHostingController(rootView: Button(word) {}.buttonStyle(LabelTape(size: size)))
+            let area = label.sizeThatFits(in: CGSize(width: 400, height: 400))
+            #expect(area.height >= 44, "\(word) is \(area.height) points tall")
+        }
+    }
+}
+
+@MainActor @Suite struct PutBackTests {
+    private func drawer() throws -> (PhotoLibrary, ScrapbookModel) {
+        let library = PhotoLibrary(directory: tempDirectory())
+        return (library, ScrapbookModel(library: library, defaults: try #require(UserDefaults(suiteName: "put-back-\(UUID())"))))
+    }
+
+    private func add(_ library: PhotoLibrary, _ byte: UInt8 = 1) async throws -> PhotoRecord {
+        try await library.add(original: Data([byte, 2, 3]), fileExtension: "heic", capturedAt: .now,
+                              cameraID: "toy", flashFired: false, dateStampOn: false)
+    }
+
+    @Test func aDeletedPrintComesBackWithItsWritingEditsAndStar() async throws {
+        let (library, model) = try drawer()
+        let kept = try await add(library), print = try await add(library, 9)
+        await model.reload()
+        await model.write("Snow day", on: print.id)
+        await model.setStar(print.id, to: true)
+        var edited = try #require(await library.all().first { $0.id == print.id })
+        let before = edited
+        edited.edits = Edits()
+        edited.edits?.quarterTurns = 1
+        try await library.update(edited, from: before)
+        await model.reload()
+        model.settled(kept.id)
+        model.settled(print.id)
+
+        #expect(await model.delete([print.id]))
+        await model.offering?.value
+        #expect(model.records.map(\.id) == [kept.id])
+        #expect(model.putBackOffer?.changes.map(\.id) == [print.id])
+        #expect(model.putBackOffer?.label == "UNDO DELETE")
+
+        #expect(await model.putBackDeleted())
+        let back = try #require(model.records.first { $0.id == print.id })
+        #expect(back.caption == "Snow day" && back.starred == true && back.edits?.quarterTurns == 1)
+        #expect(back.arrivedAt == nil, "coming back must not send another copy to Photos")
+        #expect(try Data(contentsOf: await library.originalURL(for: back)) == Data([9, 2, 3]))
+        #expect(try await library.recentlyDeleted().isEmpty)
+        #expect(model.fresh == [print.id])
+        #expect(model.soloArrival == nil)
+        #expect(model.putBackOffer == nil)
+        #expect(await !model.putBackDeleted(), "a second press has nothing to do")
+    }
+
+    @Test func thePutBackTapeStaysUpUntilThePrintsAreBack() async throws {
+        let (library, model) = try drawer()
+        let print = try await add(library)
+        await model.reload()
+        #expect(await model.delete([print.id]))
+        await model.offering?.value
+        let work = Task { await model.putBackDeleted() }
+        while model.putBackOffer?.working == false { await Task.yield() }
+        #expect(model.putBackOffer?.label == "PUTTING BACK…")
+        #expect(await !model.putBackDeleted(), "a second press while they come back does nothing")
+        #expect(await work.value)
+        #expect(model.putBackOffer == nil)
+        #expect(model.records.map(\.id) == [print.id])
+    }
+
+    @Test func openingAnotherPrintTakesTheOfferAway() async throws {
+        let (library, model) = try drawer()
+        let a = try await add(library), b = try await add(library)
+        await model.reload()
+        #expect(await model.delete([a.id]))
+        await model.offering?.value
+        #expect(model.putBackOffer != nil)
+        model.dropPutBackOffer()
+        #expect(model.putBackOffer == nil)
+        // Opened before the offer was even ready: it must not turn up late.
+        #expect(await model.delete([b.id]))
+        model.dropPutBackOffer()
+        await model.offering?.value
+        #expect(model.putBackOffer == nil)
+        #expect(try await library.recentlyDeleted().count == 2, "both can still come back from Recently Deleted")
+    }
+
+    @Test func aLonePrintPutBackDoesNotComeOutOfTheSlotAgain() async throws {
+        let (library, model) = try drawer()
+        let print = try await add(library)
+        await model.reload()
+        #expect(model.soloArrival?.id == print.id)
+        #expect(await model.delete([print.id]))
+        await model.offering?.value
+        #expect(await model.putBackDeleted())
+        #expect(model.fresh == [print.id])
+        #expect(model.soloArrival == nil)
+    }
+
+    @Test func tidyingOffersTheSameAndOnlyTheLastDeleteIsOnOffer() async throws {
+        let (library, model) = try drawer()
+        let a = try await add(library), b = try await add(library), c = try await add(library)
+        await model.reload()
+        #expect(await model.delete([a.id]))
+        #expect(await model.resolveTidy(removing: [b.id, c.id]))
+        await model.offering?.value
+        #expect(Set(model.putBackOffer?.changes.map(\.id) ?? []) == [b.id, c.id])
+        #expect(model.putBackOffer?.label == "UNDO DELETE 2")
+        // Closing Tidy records what was kept. That is not a delete, and takes nothing off offer.
+        #expect(await model.resolveTidy())
+        #expect(model.putBackOffer != nil)
+        #expect(await model.putBackDeleted())
+        #expect(Set(model.records.map(\.id)) == [b.id, c.id])
+        #expect(try await library.recentlyDeleted().map(\.id) == [a.id])
+    }
+
+    @Test func theOfferGoesAwayAndAPrintDeletedForGoodSaysWhereToLook() async throws {
+        let (library, model) = try drawer()
+        let a = try await add(library), b = try await add(library)
+        await model.reload()
+        model.putBackTime = .milliseconds(500)
+        #expect(await model.delete([a.id]))
+        await model.offering?.value
+        #expect(model.putBackOffer != nil)
+        for _ in 0..<200 where model.putBackOffer != nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.putBackOffer == nil)
+        model.putBackTime = .seconds(60)
+        #expect(await model.delete([b.id]))
+        await model.offering?.value
+        try await library.resolveDeleted(try await library.recentlyDeleted().map(\.change), permanently: true)
+        #expect(await !model.putBackDeleted())
+        #expect(model.storageError?.contains("Recently Deleted") == true)
+        #expect(model.fresh.isEmpty)
+    }
+}
+
+@MainActor @Suite struct PrintPileTests {
+    /// The viewer asks for its prints on every frame of a push.
+    @Test func thePileIsKeptUntilTheDrawerChanges() async throws {
+        let library = PhotoLibrary(directory: tempDirectory())
+        let model = ScrapbookModel(library: library, defaults: try #require(UserDefaults(suiteName: "pile-\(UUID())")))
+        for camera in ["toy", "instant", "toy"] {
+            _ = try await library.add(original: Data([1]), fileExtension: "heic", capturedAt: .now,
+                                      cameraID: camera, flashFired: false, dateStampOn: false)
+        }
+        await model.reload()
+        let all = model.pile(camera: nil, starred: false)
+        #expect(all.records == model.records)
+        #expect(all === model.pile(camera: nil, starred: false))
+        let second = try #require(all.records.dropFirst().first)
+        #expect(all.positions[second.id] == 1 && all.record(second.id) == second && all.record(UUID()) == nil)
+
+        let toys = model.pile(camera: "toy", starred: false)
+        #expect(toys.records == model.records.filter { $0.cameraID == "toy" })
+        let toy = try #require(toys.records.last)
+        #expect(model.pile(camera: "toy", starred: true).records.isEmpty)
+        await model.write("Snow day", on: toy.id)
+        await model.setStar(toy.id, to: true)
+        let starred = model.pile(camera: "toy", starred: true)
+        #expect(starred.records.map(\.id) == [toy.id])
+        #expect(starred.record(toy.id)?.caption == "Snow day")
+    }
+}
+
+@MainActor @Suite struct ProtectionOfferTests {
+    @Test func theBackupFormWaitsForAFewPrintsAndNothingStillArriving() async throws {
+        let library = PhotoLibrary(directory: tempDirectory())
+        let model = ScrapbookModel(library: library, defaults: try #require(UserDefaults(suiteName: "offer-\(UUID())")))
+        #expect(model.protectionOffer == .wait, "not before the drawer has loaded")
+        await model.reload()
+        #expect(model.protectionOffer == .onlyToRestore, "an empty drawer has nothing to protect")
+        for count in 1...5 {
+            let print = try await library.add(original: Data([1]), fileExtension: "heic", capturedAt: .now,
+                                              cameraID: "toy", flashFired: false, dateStampOn: false)
+            await model.reload()
+            #expect(model.fresh == [print.id])
+            #expect(model.protectionOffer == .wait, "never over a print that is still arriving")
+            model.settled(print.id)
+            #expect(model.protectionOffer == (count == 5 ? .now : .onlyToRestore))
+        }
+    }
+
+    @Test func aPrintTakenAwayBeforeItArrivedIsNotWaitedFor() async throws {
+        let library = PhotoLibrary(directory: tempDirectory())
+        let model = ScrapbookModel(library: library, defaults: try #require(UserDefaults(suiteName: "offer-\(UUID())")))
+        let print = try await library.add(original: Data([1]), fileExtension: "heic", capturedAt: .now,
+                                          cameraID: "toy", flashFired: false, dateStampOn: false)
+        await model.reload()
+        #expect(model.fresh == [print.id])
+        // Not through this drawer, so it only hears of it by looking again.
+        try await library.delete(print.id)
+        await model.reload()
+        #expect(model.fresh.isEmpty && model.protectionOffer == .onlyToRestore)
+    }
+}
+
+extension BringInTests {
+    @Test func aBatchHasNoLimitCountsAsItGoesAndReportsWhatItMissed() async throws {
+        let library = PhotoLibrary(directory: tempDirectory())
+        let imports = DrawerImports()
+        let model = ScrapbookModel(library: library, defaults: try #require(UserDefaults(suiteName: "batch-\(UUID())")), imports: imports)
+        await model.reload()
+        let data = try Data(contentsOf: fixture("scene.heic"))
+        var said: [String] = []
+        imports.start(count: 14, camera: .init("toy", settings: CameraDefaults(defaults: nil)), library: library) { index in
+            await model.reload()
+            said.append(imports.printing?.message ?? "nothing")
+            #expect(model.protectionOffer == .wait)
+            #expect(model.soloArrival == nil, "one of many never takes over the drawer")
+            return index == 3 ? nil : (data, "heic")
+        }
+        while imports.news == nil { await Task.yield() }
+        await model.reload()
+        let result = try #require(imports.news)
+        #expect(said.first == "Printing 1 of 14…")
+        #expect(said.last == "Printing 14 of 14…")
+        #expect(imports.printing == nil)
+        #expect(result.prints.count == 13 && result.missed == 1)
+        #expect(Set(model.records.map(\.id)) == result.prints)
+        #expect(model.records.allSatisfy { $0.arrivedAt == nil }, "a picture from Photos is never copied back to Photos")
+        #expect(model.soloArrival == nil)
+        for id in result.prints { model.settled(id) }
+        #expect(model.protectionOffer == .wait, "never over what went wrong")
+        imports.newsRead()
+        #expect(model.protectionOffer == .now)
+        model.deal(result.prints.union([UUID()]))
+        #expect(model.fresh == result.prints)
+    }
+
+    @Test func closingTheDrawerKeepsABatchCountedAndItsMissesTold() async throws {
+        let library = PhotoLibrary(directory: tempDirectory())
+        let defaults = try #require(UserDefaults(suiteName: "batch-\(UUID())"))
+        let exports = DrawerExports()
+        await ScrapbookModel(library: library, defaults: defaults, imports: exports.imports).reload()
+        let data = try Data(contentsOf: fixture("scene.heic"))
+        let camera = ScrapbookModel.ImportCamera("toy", settings: CameraDefaults(defaults: nil))
+        var said: [String] = []
+        exports.imports.start(count: 2, camera: camera, library: library) { index in
+            said.append(exports.imports.printing?.message ?? "nothing")
+            return index == 0 ? (data, "heic") : nil
+        }
+        exports.drawerClosed()
+        exports.imports.start(count: 9, camera: camera, library: library) { _ in
+            Issue.record("Started a second batch over the first")
+            return nil
+        }
+        while exports.imports.news == nil { await Task.yield() }
+        #expect(said == ["Printing 1 of 2…", "Printing 2 of 2…"])
+
+        let reopened = ScrapbookModel(library: library, defaults: defaults, imports: exports.imports)
+        await reopened.reload()
+        let news = try #require(exports.imports.news)
+        #expect(news.trouble?.hasPrefix("1 of 2") == true)
+        #expect(reopened.fresh == news.prints, "a closed drawer has not seen the print yet")
+        #expect(reopened.soloArrival == nil, "it was brought in with another, so it does not come out of the slot")
+    }
+
+    @Test func missesNobodyHasBeenToldOfAreToldWithTheNextBatch() async throws {
+        let library = PhotoLibrary(directory: tempDirectory())
+        let imports = DrawerImports()
+        let data = try Data(contentsOf: fixture("scene.heic"))
+        let camera = ScrapbookModel.ImportCamera("toy", settings: CameraDefaults(defaults: nil))
+        imports.start(count: 2, camera: camera, library: library) { index in index == 0 ? (data, "heic") : nil }
+        while imports.news == nil { await Task.yield() }
+        imports.start(count: 1, camera: camera, library: library) { _ in (data, "heic") }
+        while imports.news == nil { await Task.yield() }
+        let news = try #require(imports.news)
+        #expect(news.prints.count == 1 && news.missed == 0, "only the new print is dealt and scrolled to")
+        #expect(news.trouble?.hasPrefix("1 of 3") == true)
+        // The second was still brought in by itself.
+        let second = try #require(news.prints.first)
+        #expect(!imports.cameWithOthers(second))
+        imports.newsRead()
+        imports.start(count: 1, camera: camera, library: library) { _ in (data, "heic") }
+        while imports.news == nil { await Task.yield() }
+        #expect(imports.news?.trouble == nil, "what has been read is not said again")
+    }
+
+    @Test func tryingAgainAfterSeeingTheMissesDoesNotRepeatThem() async throws {
+        let library = PhotoLibrary(directory: tempDirectory())
+        let imports = DrawerImports()
+        let data = try Data(contentsOf: fixture("scene.heic"))
+        let camera = ScrapbookModel.ImportCamera("toy", settings: CameraDefaults(defaults: nil))
+        imports.start(count: 2, camera: camera, library: library) { index in index == 0 ? (data, "heic") : nil }
+        while imports.news == nil { await Task.yield() }
+        imports.newsSeen()
+        #expect(imports.news?.trouble?.hasPrefix("1 of 2") == true, "seen, but still up to be read")
+        imports.start(count: 1, camera: camera, library: library) { _ in (data, "heic") }
+        while imports.news == nil { await Task.yield() }
+        let retried = try #require(imports.news)
+        #expect(retried.trouble == nil && retried.prints.count == 1)
+        // Having seen one batch's misses says nothing about the next batch's.
+        imports.start(count: 2, camera: camera, library: library) { index in index == 0 ? (data, "heic") : nil }
+        while imports.news == nil { await Task.yield() }
+        imports.start(count: 1, camera: camera, library: library) { _ in (data, "heic") }
+        while imports.news == nil { await Task.yield() }
+        #expect(imports.news?.trouble?.hasPrefix("1 of 3") == true)
+    }
+
+    @Test func aMissedPictureMentionsICloud() {
+        let one = DrawerImports.BroughtIn(count: 1), all = DrawerImports.BroughtIn(count: 3)
+        var some = DrawerImports.BroughtIn(count: 3)
+        some.prints = [UUID()]
+        for batch in [one, all, some] { #expect(batch.trouble?.contains("iCloud") == true) }
+        #expect(some.trouble?.hasPrefix("2 of 3") == true)
+        some.prints.formUnion([UUID(), UUID()])
+        #expect(some.trouble == nil)
+        #expect(DrawerImports.Printing(number: 1, count: 1).message == "Printing your picture…")
+    }
+}
+
+@MainActor @Suite struct DrawerWordsTests {
+    @Test func aPrintIsReadWithItsCaptionCameraStarAndLength() {
+        var print = PhotoRecord(id: UUID(), capturedAt: .now, cameraID: "toy", lookID: "instant",
+                                flashFired: false, dateStampOn: false, originalFilename: "a.heic")
+        let camera = CameraCatalog.camera(id: "toy").name
+        #expect(PrintWords.label(print).hasPrefix("Photo taken "))
+        #expect(PrintWords.label(print).hasSuffix("with the \(camera)"))
+        #expect(PrintWords.value(print).isEmpty)
+        print.caption = "Snow day"
+        print.starred = true
+        #expect(PrintWords.label(print).hasPrefix("Snow day. Photo taken "))
+        #expect(PrintWords.value(print) == "Starred")
+        print.captionHidden = true
+        #expect(!PrintWords.label(print).contains("Snow day"))
+        print.duration = 12.2
+        #expect(PrintWords.label(print).hasPrefix("Video taken "))
+        #expect(PrintWords.value(print).hasPrefix("Starred, "))
+        #expect(PrintWords.value(print).contains("12"))
+    }
+
+    @Test func deletingSaysWhereToLookAndAboutShowsTheBuild() {
+        #expect(DeleteWords.recovery(count: 1).contains("Find it in Recently Deleted, under MORE"))
+        #expect(DeleteWords.recovery(count: 2).contains("Find them in"))
+        #expect(AboutNote.version(["CFBundleShortVersionString": "1.0", "CFBundleVersion": "1275"]) == "Version 1.0, build 1275")
+        #expect(AboutNote.version([:]) == "Version 1.0")
     }
 }
