@@ -28,7 +28,7 @@ struct Film: Sendable {
 
     /// The paper's contrast, its deepest black, and how softly it reaches black and white.
     var paperGamma = RGB(2.30, 2.30, 2.20)
-    var paperBlack: Float = 1.85, paperToe: Float = 0.20, paperShoulder: Float = 0.36
+    var paperBlack: Float = 2.0, paperToe: Float = 0.20, paperShoulder: Float = 0.36
     /// The paper's own dyes, each taking a little of the colours beside it.
     var paperDyes: [RGB] = [RGB(1.00, 0.09, 0.02), RGB(0.08, 1.00, 0.12), RGB(0.01, 0.07, 1.00)]
     /// Print density of a grey card, and the lab's colour: more of a channel is less of that colour in the print.
@@ -36,7 +36,7 @@ struct Film: Sendable {
     var timing = RGB(-0.030, 0.004, 0.048)
     /// Colour in the paper's white and in the thinnest black the scan would give.
     var white = RGB(0.985, 0.965, 0.915)
-    var veil = RGB(0.009, 0.011, 0.010)
+    var veil = RGB(0.006, 0.0075, 0.007)
 
     /// Light coming back off the base, by layer, as a share of what arrived. The red layer is nearest the base.
     var halation = RGB(0.115, 0.030, 0.004)
@@ -218,6 +218,18 @@ struct Film: Sendable {
         matrix.gVector = CIVector(x: 0, y: gain.1, z: 0, w: 0)
         matrix.bVector = CIVector(x: 0, y: 0, z: gain.2, w: 0)
         return matrix.outputImage!.cropped(to: image.extent)
+    }
+
+    /// Daylight through a loose seam in the back, warm because it came through the base. Placed by the seed.
+    static func leak(_ light: CIImage, seed: UInt64) -> CIImage {
+        let extent = light.extent, fromLeft = (seed / 1009) % 2 == 0
+        let glow = CIFilter.gaussianGradient()
+        glow.center = CGPoint(x: fromLeft ? extent.minX : extent.maxX,
+                              y: extent.minY + extent.height * CGFloat((seed / 7919) % 100) / 100)
+        glow.radius = Float(extent.width * 0.24)
+        glow.color0 = CIColor(red: 1, green: 0.30, blue: 0.05)
+        glow.color1 = CIColor(red: 0, green: 0, blue: 0)
+        return add(scale(glow.outputImage!.cropped(to: extent), by: (1.6, 1.6, 1.6)), to: light)
     }
 
     /// A plain sum, brighter than white where it comes to that. Each half carries twice the colour at half the

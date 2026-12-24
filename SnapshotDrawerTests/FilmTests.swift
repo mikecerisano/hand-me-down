@@ -1,0 +1,123 @@
+import CoreImage
+import Foundation
+import Testing
+@testable import SnapshotDrawer
+
+/// The film engine, and that nothing taken before it changes.
+@Suite struct FilmTests {
+    private let renderer = LookRenderer()
+
+    private func flat(_ r: Float, _ g: Float, _ b: Float) -> CIImage {
+        let side = 32
+        var pixels = [Float]()
+        for _ in 0..<side * side { pixels += [r, g, b, 1] }
+        return CIImage(bitmapData: pixels.withUnsafeBufferPointer { Data(buffer: $0) }, bytesPerRow: side * 16,
+                       size: CGSize(width: side, height: side), format: .RGBAf, colorSpace: nil)
+    }
+    private func middle(_ image: CIImage) -> [Float] {
+        var pixel = [Float](repeating: 0, count: 4)
+        LookRenderer.context.render(image, toBitmap: &pixel, rowBytes: 16,
+                                    bounds: CGRect(x: image.extent.midX.rounded(), y: image.extent.midY.rounded(), width: 1, height: 1),
+                                    format: .RGBAf, colorSpace: nil)
+        return pixel
+    }
+    private func request(film: Int?, flash: Bool = false, light: FinderLight? = nil) -> RenderRequest {
+        var request = RenderRequest(flashFired: flash, seed: 7, finderLight: light)
+        request.film = film
+        return request
+    }
+
+    @Test(arguments: [Float(0.02), 0.18, 0.9, 4, 12])
+    func lightSurvivesBeingFoldedIntoAPicture(_ light: Float) {
+        let folded = SceneLight.fold(flat(light, light * 0.7, light * 0.4))
+        let back = middle(SceneLight.unfold(folded))
+        for (got, wanted) in zip(back, [light, light * 0.7, light * 0.4]) {
+            #expect(abs(got - wanted) < max(0.004, wanted * 0.06), "\(wanted) came back as \(got)")
+        }
+    }
+
+    /// Core Image once took one step of the unfolding for another, but only on a picture not yet drawn.
+    @Test func unfoldingAnUndrawnPictureIsTheSame() throws {
+        let picture = flat(0.8, 0.78, 0.74)
+        let lazy = Stage.balanceBacklight(picture)
+        let drawn = middle(lazy)
+        let a = middle(SceneLight.unfold(lazy)), b = middle(SceneLight.unfold(flat(drawn[0], drawn[1], drawn[2])))
+        for i in 0..<3 { #expect(abs(a[i] - b[i]) < 0.02) }
+    }
+
+    @Test func aBrighterLampIsNeverDarkerAndEndsNearWhite() {
+        let film = Film()
+        var last: Float = 0
+        for stop in stride(from: Float(-6), through: 7, by: 0.5) {
+            let out = film.print(film.negative(.init(repeating: 0.18 * powf(2, stop))))
+            #expect(out.y >= last - 0.001)
+            last = out.y
+        }
+        let lamp = film.print(film.negative(.init(12, 7, 0)))
+        #expect(lamp.min() > 0.85, "a bright warm lamp is cream, not neon: \(lamp)")
+    }
+
+    @Test func photosFromBeforeTheFilmKeepTheirDevelopment() {
+        let look = DisposableLook(), light = FinderLight(levels: [20, 60, 90, 120, 180], match: 1)
+        #expect(request(film: nil, light: light).development(for: look) == .finder(light, quiet: false))
+        #expect(request(film: nil, flash: true).development(for: look) == .standard)
+        #expect(request(film: 1, light: light).development(for: look) == .film(light, flash: false))
+        #expect(request(film: 1, light: light).development(for: PinkCompactLook()) == .finder(light, quiet: false))
+    }
+
+    @Test func onlyANewFilmPrintGetsANewName() {
+        func key(_ look: String, _ film: Int?) -> String {
+            var record = PhotoRecord(id: UUID(uuidString: "11111111-2222-3333-4444-555555555555")!, capturedAt: .distantPast,
+                                     cameraID: look, lookID: look, flashFired: false, dateStampOn: false, originalFilename: "one.dng")
+            record.film = film
+            return PrintCache.drawing(record)
+        }
+        #expect(key("disposable", nil) != key("disposable", 1))
+        #expect(key("toy", nil) == key("toy", 1))
+    }
+
+    @Test func aNewPhotoIsMarkedAndAnOldRecordIsNot() async throws {
+        let folder = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let library = PhotoLibrary(directory: folder)
+        let saved = try await library.add(original: Data(contentsOf: fixture("scene.heic")), fileExtension: "heic", capturedAt: .now,
+                                          cameraID: "disposable", flashFired: false, dateStampOn: false)
+        #expect(saved.film == SceneLight.engine && saved.renderRequest.film == SceneLight.engine)
+        var fields = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(saved)) as? [String: Any])
+        fields["film"] = nil
+        let old = try JSONDecoder().decode(PhotoRecord.self, from: JSONSerialization.data(withJSONObject: fields))
+        #expect(old.film == nil && old.renderRequest.film == nil)
+    }
+
+    @Test(arguments: [CGFloat(300), 1000])
+    func theFilmIsExposedToMatchTheFinder(_ edge: CGFloat) throws {
+        let shown = try #require(FinderLight.measure(FinderMatchTests.finder("portrait.dng", stops: -1.1)))
+        let light = FinderLight(levels: shown.levels, match: 1)
+        let picture = try renderer.develop(originalAt: fixture("portrait.dng"), longEdge: edge, development: .film(light, flash: false))
+        let got = try #require(FinderLight.measure(picture))
+        // The ends differ, as the film gets the light without the phone's contrast.
+        #expect(abs(Int(got.levels[2]) - Int(shown.levels[2])) <= 14, "finder \(shown.levels), photo \(got.levels)")
+    }
+
+    @Test(arguments: ["portrait.dng", "scene.heic"], [false, true])
+    func aPrintComesOutWholeWithAndWithoutEdits(_ name: String, _ flash: Bool) throws {
+        var edits = Edits()
+        edits.aspect = 1
+        edits.zoom = 1.5
+        edits.brightness = 0.2
+        for change in [nil, edits] {
+            let print = try renderer.finished(originalAt: fixture(name), look: DisposableLook(), request: request(film: 1, flash: flash), edits: change)
+            #expect(max(print.width, print.height) == 3000)
+            let levels = try #require(FinderLight.measure(CIImage(cgImage: print))).levels
+            #expect(levels[4] > levels[0] + 30, "\(name) \(levels)")
+            if change != nil { #expect(print.width == print.height) }
+        }
+    }
+
+    @Test func aFaceIsNeverLiftedMoreThanALittle() {
+        let face = FaceLight.Face(x: 0.25, y: 0.25, width: 0.5, height: 0.5, stops: FaceLight.most)
+        let lit = middle(FaceLight.dodge(flat(0.1, 0.1, 0.1), faces: [face]))
+        #expect(lit[0] > 0.11 && lit[0] <= 0.1 * powf(2, FaceLight.most) + 0.002)
+        #expect(abs(lit[0] - lit[2]) < 0.001, "all three colours rise together")
+    }
+}

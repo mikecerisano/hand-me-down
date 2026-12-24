@@ -20,8 +20,11 @@ struct RenderRequest: Sendable {
     var movieFrame: UInt64?
     var balanceBacklight = false
     var finderLight: FinderLight?
+    /// Which film engine it is developed for. Nil for photos from before there was one, which keep their look.
+    var film: Int?
 
     func development(for look: any Look) -> LookRenderer.Development {
+        if film != nil, look.onFilm { return .film(finderLight, flash: flashFired) }
         // A photo that carries its finder's brightness is made to match it, whichever camera prints it.
         if !flashFired, let finderLight, finderLight.solved {
             return .finder(finderLight, quiet: look is PackLook || look is WorkshopLook)
@@ -56,12 +59,15 @@ protocol Look: Sendable {
     var pixelated: Bool { get }
     /// This look interprets the effect ruler itself, so no global blend is needed.
     var handlesEffect: Bool { get }
+    /// Shot on the film engine, which wants the scene's whole range of light.
+    var onFilm: Bool { get }
 }
 
 extension Look {
     /// True for looks made of big square pixels, which must be enlarged without smoothing.
     var pixelated: Bool { false }
     var handlesEffect: Bool { pixelated }
+    var onFilm: Bool { false }
 }
 
 enum LookRegistry {

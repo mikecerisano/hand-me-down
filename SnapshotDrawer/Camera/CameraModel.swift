@@ -1099,7 +1099,7 @@ extension CameraSpec {
         return LiveRenderer.Job(look: target.look, size: status == .recording ? Self.videoSize : lcdSize,
                                 request: RenderRequest(flashFired: false, dateStamp: stamp, seed: liveFrameNumber &* 7919,
                                                        effect: own?.effect ?? 0, movieFrame: status == .recording ? liveFrameNumber : nil,
-                                                       balanceBacklight: true),
+                                                       balanceBacklight: true, film: SceneLight.engine),
                                 light: own, recording: clip, session: session)
     }
 

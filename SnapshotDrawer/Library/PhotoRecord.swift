@@ -79,6 +79,8 @@ struct PhotoRecord: Codable, Identifiable, Equatable, Sendable {
     /// Earlier prints keep their original exposure when reprinted.
     var balanceBacklight: Bool? = nil
     var finderLight: FinderLight? = nil
+    /// The film engine it was taken for. Nil for earlier prints, which keep the look they were made with.
+    var film: Int? = nil
 
     /// Always later than the last change, even if the clock has gone back.
     mutating func markEdited(at now: Date = .now) {
@@ -163,6 +165,7 @@ extension PhotoRecord {
         request.keepsShape = edits?.aspect != nil
         request.balanceBacklight = shouldBalanceBacklight
         request.finderLight = finderLight
+        request.film = film
         return request
     }
 }

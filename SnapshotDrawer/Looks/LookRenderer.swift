@@ -26,6 +26,8 @@ struct LookRenderer: Sendable {
         case pack(flash: Bool, light: FinderLight?)
         /// Exposed to match what the finder showed. `quiet` takes the sensor's own noise out first.
         case finder(FinderLight, quiet: Bool)
+        /// The whole range of light, folded into a picture by `SceneLight`, for cameras on the film engine.
+        case film(FinderLight?, flash: Bool)
 
         // A processed photo without a finder reading decodes identically
         // for every camera. Reuse it across the entire look sheet.
@@ -54,10 +56,14 @@ struct LookRenderer: Sendable {
     /// Fully render RAW in linear light before handing it to the display-referred looks.
     /// `longEdge` asks for a smaller development when the full size is not needed (thumbnails, the review screen).
     func develop(originalAt url: URL, longEdge: CGFloat? = nil, development: Development = .standard) throws -> CIImage {
+        if case .film(let light, let flash) = development {
+            return try SceneLight.develop(url, isRAW: Self.rawExtensions.contains(url.pathExtension.lowercased()),
+                                          longEdge: longEdge, light: light, flash: flash, in: Self.developing)
+        }
         if Self.rawExtensions.contains(url.pathExtension.lowercased()), let raw = CIRAWFilter(imageURL: url) {
             raw.sharpnessAmount = 0
             switch development {
-            case .standard:
+            case .standard, .film:
                 raw.luminanceNoiseReductionAmount = 0
                 raw.colorNoiseReductionAmount = 0
             case .pack(let flash, _):
@@ -168,8 +174,13 @@ struct LookRenderer: Sendable {
         // the underlying detail between stops. A real crop still needs it.
         var corrections = (look as? WorkshopLook)?.applyingGate(edits) ?? edits
         if look.handlesEffect && !look.pixelated { corrections?.effect = 0 }
-        let edge = corrections?.isUntouched == false ? nil : (look is WorkshopLook ? Self.outputLongEdge : look.workingLongEdge)
-        let developed = try develop(originalAt: url, longEdge: edge, development: request.development(for: look))
+        var edge = corrections?.isUntouched == false ? nil : (look is WorkshopLook ? Self.outputLongEdge : look.workingLongEdge)
+        let development = request.development(for: look)
+        if edge == nil, case .film = development, let corrections {
+            // Twice the memory a pixel, so no larger than what is left after the crop has to be.
+            edge = look.workingLongEdge * corrections.zoom * (corrections.aspect == nil && corrections.straighten == 0 ? 1 : 1.6)
+        }
+        let developed = try develop(originalAt: url, longEdge: edge, development: development)
         let original = Self.apply(corrections, to: developed, balanceBacklight: request.balanceBacklight)
         var request = request
         request.keepsShape = edits?.aspect != nil

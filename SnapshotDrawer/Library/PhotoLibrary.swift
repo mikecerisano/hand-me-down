@@ -109,6 +109,7 @@ actor PhotoLibrary {
         }
         record.balanceBacklight = workshopData == nil && !flashFired
         record.finderLight = finderLight
+        record.film = SceneLight.engine
         record.latitude = coordinate?.0
         record.longitude = coordinate?.1
         record.numberPending = true

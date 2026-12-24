@@ -56,6 +56,8 @@ struct SilverBrickLook: Look {
 struct DisposableLook: Look {
     let id = "disposable"
     let workingLongEdge: CGFloat = 2400
+    let onFilm = true
+    private static let stock = Film(), tables = stock.tables
 
     private static func film(flash: Bool) -> Data {
         Stage.cube { c in
@@ -89,6 +91,7 @@ struct DisposableLook: Look {
 
     func treatment(_ image: CIImage, _ r: RenderRequest) -> CIImage {
         let s = scale(of: image, for: self)
+        if r.film != nil { return onFilm(image, r, s) }
         // The lens first: a touch soft all over, smeared at the corners, darker at the edges.
         var out = Stage.soften(image, sigma: 1.1 * s)
         out = Stage.cornerSmear(out, sigma: 7 * s, clear: 0.45)
@@ -102,6 +105,22 @@ struct DisposableLook: Look {
         // Stray light is rare: about one frame in twenty, either side.
         if r.seed % 20 == 3, !r.isLive { out = Stage.lightLeak(out, seed: r.seed) }
         return Stage.clamp(out)
+    }
+    /// The same camera in scene light, from the lens to the print.
+    private func onFilm(_ image: CIImage, _ r: RenderRequest, _ s: CGFloat) -> CIImage {
+        var light = SceneLight.unfold(image, r.isLive ? SceneLight.screen : SceneLight.raw)
+        // A fixed shutter and fast film: over, if anything.
+        // The finder's own contrast already lifts the middle a little, so it needs less to look like the photo.
+        let speed = r.flashFired ? 1.25 : (r.isLive ? 1.18 : 1.35)
+        light = Film.scale(light, by: (speed, speed, speed))
+        light = Stage.soften(light, sigma: 1.0 * s)
+        light = Stage.cornerSmear(light, sigma: 7 * s, clear: 0.45)
+        // The little bulb does not reach the corners.
+        if r.flashFired { light = Stage.falloff(light, inner: 0.24, outer: 1.05, edgeLevel: 0.22) }
+        light = Stage.falloff(light, inner: 0.35, outer: 1.10, edgeLevel: 0.42)
+        // Stray light is rare: about one frame in twenty. It falls on the film like any other.
+        if r.seed % 20 == 3, !r.isLive { light = Film.leak(light, seed: r.seed) }
+        return Stage.clamp(Self.stock.develop(light, tables: Self.tables, seed: r.seed))
     }
     func frame(_ image: CIImage, _ r: RenderRequest) -> CIImage { image }
 }

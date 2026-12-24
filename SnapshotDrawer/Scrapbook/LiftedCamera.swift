@@ -49,6 +49,7 @@ struct TuningVisit {
                                  originalFilename: picture?.originalFilename ?? "sample.png")
         record.workshopData = camera.workshopRevision?.data
         record.finderLight = picture?.finderLight
+        record.film = picture == nil ? SceneLight.engine : picture?.film
         return record
     }
 
