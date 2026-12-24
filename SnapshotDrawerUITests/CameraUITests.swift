@@ -456,8 +456,11 @@ import XCTest
         drawer.tap()
         XCTAssertTrue(photo.wait(for: \.isHittable, toEqual: true, timeout: 4))
         keepPicture("undo-drawer")
-        isTopRight()
+        // In the bar, before everything that stays: with a wide screen's long row that can be left of the middle.
         let select = app.buttons["Select pictures"]
+        XCTAssertLessThan(undo.frame.maxX, select.frame.minX)
+        let photos = app.buttons["Print pictures from Photos"]
+        if photos.exists { XCTAssertLessThan(undo.frame.maxX, photos.frame.minX + 1) }
         XCTAssertEqual(undo.frame.midY, select.frame.midY, accuracy: 6, "beside SELECT")
         XCTAssertFalse(undo.frame.intersects(select.frame))
         photo.tap()
