@@ -1,3 +1,4 @@
+import Accelerate
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import Foundation
@@ -96,9 +97,13 @@ struct Film: Sendable {
     }
 
     /// Density in the negative to the finished print, as sRGB values.
-    func print(_ density: RGB) -> RGB {
-        func seen(_ d: RGB) -> RGB { dyes[0] * d.x + dyes[1] * d.y + dyes[2] * d.z }
-        let grey = seen(negative(RGB(repeating: 0.18) / balance))
+    func print(_ density: RGB) -> RGB { print(density, grey: greyCard) }
+
+    private func seen(_ d: RGB) -> RGB { dyes[0] * d.x + dyes[1] * d.y + dyes[2] * d.z }
+    /// What the paper sees of a grey card, which every print is timed by.
+    private var greyCard: RGB { seen(negative(RGB(repeating: 0.18) / balance)) }
+
+    private func print(_ density: RGB, grey: RGB) -> RGB {
         let through = seen(density)
         var paper = RGB(repeating: 0)
         for i in 0..<3 {
@@ -138,10 +143,10 @@ struct Film: Sendable {
     struct Tables: Sendable { let negative: Data, print: Data, grain: Data }
 
     var tables: Tables {
-        let sigma = Float(grain)
+        let sigma = Float(grain), grey = greyCard
         return Tables(
             negative: Self.table { negative($0 * $0 * $0 * $0 * Self.top) / Self.densest },
-            print: Self.table { print($0 * Self.densest) },
+            print: Self.table { print($0 * Self.densest, grey: grey) },
             // Grain shows most where about half the crystals have developed. The thin parts of the negative
             // keep some: they hold only the largest, fastest crystals.
             grain: Self.table { d in
@@ -155,14 +160,21 @@ struct Film: Sendable {
             })
     }
 
-    private static func table(_ transform: (RGB) -> RGB) -> Data {
-        let last = Float(side - 1)
-        var values = [Float]()
-        values.reserveCapacity(side * side * side * 4)
-        for b in 0..<side { for g in 0..<side { for r in 0..<side {
-            let out = transform(RGB(Float(r), Float(g), Float(b)) / last)
-            values += [out.x, out.y, out.z, 1]
-        } } }
+    /// Every core takes a slice, because the first picture from a camera waits for this.
+    private static func table(_ transform: @Sendable (RGB) -> RGB) -> Data {
+        let last = Float(side - 1), slice = side * side * 4
+        let values = [Float](unsafeUninitializedCapacity: slice * side) { buffer, count in
+            nonisolated(unsafe) let out = buffer.baseAddress!
+            DispatchQueue.concurrentPerform(iterations: side) { b in
+                var at = out + b * slice
+                for g in 0..<side { for r in 0..<side {
+                    let c = transform(RGB(Float(r), Float(g), Float(b)) / last)
+                    at[0] = c.x; at[1] = c.y; at[2] = c.z; at[3] = 1
+                    at += 4
+                } }
+            }
+            count = slice * side
+        }
         return values.withUnsafeBufferPointer { Data(buffer: $0) }
     }
 
@@ -275,46 +287,30 @@ struct Film: Sendable {
 /// the rest each layer's own. Mean zero, spread one.
 enum FilmGrain {
     static let tile: CIImage = {
-        let side = 512
-        var state: UInt64 = 0xF11A
-        func uniform() -> Float {
-            state &+= 0x9E37_79B9_7F4A_7C15
-            var z = state
-            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
-            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
-            return Float((z ^ (z >> 31)) >> 40) / Float(1 << 24)
-        }
-        /// Noise with clumps of one size, wrapping at the edges so the tile has no seam.
-        func clumps(_ sigma: Float) -> [Float] {
-            var field = (0..<side * side).map { _ in uniform() + uniform() + uniform() - 1.5 }
-            let reach = Int((sigma * 3).rounded(.up))
-            let weights = (-reach...reach).map { expf(-Float($0 * $0) / (2 * sigma * sigma)) }
-            for across in [true, false] {
-                var next = field
-                for y in 0..<side { for x in 0..<side {
-                    var sum: Float = 0
-                    for (n, w) in weights.enumerated() {
-                        let k = n - reach
-                        sum += w * (across ? field[y * side + (x + k + side) % side] : field[((y + k + side) % side) * side + x])
-                    }
-                    next[y * side + x] = sum
-                } }
-                field = next
+        let side = 512, count = side * side
+        // Twelve patterns, four layers of three sizes, each from its own stretch of one random sequence. Drawn
+        // side by side, because the first film picture of the day waits for them.
+        let sizes: [Float] = [0.8, 1.4, 2.6]
+        var patterns = [Float](repeating: 0, count: count * 12)
+        patterns.withUnsafeMutableBufferPointer { buffer in
+            nonisolated(unsafe) let out = buffer.baseAddress!
+            DispatchQueue.concurrentPerform(iterations: 12) { n in
+                clumps(sizes[n % 3], side: side, from: UInt64(n * count * 3), into: out + n * count)
             }
-            let spread = sqrtf(field.reduce(0) { $0 + $1 * $1 } / Float(field.count))
-            return field.map { $0 / spread }
         }
-        func layer() -> [Float] {
-            let fine = clumps(0.8), middling = clumps(1.4), coarse = clumps(2.6)
-            return zip(zip(fine, middling), coarse).map { ($0.0 * 0.70 + $0.1 * 0.60 + $1 * 0.39) }
+        func layer(_ n: Int) -> [Float] {
+            func pattern(_ size: Int) -> ArraySlice<Float> { patterns[(n * 3 + size) * count..<(n * 3 + size + 1) * count] }
+            return vDSP.add(vDSP.add(multiplication: (pattern(0), 0.70), multiplication: (pattern(1), 0.60)),
+                            vDSP.multiply(0.39, pattern(2)))
         }
-        let shared = layer(), own = [layer(), layer(), layer()]
+        let shared = layer(0), own = [layer(1), layer(2), layer(3)]
         // The blue layer is the fastest and coarsest, and sits on top.
         let mine: [Float] = [0.55, 0.50, 0.75]
         var pixels = [Float](repeating: 1, count: side * side * 4)
-        for i in 0..<side * side { for c in 0..<3 {
-            pixels[i * 4 + c] = shared[i] * sqrtf(1 - mine[c] * mine[c]) + own[c][i] * mine[c]
-        } }
+        for c in 0..<3 {
+            let mixed = vDSP.add(multiplication: (shared, sqrtf(1 - mine[c] * mine[c])), multiplication: (own[c], mine[c]))
+            pixels.withUnsafeMutableBufferPointer { cblas_scopy(Int32(count), mixed, 1, $0.baseAddress! + c, 4) }
+        }
         let image = CIImage(bitmapData: pixels.withUnsafeBufferPointer { Data(buffer: $0) }, bytesPerRow: side * 16,
                             size: CGSize(width: side, height: side), format: .RGBAf, colorSpace: nil)
         let tile = CIFilter.affineTile()
@@ -322,4 +318,45 @@ enum FilmGrain {
         tile.transform = .identity
         return tile.outputImage!
     }()
+
+    /// Noise with clumps of one size, wrapping at the edges so the tile has no seam.
+    private static func clumps(_ sigma: Float, side: Int, from start: UInt64, into out: UnsafeMutablePointer<Float>) {
+        let count = side * side
+        for i in 0..<count {
+            var sum: Float = 0
+            for k in 0..<3 {
+                var z = 0xF11A &+ (start + UInt64(i * 3 + k) + 1) &* 0x9E37_79B9_7F4A_7C15
+                z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+                z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+                sum += Float((z ^ (z >> 31)) >> 40) / Float(1 << 24)
+            }
+            out[i] = sum - 1.5
+        }
+        let reach = Int((sigma * 3).rounded(.up))
+        let weights = (-reach...reach).map { expf(-Float($0 * $0) / (2 * sigma * sigma)) }
+        // Along each row, then down each column.
+        var row = [Float](repeating: 0, count: side + 2 * reach)
+        for y in 0..<side {
+            let line = out + y * side
+            row.withUnsafeMutableBufferPointer { padded in
+                let p = padded.baseAddress!
+                p.update(from: line + side - reach, count: reach)
+                (p + reach).update(from: line, count: side)
+                (p + reach + side).update(from: line, count: reach)
+                vDSP_conv(p, 1, weights, 1, line, 1, vDSP_Length(side), vDSP_Length(weights.count))
+            }
+        }
+        let across = Array(UnsafeBufferPointer(start: out, count: count))
+        vDSP_vclr(out, 1, vDSP_Length(count))
+        across.withUnsafeBufferPointer { from in
+            for y in 0..<side { for (n, w) in weights.enumerated() {
+                var w = w
+                let line = out + y * side
+                vDSP_vsma(from.baseAddress! + (y + n - reach + side) % side * side, 1, &w, line, 1, line, 1, vDSP_Length(side))
+            } }
+        }
+        var spread: Float = 0
+        vDSP_rmsqv(out, 1, &spread, vDSP_Length(count))
+        vDSP_vsdiv(out, 1, &spread, out, 1, vDSP_Length(count))
+    }
 }
