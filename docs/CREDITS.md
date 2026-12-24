@@ -41,3 +41,12 @@ run through the app's cameras:
 - "Summer Is Coming (157859503)" by Mike Rodriguez, CC0
 - "Neon signs in Dotonbori at night,16th August 2014 (3)" by Tokumeigakarinoaoshima, CC0
 - "Happy birthday candles (Unsplash)" by Stephanie McCabe stephaniemccabe, CC0
+
+## Film engine
+
+The order of the stages in `Looks/Film.swift` (light coming back off the film base, layers holding each other
+back, grain in the negative, a print on paper) was learned from two open source projects. None of their code or
+film profiles is used here; the film's numbers are our own.
+
+- Fotufilm by MUAStudio Inc., https://fotufilm.com, Apache-2.0
+- spektrafilm by Andrea Volpato, https://github.com/andreavolpato/spektrafilm, GPL-3.0
