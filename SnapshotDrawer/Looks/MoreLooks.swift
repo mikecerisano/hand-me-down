@@ -12,6 +12,7 @@ struct SilverBrickLook: Look {
     let id = "silver-brick"
     private static let bulb = Stage.flashTable(extra: (0.52, 0.63, 0.94))
     let workingLongEdge: CGFloat = 1600
+    let remade = true
     // An early sensor and the first crude processing: a cool, slightly green white balance, primaries
     // turned right up (electric sky, neon grass), a steep curve that stops dead at white. Because red is
     // held back, things on their way to white pass through cyan first, as they did.
@@ -28,8 +29,36 @@ struct SilverBrickLook: Look {
         // Black was never black on these: a cool grey, measured at about a tenth of the way up.
         return (0.060 + c.r * 0.94, 0.066 + c.g * 0.934 + 0.006 * dark, 0.070 + c.b * 0.93 + 0.035 * dark)
     }
+    /// The same camera left at its factory white balance: icy blue in the light and the
+    /// dark alike, a grey-blue black, and a top that gives out early.
+    private static let cold = Stage.cube { c in
+        var c: Stage.RGB = (c.r * 0.945, c.g * 0.965, c.b * 1.10)
+        let l = Stage.luma(c)
+        c = (l + (c.r - l) * 1.12, l + (c.g - l) * 0.98, l + (c.b - l) * 1.22)
+        func tone(_ v: Float) -> Float {
+            let x = min(1, max(0, v * 1.20))
+            return x + (x * x * (3 - 2 * x) - x) * 0.22
+        }
+        c = (tone(c.r), tone(c.g), tone(c.b))
+        return (0.078 + c.r * 0.912, 0.080 + c.g * 0.912, 0.112 + c.b * 0.888)
+    }
+    private func remade(_ image: CIImage, _ r: RenderRequest, _ s: CGFloat) -> CIImage {
+        var out = Stage.cornerSmear(image, sigma: 4 * s, clear: 0.5)
+        if r.flashFired { out = Stage.flash(out, bulb: Self.bulb, edgeLevel: 0.36) }
+        out = Stage.falloff(out, inner: 0.6, outer: 1.05, edgeLevel: 0.80)
+        out = Stage.apply(cube: Self.cold, to: out)
+        out = PinkCompactLook.fringe(out, sigma: 5 * s)
+        out = Stage.soften(out, sigma: 1.1 * s)
+        out = Stage.falseColour(out, by: 1.2 * s)
+        out = Stage.grain(out, seed: r.seed, base: 0.018, shadows: 0.026, size: max(1, (2 * s).rounded()), chroma: 0.08)
+        out = Stage.smearColour(out, sigma: 3.0 * s)
+        out = Stage.sharpen(out, radius: 2.4 * s, intensity: 1.7)
+        out = Stage.blocks(out, size: 8 * s, strength: 0.32)
+        return Stage.clamp(out)
+    }
     func treatment(_ image: CIImage, _ r: RenderRequest) -> CIImage {
         let s = scale(of: image, for: self)
+        if r.film != nil { return remade(image, r, s) }
         var out = Stage.cornerSmear(image, sigma: 3 * s, clear: 0.6)
         if r.flashFired { out = Stage.flash(out, bulb: Self.bulb, edgeLevel: 0.36) }
         out = Stage.falloff(out, inner: 0.6, outer: 1.05, edgeLevel: 0.80)
@@ -110,8 +139,7 @@ struct DisposableLook: Look {
     private func onFilm(_ image: CIImage, _ r: RenderRequest, _ s: CGFloat) -> CIImage {
         var light = SceneLight.unfold(image, r.isLive ? SceneLight.screen : SceneLight.raw)
         // A fixed shutter and fast film: over, if anything.
-        // The finder's own contrast already lifts the middle a little, so it needs less to look like the photo.
-        let speed = r.flashFired ? 1.25 : (r.isLive ? 1.18 : 1.35)
+        let speed = r.flashFired ? 1.25 : 1.35
         light = Film.scale(light, by: (speed, speed, speed))
         light = Stage.soften(light, sigma: 1.0 * s)
         light = Stage.cornerSmear(light, sigma: 7 * s, clear: 0.45)
@@ -298,6 +326,7 @@ struct RangefinderLook: Look {
 struct ToughLook: Look {
     let id = "tough"
     let workingLongEdge: CGFloat = 2800
+    let remade = true
     private static let table = Stage.cube { c in
         var c = Stage.saturate(c, 1.30)
         c = Stage.contrast(c, 0.30)
@@ -308,8 +337,38 @@ struct ToughLook: Look {
         // The flat window in front of the lens throws a thin veil over the dark.
         return (c.r * (1.04 + 0.05 * red) * 0.965 + 0.030, c.g * (1.0 + 0.07 * red + 0.03 * cool) * 0.965 + 0.032, c.b * (0.95 + 0.10 * cool) * 0.965 + 0.036)
     }
+    /// Since the film engine it is the little box people strapped to helmets: everything in, and all of it bent.
+    func lens(_ image: CIImage, _ r: RenderRequest) -> CIImage { r.film == nil ? image : Fisheye.bend(image) }
+
+    /// Hard daylight colour: deep blue sky, green water, black blacks, and nothing done to flatter a face.
+    private static let vivid = Stage.cube { c in
+        var c = Stage.saturate(c, 1.16)
+        let cool = min(1, max(0, (max(c.g, c.b) - c.r) * 2.5))
+        func tone(_ v: Float) -> Float {
+            let x = min(1, max(0, v * 1.24))
+            return x + (x * x * (3 - 2 * x) - x) * 0.50
+        }
+        c = (tone(c.r * 0.985), tone(c.g * 1.01), tone(c.b * (1.02 + 0.08 * cool)))
+        let dark = powf(1 - min(1, max(0, Stage.luma(c))), 3)
+        return (c.r + 0.004 * dark, c.g + 0.012 * dark, c.b + 0.026 * dark)
+    }
+    private func remade(_ image: CIImage, _ r: RenderRequest, _ s: CGFloat) -> CIImage {
+        var out = Stage.cornerSmear(image, sigma: 5 * s, clear: 0.55)
+        if r.flashFired { out = Stage.flash(out, edgeLevel: 0.40) }
+        // So wide a lens is darker toward its rim.
+        out = Stage.falloff(out, inner: 0.45, outer: 1.05, edgeLevel: 0.62)
+        out = Stage.apply(cube: Self.vivid, to: out)
+        out = Stage.bloom(out, threshold: 0.80, sigma: 14 * s, amount: 0.12)
+        out = Stage.soften(out, sigma: 0.7 * s)
+        out = Stage.grain(out, seed: r.seed, base: 0.006, shadows: 0.018, size: max(1, (2 * s).rounded()), chroma: 0.05)
+        out = Stage.sharpen(out, radius: 1.8 * s, intensity: 1.1)
+        out = Stage.blocks(out, size: 8 * s, strength: 0.06)
+        return Stage.clamp(out)
+    }
+
     func treatment(_ image: CIImage, _ r: RenderRequest) -> CIImage {
         let s = scale(of: image, for: self)
+        if r.film != nil { return remade(image, r, s) }
         // A folded lens behind glass: soft all over, and one corner (bottom left) much worse than the rest.
         var out = Stage.soften(image, sigma: 0.8 * s)
         out = Stage.cornerSmear(out, sigma: 7 * s, clear: 0.45, lean: 0.10)
@@ -334,6 +393,40 @@ struct ToughLook: Look {
 struct SuperzoomLook: Look {
     let id = "superzoom"
     let workingLongEdge: CGFloat = 3000
+    let onFilm = true
+
+    /// Slow, fine film and careful printing: gold in the light, brown in the shade, and a long gentle top.
+    private static let stock: Film = {
+        var film = Film()
+        film.gamma = .init(0.62, 0.62, 0.62)
+        film.shoulder = 2.3
+        film.restraint = [.init(0, 0.52, 0.30), .init(0.40, 0, 0.30), .init(0.14, 0.36, 0)]
+        film.restraintFrom = -0.75
+        film.paperGamma = .init(2.16, 2.12, 1.98)
+        film.paperBlack = 2.1
+        film.greyDensity = 0.56
+        film.timing = .init(-0.085, -0.004, 0.170)
+        film.white = .init(1.0, 0.962, 0.850)
+        film.veil = .init(0.0055, 0.0048, 0.0036)
+        film.halation = .init(0.060, 0.018, 0.003)
+        film.halationSpread = 45
+        film.grain = 0.015
+        film.grainSize = 9
+        return film
+    }()
+    private static let tables = stock.tables
+
+    private func onFilm(_ image: CIImage, _ r: RenderRequest, _ s: CGFloat) -> CIImage {
+        var light = SceneLight.unfold(image, r.isLive ? SceneLight.screen : SceneLight.raw)
+        // It had a meter, so it is only as far over as people were told to shoot this film.
+        let speed = r.flashFired ? 1.15 : 1.35
+        light = Film.scale(light, by: (speed, speed, speed))
+        light = Stage.soften(light, sigma: 0.5 * s)
+        light = Stage.cornerSmear(light, sigma: 2.5 * s, clear: 0.7)
+        if r.flashFired { light = Stage.falloff(light, inner: 0.30, outer: 1.10, edgeLevel: 0.26) }
+        light = Stage.falloff(light, inner: 0.5, outer: 1.15, edgeLevel: 0.62)
+        return Stage.clamp(Self.stock.develop(light, tables: Self.tables, seed: r.seed))
+    }
 
     private static func film(flash: Bool) -> Data {
         Stage.cube { c in
@@ -364,6 +457,7 @@ struct SuperzoomLook: Look {
 
     func treatment(_ image: CIImage, _ r: RenderRequest) -> CIImage {
         let s = scale(of: image, for: self)
+        if r.film != nil { return onFilm(image, r, s) }
         // A real lens: sharp nearly to the corners, a little darker at the edges wide open.
         var out = Stage.cornerSmear(image, sigma: 2.5 * s, clear: 0.7)
         if r.flashFired { out = Stage.flash(out, bulb: Stage.neutralFlash, edgeLevel: 0.30) }

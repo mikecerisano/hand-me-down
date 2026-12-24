@@ -181,7 +181,7 @@ struct LookRenderer: Sendable {
             edge = look.workingLongEdge * corrections.zoom * (corrections.aspect == nil && corrections.straighten == 0 ? 1 : 1.6)
         }
         let developed = try develop(originalAt: url, longEdge: edge, development: development)
-        let original = Self.apply(corrections, to: developed, balanceBacklight: request.balanceBacklight)
+        let original = Self.apply(corrections, to: look.lens(developed, request), balanceBacklight: request.balanceBacklight)
         var request = request
         request.keepsShape = edits?.aspect != nil
         if let workshop = look as? WorkshopLook {

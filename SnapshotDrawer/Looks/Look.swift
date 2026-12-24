@@ -61,6 +61,11 @@ protocol Look: Sendable {
     var handlesEffect: Bool { get }
     /// Shot on the film engine, which wants the scene's whole range of light.
     var onFilm: Bool { get }
+    /// Drawn afresh for photos taken since the film engine. Earlier ones keep the old recipe.
+    var remade: Bool { get }
+    /// What the glass does to the shape of the picture. It comes before any crop, so moving a crop about
+    /// never bends the picture differently.
+    func lens(_ image: CIImage, _ request: RenderRequest) -> CIImage
 }
 
 extension Look {
@@ -68,6 +73,8 @@ extension Look {
     var pixelated: Bool { false }
     var handlesEffect: Bool { pixelated }
     var onFilm: Bool { false }
+    var remade: Bool { onFilm }
+    func lens(_ image: CIImage, _ request: RenderRequest) -> CIImage { image }
 }
 
 enum LookRegistry {

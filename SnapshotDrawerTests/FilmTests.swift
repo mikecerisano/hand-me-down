@@ -120,4 +120,94 @@ import Testing
         #expect(lit[0] > 0.11 && lit[0] <= 0.1 * powf(2, FaceLight.most) + 0.002)
         #expect(abs(lit[0] - lit[2]) < 0.001, "all three colours rise together")
     }
+
+    // MARK: The cameras drawn afresh
+
+    static let remade = ["pink-compact", "silver-brick", "disposable", "tough", "superzoom",
+                         "cinema-blockbuster", "cinema-storybook", "cinema-midnight", "cinema-dreamscape", "cinema-grindhouse"]
+
+    private func levels(_ image: CIImage) throws -> FinderLight { try #require(FinderLight.measure(image)) }
+
+    @Test(arguments: remade)
+    func theFinderIsAsBrightAsThePhoto(_ id: String) throws {
+        let look = LookRegistry.look(id: id), url = fixture("scene.heic")
+        #expect(look.remade)
+        var request = request(film: 1)
+        request.balanceBacklight = true
+        let scene = try renderer.develop(originalAt: url)
+        let live = LookRenderer.apply(nil, to: look.lens(scene, request), balanceBacklight: true)
+        let finder = try levels(renderer.preview(frame: live, look: look, lcdSize: CGSize(width: 640, height: 480), request: request))
+        let print = try levels(CIImage(cgImage: renderer.finished(originalAt: url, look: look, request: request)))
+        #expect(FinderMatchTests.gap(finder, print) <= 6, "\(id): finder \(finder.levels), photo \(print.levels)")
+    }
+
+    @Test(arguments: remade)
+    func aFlashStillLiftsTheSubject(_ id: String) {
+        let look = LookRegistry.look(id: id)
+        func sample(_ value: CGFloat, flash: Bool) -> Double {
+            let field = CIImage(color: CIColor(red: value, green: value * 0.82, blue: value * 0.70)).cropped(to: CGRect(x: 0, y: 0, width: 320, height: 240))
+            var request = RenderRequest(flashFired: flash, seed: 42)
+            request.film = 1
+            return Pixels(look.treatment(field, request)).mean(xRange: 130..<190, yRange: 90..<150).g
+        }
+        #expect(sample(0.96, flash: true) > sample(0.60, flash: true) + 6)
+        // Film gets the flash in the photo itself. The others add their little bulb's own.
+        if !look.onFilm { #expect(sample(0.25, flash: true) > sample(0.25, flash: false) + 6) }
+    }
+
+    @Test func noTwoOfThemLookAlike() throws {
+        var seen = [String: [Double]]()
+        for id in Self.remade {
+            let p = Pixels(try renderer.finished(originalAt: fixture("scene.heic"), look: LookRegistry.look(id: id), request: request(film: 1)))
+            var colours = [Double]()
+            for row in 1...3 { for column in 1...3 {
+                let x = p.width * column / 4, y = p.height * row / 4
+                let mean = p.mean(xRange: (x - 40)..<(x + 40), yRange: (y - 40)..<(y + 40))
+                colours += [mean.r, mean.g, mean.b]
+            } }
+            for (other, theirs) in seen {
+                let distance = zip(colours, theirs).map { abs($0 - $1) }.reduce(0, +)
+                #expect(distance > 120, "\(id) looks too much like \(other): \(distance)")
+            }
+            seen[id] = colours
+        }
+    }
+
+    @Test func theFisheyeBowsLinesAndKeepsTheCorners() throws {
+        try #require(Fisheye.isReady)
+        // Black below a line a quarter of the way up, white above it.
+        let size = CGRect(x: 0, y: 0, width: 400, height: 300)
+        let picture = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 400, height: 75))
+            .composited(over: CIImage(color: .white).cropped(to: size))
+        func edge(_ image: CIImage, x: Int) -> Int {
+            let p = Pixels(image)
+            return (2..<p.height - 2).first { p.brightness(aroundX: x, y: p.height - 1 - $0, half: 1) > 128 } ?? 0
+        }
+        let bent = Fisheye.bend(picture)
+        #expect(bent.extent == size)
+        #expect(edge(bent, x: 200) < edge(bent, x: 20) - 8, "the middle of a low line is pushed outward")
+        let look = LookRegistry.look(id: "tough")
+        #expect(edge(look.lens(picture, request(film: nil)), x: 200) == edge(picture, x: 200), "older photos stay straight")
+    }
+
+    @MainActor @Test func onlyTheFisheyeAsksForTheWidestLens() async throws {
+        let folder = tempDirectory(), name = "wide-\(UUID())"
+        let store = try #require(UserDefaults(suiteName: name))
+        defer { store.removePersistentDomain(forName: name); try? FileManager.default.removeItem(at: folder) }
+        let hardware = FakeCamera()
+        let model = CameraModel(camera: hardware, library: PhotoLibrary(directory: folder), reviewDuration: .zero,
+                                defaults: store, isolatedLineup: .beta)
+        func settles(on wide: Bool) async throws -> Bool {
+            for _ in 0..<200 { if await hardware.wide == wide { return true }; try await Task.sleep(for: .milliseconds(5)) }
+            return false
+        }
+        model.select("tough")
+        await model.appear()
+        #expect(await hardware.wide, "opened with it in hand")
+        model.select("disposable")
+        #expect(try await settles(on: false))
+        model.select("tough")
+        #expect(try await settles(on: true))
+        await model.disappear()
+    }
 }

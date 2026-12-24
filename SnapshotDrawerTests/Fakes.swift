@@ -82,6 +82,8 @@ actor FakeCamera: CameraCapturing {
         front = wanted
         events.append(wanted ? "front" : "back")
     }
+    private(set) var wide = false
+    func setWide(_ wanted: Bool) { wide = wanted }
     private(set) var zoomReach: CGFloat = 4
     func set(zoomReach: CGFloat) { self.zoomReach = zoomReach }
     func setZoom(_ factor: CGFloat) { events.append("zoom \(factor)") }

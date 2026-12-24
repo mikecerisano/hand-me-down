@@ -13,6 +13,8 @@ import Foundation
 struct Film: Sendable {
     typealias RGB = SIMD3<Float>
 
+    /// The light it was made for. A film for lamplight sees daylight as blue.
+    var balance = RGB(1, 1, 1)
     /// How much of each colour of light reaches each layer. Every row adds up to one, so grey stays grey.
     var sensitivity: [RGB] = [RGB(0.90, 0.10, 0.00), RGB(0.09, 0.85, 0.06), RGB(0.00, 0.06, 0.94)]
     /// Density gained for each tenfold rise in light, on the straight part of each layer's curve.
@@ -23,6 +25,9 @@ struct Film: Sendable {
     /// How far a layer with more density holds back each of the others: the colour of colour negative film.
     /// Rows are the layer doing it. A grey is unchanged, as all three layers agree about it.
     var restraint: [RGB] = [RGB(0, 0.34, 0.19), RGB(0.26, 0, 0.26), RGB(0.12, 0.22, 0)]
+    /// Below this, in powers of ten from a grey card, the layers leave each other alone. A richly coloured film
+    /// would otherwise turn the sensor's noise in the dark into coloured speckle.
+    var restraintFrom: Float = -9
     /// What the paper sees of each dye, which none of them keeps to its own colour.
     var dyes: [RGB] = [RGB(1.00, 0.05, 0.01), RGB(0.06, 1.00, 0.07), RGB(0.02, 0.09, 1.00)]
 
@@ -36,6 +41,8 @@ struct Film: Sendable {
     var timing = RGB(-0.030, 0.004, 0.048)
     /// Colour in the paper's white and in the thinnest black the scan would give.
     var white = RGB(0.985, 0.965, 0.915)
+    /// Colour the lab leans the dark and the bright parts of the print toward. Black and white stay clear of it.
+    var shade = RGB(0, 0, 0), glow = RGB(0, 0, 0)
     var veil = RGB(0.006, 0.0075, 0.007)
 
     /// Light coming back off the base, by layer, as a share of what arrived. The red layer is nearest the base.
@@ -44,6 +51,8 @@ struct Film: Sendable {
     var halationSpread: CGFloat = 70
     /// Unevenness of a mid-grey, in density, and the size of a clump in thousandths of a millimetre.
     var grain: CGFloat = 0.050, grainSize: CGFloat = 13
+    /// Turned by a camera's own ruler, on top of `grain`, without making its tables again.
+    var grainPush: CGFloat = 1
 
     // MARK: Curves
 
@@ -60,7 +69,7 @@ struct Film: Sendable {
 
     /// Scene light to the density of the three dyes in the negative.
     func negative(_ scene: RGB) -> RGB {
-        let light = Self.paled(scene)
+        let light = Self.paled(scene) * balance
         var exposure = RGB(repeating: 0)
         for i in 0..<3 { exposure[i] = log10f(max(1e-5, (sensitivity[i] * light).sum()) / 0.18) }
         let first = RGB(layer(exposure.x, 0), layer(exposure.y, 1), layer(exposure.z, 2))
@@ -70,6 +79,7 @@ struct Film: Sendable {
             var held: Float = 0
             for from in 0..<3 where from != to { held += restraint[from][to] * (level[from] - level[to]) }
             // The couplers run out as a layer fills up, which is why bright lights go pale on film and not neon.
+            if restraintFrom > -9 { held /= 1 + expf((restraintFrom - log10f(max(1e-5, light.sum() / 3) / 0.18)) * 6) }
             exposure[to] -= held / (1 + expf((exposure[to] - 0.55) * 7))
         }
         return RGB(layer(exposure.x, 0), layer(exposure.y, 1), layer(exposure.z, 2))
@@ -88,7 +98,7 @@ struct Film: Sendable {
     /// Density in the negative to the finished print, as sRGB values.
     func print(_ density: RGB) -> RGB {
         func seen(_ d: RGB) -> RGB { dyes[0] * d.x + dyes[1] * d.y + dyes[2] * d.z }
-        let grey = seen(negative(RGB(repeating: 0.18)))
+        let grey = seen(negative(RGB(repeating: 0.18) / balance))
         let through = seen(density)
         var paper = RGB(repeating: 0)
         for i in 0..<3 {
@@ -104,7 +114,9 @@ struct Film: Sendable {
             let light = powf(10, -d / whole)
             out[i] = Self.encode((veil[i] + (1 - veil[i]) * light) * white[i])
         }
-        return out
+        let l = (out * RGB(0.299, 0.587, 0.114)).sum()
+        out += shade * ((1 - l) * (1 - l) * min(1, l * 5)) + glow * (l * l * min(1, (1 - l) * 5))
+        return out.clamped(lowerBound: RGB(repeating: 0), upperBound: RGB(repeating: 1))
     }
 
     static func encode(_ v: Float) -> Float {
@@ -164,7 +176,7 @@ struct Film: Sendable {
         // The fourth root spreads the dark end out over the table, as the eye and the film both do.
         out = Self.gamma(Film.scale(out, by: Self.even(1 / CGFloat(Self.top))), 0.25)
         out = Self.apply(tables.negative, to: out)
-        if grain > 0 { out = grained(out, strength: tables.grain, scale: scale, seed: seed) }
+        if grain > 0, grainPush > 0 { out = grained(out, strength: tables.grain, scale: scale, seed: seed) }
         return Self.apply(tables.print, to: out)
     }
 
@@ -196,7 +208,7 @@ struct Film: Sendable {
             .cropped(to: negative.extent)
         let multiply = CIFilter.multiplyCompositing()
         multiply.inputImage = clumps
-        multiply.backgroundImage = Film.scale(Self.apply(strength, to: negative), by: Self.even(fade))
+        multiply.backgroundImage = Film.scale(Self.apply(strength, to: negative), by: Self.even(fade * grainPush))
         return Self.add(multiply.outputImage!, to: negative)
     }
 

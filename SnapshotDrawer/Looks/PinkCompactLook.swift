@@ -7,6 +7,7 @@ import Foundation
 struct PinkCompactLook: Look {
     let id = "pink-compact"
     let workingLongEdge: CGFloat = 3264
+    let remade = true
 
     static let highlightClip: CGFloat = 0.92
 
@@ -14,6 +15,8 @@ struct PinkCompactLook: Look {
         let extent = image.extent
         // Pixel-sized effects shrink with the picture so the live view matches the finished photo.
         let scale = max(extent.width, extent.height) / workingLongEdge
+
+        if request.film != nil { return bright(image, request, scale) }
 
         // In the order the camera did it. The lens: a small zoom, soft in the corners.
         var result = Stage.cornerSmear(image, sigma: 4 * scale, clear: 0.6)
@@ -37,6 +40,34 @@ struct PinkCompactLook: Look {
         let clamp = CIFilter.colorClamp()
         clamp.inputImage = result
         return clamp.outputImage!.cropped(to: extent)
+    }
+
+    /// The night-out camera: a stop of light too many, skin gone to porcelain with pink in it, lips and red
+    /// things loud, and the dark clean and inky.
+    private static let porcelain = Stage.cube { c in
+        let l = Stage.luma(c)
+        var c: Stage.RGB = (l + (c.r - l) * 1.22, l + (c.g - l) * 1.10, l + (c.b - l) * 1.20)
+        func tone(_ v: Float) -> Float {
+            let x = min(1, max(0, v * 1.22))
+            return x + (x * x * (3 - 2 * x) - x) * 0.60
+        }
+        c = (tone(c.r * 1.03), tone(c.g * 0.985), tone(c.b * 1.045))
+        let y = min(1, max(0, Stage.luma(c))), dark = powf(1 - y, 3), middle = 4 * y * (1 - y)
+        return (c.r + 0.022 * middle - 0.004 * dark, c.g - 0.012 * middle, c.b + 0.016 * middle + 0.022 * dark)
+    }
+    private func bright(_ image: CIImage, _ request: RenderRequest, _ scale: CGFloat) -> CIImage {
+        var out = Stage.cornerSmear(image, sigma: 4 * scale, clear: 0.6)
+        out = Self.radialFalloff(out, innerRadius: 0.6, outerRadius: 1.1, edgeLevel: 0.88)
+        if request.flashFired { out = Stage.flash(out, edgeLevel: 0.30) }
+        out = Stage.apply(cube: Self.porcelain, to: out)
+        out = Self.fringe(out, sigma: 3.5 * scale)
+        out = Stage.bloom(out, threshold: 0.86, sigma: 16 * scale, amount: 0.12)
+        out = Stage.soften(out, sigma: 0.8 * scale)
+        out = Stage.smearColour(out, sigma: 3 * scale)
+        out = Stage.grain(out, seed: request.seed, base: 0, shadows: 0.012, size: max(1, (3 * scale).rounded()), chroma: 0.05)
+        out = Stage.noise(out, seed: request.seed, luminance: 0.018, chroma: 0)
+        out = Stage.sharpen(out, radius: 1.8 * scale, intensity: 1.0)
+        return Stage.clamp(Self.compressionBlocks(out, blockSize: max(1, 8 * scale)))
     }
 
     func frame(_ image: CIImage, _ request: RenderRequest) -> CIImage {

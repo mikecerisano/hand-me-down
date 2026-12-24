@@ -37,6 +37,8 @@ struct CameraSpec: Identifiable, Equatable, Sendable {
     var windsOn = false
     /// Whether the flash lamp shows a charging cycle.
     var flashCharges = false
+    /// Uses the phone's widest lens, where there is one.
+    var takesItAllIn: Bool { look.id == "tough" }
     /// Whether it has a flash at all. A games console's camera cartridge never did.
     var hasFlash = true
     // Only the unlocked app installs these immutable, local revisions.
@@ -73,7 +75,7 @@ enum CameraCatalog {
                    trait: "black and white film with real grain", shutterSound: (.plasticShutter, 0.6),
                    hasDateStamp: false),
         CameraSpec(body: .tough, look: ToughLook(), name: "Rhino WP", era: "2009",
-                   trait: "punchy holiday colour, sharp to the corners", shutterSound: (.digitalShutter, 0.6),
+                   trait: "takes it all in, and bends the edges", shutterSound: (.digitalShutter, 0.6),
                    zoomSound: (.zoomMotorHigh, 0.26), hasDateStamp: true),
         // Retains the "superzoom" look ID so older pictures still open.
         CameraSpec(body: .pointAndShoot, look: SuperzoomLook(), name: "Vesper 35", era: "1994",

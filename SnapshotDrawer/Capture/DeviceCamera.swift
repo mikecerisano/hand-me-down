@@ -24,6 +24,8 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
     private let audioOutput = AVCaptureAudioDataOutput()
     private let soundQueue = DispatchQueue(label: "app.snapshotdrawer.sound")
     private var front = false
+    /// The camera in hand wants the widest lens. The front has only the one.
+    private var wide = false
     private var configured = false
     private var sessionRequested = false
     /// Whether the last interruption came from another app sharing the screen.
@@ -77,28 +79,49 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
         try await onQueue {
             self.zoomLeft = self.device?.videoZoomFactor
             guard self.configured, wanted != self.front else { return }
-            guard let camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: wanted ? .front : .back) else {
-                throw DeviceCameraError.noCamera
-            }
-            let input = try AVCaptureDeviceInput(device: camera)
-            self.lampOut()
-            self.session.beginConfiguration()
-            defer { self.session.commitConfiguration() }
-            if let old = self.videoInput { self.session.removeInput(old) }
-            guard self.session.canAddInput(input) else {
-                // Put the old camera back rather than leave the session with none.
-                if let old = self.videoInput, self.session.canAddInput(old) { self.session.addInput(old) }
-                throw DeviceCameraError.cannotConfigure
-            }
-            self.session.addInput(input)
-            // A change of lens can quietly switch these off again.
-            if self.photoOutput.isZeroShutterLagSupported { self.photoOutput.isZeroShutterLagEnabled = true }
-            if self.photoOutput.isResponsiveCaptureSupported { self.photoOutput.isResponsiveCaptureEnabled = true }
-            self.videoInput = input
-            self.device = camera
+            guard let camera = Self.lens(front: wanted, wide: self.wide) else { throw DeviceCameraError.noCamera }
+            try self.use(camera)
             self.front = wanted
             self.orientConnections()
         }
+    }
+
+    func setWide(_ wanted: Bool) async {
+        _ = try? await onQueue {
+            guard wanted != self.wide else { return }
+            self.wide = wanted
+            // Before the session is made there is nothing to change, and the front has only one lens.
+            guard self.configured, !self.front, let camera = Self.lens(front: false, wide: wanted),
+                  camera.uniqueID != self.device?.uniqueID else { return }
+            // If it cannot be had, the lens already in use goes on working.
+            try self.use(camera)
+            self.orientConnections()
+        }
+    }
+
+    private static func lens(front: Bool, wide: Bool) -> AVCaptureDevice? {
+        if wide, !front, let widest = AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .back) { return widest }
+        return AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: front ? .front : .back)
+    }
+
+    /// Called only on the camera's queue.
+    private func use(_ camera: AVCaptureDevice) throws {
+        let input = try AVCaptureDeviceInput(device: camera)
+        lampOut()
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        if let old = videoInput { session.removeInput(old) }
+        guard session.canAddInput(input) else {
+            // Put the old camera back rather than leave the session with none.
+            if let old = videoInput, session.canAddInput(old) { session.addInput(old) }
+            throw DeviceCameraError.cannotConfigure
+        }
+        session.addInput(input)
+        // A change of lens can quietly switch these off again.
+        if photoOutput.isZeroShutterLagSupported { photoOutput.isZeroShutterLagEnabled = true }
+        if photoOutput.isResponsiveCaptureSupported { photoOutput.isResponsiveCaptureEnabled = true }
+        videoInput = input
+        device = camera
     }
 
     func setSteady(_ on: Bool) async {
@@ -477,7 +500,7 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
 
     private func configureIfNeeded() throws {
         guard !configured else { return }
-        guard let camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) else {
+        guard let camera = Self.lens(front: false, wide: wide) else {
             throw DeviceCameraError.noCamera
         }
         let input = try AVCaptureDeviceInput(device: camera)

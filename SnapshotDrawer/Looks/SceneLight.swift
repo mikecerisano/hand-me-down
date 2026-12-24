@@ -31,13 +31,23 @@ enum SceneLight {
         return (low + high) / 2
     }
 
+    /// The phone's own contrast has already lifted the middle of a picture it finished, in the finder and in a
+    /// HEIC alike, so a little less light goes through to the film and all three come out as bright.
+    private static let eased: Float = 0.875
+
     /// Folded picture to scene light.
     /// One look-up, and then a plain power. Doing it as a sum of two powers of the picture went wrong: Core
     /// Image took one for the other whenever the picture was itself still to be drawn.
     static func unfold(_ picture: CIImage, _ fold: Fold = raw) -> CIImage {
-        let k = CGFloat(1 + fold.extra)
-        let opened = apply(fold.extra == raw.extra ? opening : openingScreen, to: Stage.clamp(picture))
+        let finished = fold.extra != raw.extra
+        let k = CGFloat((1 + fold.extra) * (finished ? eased : 1))
+        let opened = apply(finished ? openingScreen : opening, to: Stage.clamp(picture))
         return Film.scale(Film.gamma(opened, gamma), by: (k, k, k))
+    }
+
+    /// The picture as a screen would show it, with everything over white simply white, for finding lamps by.
+    static func view(_ picture: CIImage, _ fold: Fold = raw) -> CIImage {
+        fold.extra == raw.extra ? apply(viewing, to: Stage.clamp(picture)) : picture
     }
 
     /// Scene light to folded picture.
@@ -56,6 +66,7 @@ enum SceneLight {
 
     private static let side = 64
     private static let folding = table { value(powf($0, 4) * (1 + raw.extra)) }
+    private static let viewing = table { min(1, powf(light($0), 1 / gamma)) }
     private static let opening = table { powf(light($0) / (1 + raw.extra), 1 / gamma) }
     private static let openingScreen = table { powf(light($0, screen) / (1 + screen.extra), 1 / gamma) }
     private static func table(_ curve: (Float) -> Float) -> Data {
@@ -85,7 +96,7 @@ enum SceneLight {
     private static func plain(_ raw: CIRAWFilter) {
         raw.sharpnessAmount = 0
         raw.luminanceNoiseReductionAmount = raw.isLuminanceNoiseReductionSupported ? 0.3 : 0
-        raw.colorNoiseReductionAmount = raw.isColorNoiseReductionSupported ? 0.6 : 0
+        raw.colorNoiseReductionAmount = raw.isColorNoiseReductionSupported ? 1 : 0
         raw.boostAmount = 0
         raw.boostShadowAmount = 0
         raw.extendedDynamicRangeAmount = 2

@@ -50,7 +50,7 @@ private actor LiveRenderer {
             return await workshop?.finder.render(frame, movieFrame: job.recording == nil ? nil : job.request.movieFrame)
         }
         workshop = nil
-        let prepared = LookRenderer.apply(job.light, to: frame.image, balanceBacklight: job.request.balanceBacklight)
+        let prepared = LookRenderer.apply(job.light, to: job.look.lens(frame.image, job.request), balanceBacklight: job.request.balanceBacklight)
         let picture = renderer.preview(frame: prepared, look: job.look, lcdSize: job.size, request: job.request)
         return LookRenderer.context.createCGImage(picture, from: picture.extent.integral)
     }
@@ -541,7 +541,9 @@ extension CameraSpec {
             resetZoom()
             putLampOut()
         }
+        let hadWide = camera.takesItAllIn
         camera = selected
+        if hadWide != selected.takesItAllIn { changeLens() }
         if changing, hadLamp != selected.hasVideoLight {
             // Swiping past a lamp never lights it, and never costs the other cameras their flash.
             if hadLamp { flashOn = flashBesideLamp }
@@ -571,6 +573,18 @@ extension CameraSpec {
         lcdImage = incoming?.camera.id == camera.id ? incoming?.image : nil
         chargeFlash()
         dismissReview()
+    }
+
+    /// The camera's own queue keeps this ahead of any shot that follows it.
+    private func changeLens() {
+        let wide = camera.takesItAllIn
+        Task {
+            await hardware.setWide(wide)
+            guard camera.takesItAllIn == wide else { return }
+            finderSample = nil
+            zoomReach = await hardware.zoomReach
+            supportsRAW = await hardware.supportsRAW
+        }
     }
 
     /// Moves along the drawer by `offset` cameras, wrapping at the ends.
@@ -904,6 +918,7 @@ extension CameraSpec {
                     guard wanted, session == opening else { return }
                 }
                 do {
+                    await hardware.setWide(camera.takesItAllIn)
                     try await hardware.start()
                     break
                 } catch {
@@ -1662,7 +1677,7 @@ extension CameraSpec {
             let needed = (look as? WorkshopLook)?.previewEdge(edge, edits: edits) ?? edge
             guard let original = try? renderer.develop(originalAt: url, longEdge: needed,
                                                         development: request.development(for: look)) else { return nil }
-            let prepared = LookRenderer.apply(edits, to: original, balanceBacklight: request.balanceBacklight)
+            let prepared = LookRenderer.apply(edits, to: look.lens(original, request), balanceBacklight: request.balanceBacklight)
             let picture = renderer.preview(frame: prepared, look: look,
                                            lcdSize: finder.printSize(for: size), request: request, live: false)
             // Drawn here, so nothing is left to decode on the main thread when it reaches the screen.

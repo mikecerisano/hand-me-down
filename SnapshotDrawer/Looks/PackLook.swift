@@ -6,6 +6,7 @@ struct PackLook: Look {
     let camera: PackCamera
     var id: String { camera.rawValue }
     var handlesEffect: Bool { true }
+    var onFilm: Bool { CinemaFilm.stocks[camera] != nil }
     var workingLongEdge: CGFloat {
         switch camera {
         case .spark: 2048
@@ -19,6 +20,9 @@ struct PackLook: Look {
         let edge = max(image.extent.width, image.extent.height)
         let scale = edge / 2000
         let strength = CGFloat(max(0, min(2, 1 + request.effect)))
+        if request.film != nil, let stock = CinemaFilm.stocks[camera] {
+            return CinemaFilm.shoot(image, on: stock, camera, request, scale: scale, strength: strength)
+        }
         var light = image
         // Lens softness precedes the negative. Coloured light returns use
         // the original sources and are laid over the dye colours below.

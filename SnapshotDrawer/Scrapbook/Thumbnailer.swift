@@ -50,7 +50,7 @@ actor Thumbnailer {
             }
         }
         guard !Task.isCancelled else { return nil }
-        let original = LookRenderer.apply(effective, to: developed, balanceBacklight: request.balanceBacklight)
+        let original = LookRenderer.apply(effective, to: look.lens(developed, request), balanceBacklight: request.balanceBacklight)
         let longest = max(original.extent.width, original.extent.height)
         let fit = workingEdge / longest
         let picture = renderer.preview(frame: original, look: look,

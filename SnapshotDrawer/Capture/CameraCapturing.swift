@@ -81,6 +81,8 @@ protocol CameraCapturing: Sendable {
     var isFront: Bool { get async }
     /// Switches between the camera facing away and the one facing the person holding the phone.
     func setFront(_ front: Bool) async throws
+    /// Changes to the widest lens on the back, or away from it. Phones with only one lens there keep it.
+    func setWide(_ wide: Bool) async
     /// How far this lens can zoom, never past 4.
     var zoomReach: CGFloat { get async }
     /// Clamped to 1 and `zoomReach`.
@@ -112,6 +114,7 @@ enum ScreenTurn: Sendable { case landscapeRight, portrait, landscapeLeft, upside
 
 extension CameraCapturing {
     func setSteady(_ on: Bool) async {}
+    func setWide(_ wide: Bool) async {}
     /// Unless a camera says otherwise, its finder is already the right way up.
     func finderPose() async -> FinderPose { FinderPose() }
     func turned(to orientation: ScreenTurn) async {}
