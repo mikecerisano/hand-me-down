@@ -294,7 +294,9 @@ import XCTest
         middle.doubleTap()
         XCTAssertTrue(whole.waitForExistence(timeout: 5))
         saveScreenshot(named: "looking-closer")
-        app.pinch(withScale: 0.3, velocity: -2)
+        // Drawn on a smaller simulator, the inner screen has black bars above and below, and a finger that comes
+        // down there is outside the app. Both have to be on the picture.
+        (innerScreen ? app.images["Picture"] : app).pinch(withScale: 0.3, velocity: -2)
         XCTAssertTrue(whole.waitForNonExistence(timeout: 6))
         XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 6), "the print is not left stuck")
     }
