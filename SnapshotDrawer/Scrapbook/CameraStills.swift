@@ -197,6 +197,9 @@ struct CameraStillsTaker: View {
                 CameraSitting(camera: spec, cameras: cameras, width: 80).id(sitting)
             }
         }
+        // No size of its own. As large as the drawer, it was found in place of a new print's EDIT and DELETE
+        // by VoiceOver, hidden or not.
+        .frame(width: 0, height: 0)
         .allowsHitTesting(false).accessibilityHidden(true)
         .task(id: wanted) { await CameraStills.shared.find(wanted) }
         .task(id: Turn(idle: idle, cameras: wanted)) { await takePictures() }
