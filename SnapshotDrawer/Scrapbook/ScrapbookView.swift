@@ -523,9 +523,9 @@ struct ScrapbookView: View {
         }
     }
 
-    /// Top right, over a print.
+    /// Top right, over a print. Sideways the print's own labels lie lower, and it must stay clear of DELETE there too.
     private var undoDelete: some View {
-        PutBackTape(model: model).padding(.top, 52).padding(.trailing, 14)
+        PutBackTape(model: model).padding(.top, 60).padding(.trailing, 14)
     }
 
     /// A save goes on while the drawer is looked through. With the tray down, this says how it is going and how it went.

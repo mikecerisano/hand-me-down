@@ -385,7 +385,8 @@ import XCTest
     func testTheCamerasComingOutKeepThePlaceInALongDrawer() throws {
         guard let folder = ProcessInfo.processInfo.environment["BRING"] else { throw XCTSkip("no test photos") }
         let app = XCUIApplication()
-        app.launchArguments = ["-hinge", "open", "-library", UUID().uuidString, "-bringIn", folder, "-printWidth", "220"]
+        let library = UUID().uuidString
+        app.launchArguments = ["-hinge", "open", "-library", library, "-bringIn", folder, "-printWidth", "220"]
         let device = XCUIDevice.shared, orientation = device.orientation
         device.orientation = .landscapeLeft
         defer { device.orientation = orientation }
@@ -397,6 +398,10 @@ import XCTest
             let shot = XCTAttachment(screenshot: app.screenshot())
             shot.name = name; shot.lifetime = .keepAlways; add(shot)
         }
+        // Opened again, or the last one brought in may be out on its own.
+        app.terminate()
+        app.launchArguments = ["-hinge", "open", "-library", library, "-printWidth", "220"]
+        app.launch()
         sleep(3)
         showCameras(false, in: app)
         app.swipeUp(velocity: .slow); app.swipeUp(velocity: .slow)
