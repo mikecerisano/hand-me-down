@@ -29,6 +29,10 @@ struct LookRenderer: Sendable {
         /// The whole range of light, folded into a picture by `SceneLight`, for cameras on the film engine.
         case film(FinderLight?, flash: Bool)
 
+        /// As the finder had it from its darkest tones to its brightest, with what was brighter still eased in
+        /// under white. For every camera since the second engine.
+        case matched(FinderLight?, flash: Bool, faces: Bool)
+
         // A processed photo without a finder reading decodes identically
         // for every camera. Reuse it across the entire look sheet.
         func forSource(_ url: URL) -> Self {
@@ -43,7 +47,7 @@ struct LookRenderer: Sendable {
         func matchingFinder(_ developed: CIImage) -> CIImage {
             let reference: FinderLight
             switch self {
-            case .pack(false, let light?), .finder(let light, _): reference = light
+            case .pack(false, let light?), .finder(let light, _), .matched(let light?, false, _): reference = light
             default: return developed
             }
             guard let light = FinderLight.measure(developed) else { return developed }
@@ -60,10 +64,14 @@ struct LookRenderer: Sendable {
             return try SceneLight.develop(url, isRAW: Self.rawExtensions.contains(url.pathExtension.lowercased()),
                                           longEdge: longEdge, light: light, flash: flash, in: Self.developing)
         }
+        if case .matched(let light, let flash, let faces) = development {
+            return try SceneLight.matched(url, isRAW: Self.rawExtensions.contains(url.pathExtension.lowercased()),
+                                          longEdge: longEdge, light: light, flash: flash, faces: faces, in: Self.developing)
+        }
         if Self.rawExtensions.contains(url.pathExtension.lowercased()), let raw = CIRAWFilter(imageURL: url) {
             raw.sharpnessAmount = 0
             switch development {
-            case .standard, .film:
+            case .standard, .film, .matched:
                 raw.luminanceNoiseReductionAmount = 0
                 raw.colorNoiseReductionAmount = 0
             case .pack(let flash, _):

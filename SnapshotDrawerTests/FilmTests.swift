@@ -63,6 +63,9 @@ import Testing
         #expect(request(film: nil, flash: true).development(for: look) == .standard)
         #expect(request(film: 1, light: light).development(for: look) == .film(light, flash: false))
         #expect(request(film: 1, light: light).development(for: PinkCompactLook()) == .finder(light, quiet: false))
+        #expect(request(film: 1, light: light).development(for: InstantLook()) == .finder(light, quiet: false))
+        #expect(request(film: 2, light: light).development(for: look) == .matched(light, flash: false, faces: true))
+        #expect(request(film: 2, light: light).development(for: ToyLook()) == .matched(light, flash: false, faces: false))
     }
 
     @Test func onlyANewFilmPrintGetsANewName() {
@@ -74,6 +77,7 @@ import Testing
         }
         #expect(key("disposable", nil) != key("disposable", 1))
         #expect(key("toy", nil) == key("toy", 1))
+        #expect(key("toy", 1) != key("toy", 2) && key("disposable", 1) != key("disposable", 2))
     }
 
     @Test func aNewPhotoIsMarkedAndAnOldRecordIsNot() async throws {
@@ -121,10 +125,67 @@ import Testing
         #expect(abs(lit[0] - lit[2]) < 0.001, "all three colours rise together")
     }
 
+    // MARK: What the finder shows is what the photo is
+
+    /// A finder as a phone draws one: from the light the sensor had, with the bright end held back. It is not made
+    /// from the phone's development of the RAW, which has too much contrast and is what once burnt the photos out.
+    private func finderPicture() throws -> CIImage {
+        let raw = try #require(CIRAWFilter(imageURL: fixture("portrait.dng")))
+        raw.sharpnessAmount = 0
+        raw.boostAmount = 0
+        raw.boostShadowAmount = 0
+        raw.isGamutMappingEnabled = false
+        raw.exposure -= 3
+        let sensor = try #require(raw.outputImage)
+        // The tone curve is a cube of display values, which are what the picture is once named so.
+        let light = try #require(LookRenderer.context.createCGImage(sensor, from: sensor.extent, format: .RGBA16,
+                                                                    colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!))
+        let held = Stage.cube { c in
+            func tone(_ v: Float) -> Float { 0.75 * (1 - expf(-6 * max(0, v))) }
+            return (tone(c.r), tone(c.g), tone(c.b))
+        }
+        let picture = Stage.apply(cube: held, to: CIImage(cgImage: light))
+        return CIImage(cgImage: try #require(LookRenderer.context.createCGImage(picture, from: picture.extent)))
+    }
+
+    /// From the shadows to the brightest twentieth, not only through the middle: a photo that agreed there
+    /// still burnt out a television the finder had shown perfectly well.
+    @Test(arguments: LookRegistry.all.map(\.id))
+    func aPhotoIsItsFinderFromDarkToBright(_ id: String) throws {
+        let look = LookRegistry.look(id: id), shown = try finderPicture()
+        var request = request(film: SceneLight.engine, light: FinderLight(levels: try levels(shown).levels, match: 1))
+        request.balanceBacklight = true
+        let live = LookRenderer.apply(nil, to: look.lens(shown, request), balanceBacklight: true)
+        func tones(_ image: CIImage) -> [Int] {
+            let p = Pixels(LookRenderer.resize(image, longEdge: 160))
+            var all = [Double]()
+            for y in 1..<p.height - 1 { for x in 1..<p.width - 1 { all.append(p.brightness(aroundX: x, y: y, half: 1)) } }
+            all.sort()
+            return [5, 10, 50, 90, 95].map { Int(all[all.count * $0 / 100]) }
+        }
+        let finder = tones(renderer.preview(frame: live, look: look, lcdSize: CGSize(width: 1200, height: 900), request: request))
+        let photo = tones(CIImage(cgImage: try renderer.finished(originalAt: fixture("portrait.dng"), look: look, request: request)))
+        for (a, b) in zip(finder, photo) { #expect(abs(a - b) <= 14, "\(id): finder \(finder), photo \(photo)") }
+    }
+
+    @Test func theToneCurveOnlyEverRisesAndSavesWhiteForLamps() {
+        for readings: [(x: Float, y: Float)] in [[(0.1, 0.05), (0.2, 0.2), (0.35, 0.4), (0.5, 0.55), (0.7, 0.7)], [(0.3, 0.3), (0.301, 0.31), (0.31, 0.3), (0.6, 0.9), (0.61, 0.5)], []] {
+            let curve = ToneCurve(readings)
+            var last: Float = -0.001
+            for i in 0...200 {
+                let y = curve.value(Float(i) / 100)
+                #expect(y >= last - 0.0005 && y <= 1)
+                last = y
+            }
+        }
+        #expect(ToneCurve([(0.1, 0.05), (0.35, 0.4), (0.7, 0.7)]).value(0.9) < 0.9)
+    }
+
     // MARK: The cameras drawn afresh
 
     static let remade = ["pink-compact", "silver-brick", "disposable", "tough", "superzoom",
-                         "cinema-blockbuster", "cinema-storybook", "cinema-midnight", "cinema-dreamscape", "cinema-grindhouse"]
+                         "cinema-blockbuster", "cinema-storybook", "cinema-midnight", "cinema-dreamscape", "cinema-grindhouse",
+                         "instant", "bw-rangefinder", "professional-sitter", "analog-attic", "instant-peel"]
 
     private func levels(_ image: CIImage) throws -> FinderLight { try #require(FinderLight.measure(image)) }
 
@@ -132,7 +193,7 @@ import Testing
     func theFinderIsAsBrightAsThePhoto(_ id: String) throws {
         let look = LookRegistry.look(id: id), url = fixture("scene.heic")
         #expect(look.remade)
-        var request = request(film: 1)
+        var request = request(film: SceneLight.engine)
         request.balanceBacklight = true
         let scene = try renderer.develop(originalAt: url)
         let live = LookRenderer.apply(nil, to: look.lens(scene, request), balanceBacklight: true)
@@ -147,7 +208,7 @@ import Testing
         func sample(_ value: CGFloat, flash: Bool) -> Double {
             let field = CIImage(color: CIColor(red: value, green: value * 0.82, blue: value * 0.70)).cropped(to: CGRect(x: 0, y: 0, width: 320, height: 240))
             var request = RenderRequest(flashFired: flash, seed: 42)
-            request.film = 1
+            request.film = SceneLight.engine
             return Pixels(look.treatment(field, request)).mean(xRange: 130..<190, yRange: 90..<150).g
         }
         #expect(sample(0.96, flash: true) > sample(0.60, flash: true) + 6)
@@ -158,7 +219,7 @@ import Testing
     @Test func noTwoOfThemLookAlike() throws {
         var seen = [String: [Double]]()
         for id in Self.remade {
-            let p = Pixels(try renderer.finished(originalAt: fixture("scene.heic"), look: LookRegistry.look(id: id), request: request(film: 1)))
+            let p = Pixels(try renderer.finished(originalAt: fixture("scene.heic"), look: LookRegistry.look(id: id), request: request(film: SceneLight.engine)))
             var colours = [Double]()
             for row in 1...3 { for column in 1...3 {
                 let x = p.width * column / 4, y = p.height * row / 4

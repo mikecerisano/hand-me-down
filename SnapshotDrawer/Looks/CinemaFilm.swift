@@ -111,7 +111,7 @@ enum CinemaFilm {
 
     static func shoot(_ image: CIImage, on stock: Stock, _ camera: PackCamera, _ request: RenderRequest,
                       scale: CGFloat, strength: CGFloat) -> CIImage {
-        let fold = request.isLive ? SceneLight.screen : SceneLight.raw
+        let fold = request.fold
         var light = SceneLight.unfold(image, fold), film = stock.film
         // Even a studio's flash falls away toward the corners.
         if request.flashFired { light = Stage.falloff(light, inner: 0.30, outer: 1.08, edgeLevel: 0.40) }

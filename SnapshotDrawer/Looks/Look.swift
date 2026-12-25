@@ -23,8 +23,16 @@ struct RenderRequest: Sendable {
     /// Which film engine it is developed for. Nil for photos from before there was one, which keep their look.
     var film: Int?
 
+    private var engine: Int { film ?? 0 }
+    /// Whether this photo gets the camera's film recipe, or was taken before the camera had one.
+    func isOnFilm(_ look: any Look) -> Bool { look.onFilm && engine >= look.filmSince }
+    /// How the light above white is held in what a film camera is handed.
+    var fold: SceneLight.Fold { isLive || engine >= 2 ? SceneLight.screen : SceneLight.raw }
+
     func development(for look: any Look) -> LookRenderer.Development {
-        if film != nil, look.onFilm { return .film(finderLight, flash: flashFired) }
+        // Since the second engine every camera starts from the picture its finder had, bright end included.
+        if engine >= 2 { return .matched(flashFired ? nil : finderLight, flash: flashFired, faces: look.onFilm) }
+        if isOnFilm(look) { return .film(finderLight, flash: flashFired) }
         // A photo that carries its finder's brightness is made to match it, whichever camera prints it.
         if !flashFired, let finderLight, finderLight.solved {
             return .finder(finderLight, quiet: look is PackLook || look is WorkshopLook)
@@ -37,6 +45,7 @@ struct RenderRequest: Sendable {
 
     /// The photo with no look on it, as bright as its finder was.
     var plainDevelopment: LookRenderer.Development {
+        if engine >= 2 { return .matched(flashFired ? nil : finderLight, flash: flashFired, faces: false) }
         guard !flashFired, let finderLight, finderLight.solved else { return .standard }
         return .finder(finderLight, quiet: false)
     }
@@ -61,6 +70,8 @@ protocol Look: Sendable {
     var handlesEffect: Bool { get }
     /// Shot on the film engine, which wants the scene's whole range of light.
     var onFilm: Bool { get }
+    /// The first engine it was on film for.
+    var filmSince: Int { get }
     /// Drawn afresh for photos taken since the film engine. Earlier ones keep the old recipe.
     var remade: Bool { get }
     /// What the glass does to the shape of the picture. It comes before any crop, so moving a crop about
@@ -73,6 +84,7 @@ extension Look {
     var pixelated: Bool { false }
     var handlesEffect: Bool { pixelated }
     var onFilm: Bool { false }
+    var filmSince: Int { 1 }
     var remade: Bool { onFilm }
     func lens(_ image: CIImage, _ request: RenderRequest) -> CIImage { image }
 }

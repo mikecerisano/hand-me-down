@@ -8,7 +8,7 @@ import os
 /// photo for a film camera can be cropped, turned and relit like every other, and the film still gets it all.
 enum SceneLight {
     /// The film engine a photo is taken for now. A print keeps the one it was made with.
-    static let engine = 1
+    static let engine = 2
 
     /// How much is held above white, and how suddenly it begins. A picture the phone has already finished has
     /// very little up there: its white is a white wall.
@@ -132,6 +132,41 @@ enum SceneLight {
         }
         let faces = faces(in: picture, of: url)
         return faces.isEmpty ? picture : fold(FaceLight.dodge(unfold(picture), faces: faces))
+    }
+
+    /// The photo with the tones its finder had. The phone holds back the bright parts of what it shows, far
+    /// more than it says in the RAW, so matching the middle alone left lamps and screens burnt out.
+    static func matched(_ url: URL, isRAW: Bool, longEdge: CGFloat?, light: FinderLight?, flash: Bool, faces wanted: Bool,
+                        in context: CIContext) throws -> CIImage {
+        let picture: CIImage
+        if isRAW, let raw = CIRAWFilter(imageURL: url) {
+            let curve = ToneCurve.solved(for: url, light: light, flash: flash, in: context) { plain($0) }
+            plain(raw)
+            if let longEdge {
+                let native = max(raw.nativeSize.width, raw.nativeSize.height)
+                if native > 0 { raw.scaleFactor = Float(min(1, max(0.05, longEdge / native))) }
+            }
+            guard let sensor = raw.outputImage else { throw RenderError.unreadableOriginal }
+            let toned = curve.apply(to: sensor, colour: wanted ? 1 : 1.04)
+            guard let drawn = context.createCGImage(toned, from: toned.extent.integral, format: .RGBA16,
+                                                    colorSpace: CGColorSpace(name: CGColorSpace.linearSRGB)!),
+                  let named = drawn.copy(colorSpace: srgb) else { throw RenderError.renderFailed }
+            picture = CIImage(cgImage: named)
+        } else {
+            guard let image = CIImage(contentsOf: url, options: [.applyOrientationProperty: true]) else {
+                throw RenderError.unreadableOriginal
+            }
+            picture = light?.levels.isEmpty != false ? image
+                : LookRenderer.Development.matched(light, flash: flash, faces: false).matchingFinder(image)
+        }
+        guard wanted else { return picture }
+        // In display values a change of exposure is still one multiplication, only a smaller one.
+        let faces = faces(in: picture, of: url).map { face in
+            var face = face
+            face.stops /= gamma
+            return face
+        }
+        return faces.isEmpty ? picture : Stage.clamp(FaceLight.dodge(picture, faces: faces))
     }
 
     private struct Shot: Hashable { let file: String, light: FinderLight?, flash: Bool }

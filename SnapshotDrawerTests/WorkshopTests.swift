@@ -160,7 +160,7 @@ import UIKit
         let record = try #require(records.first)
         let url = await reopened.originalURL(for: record)
         #expect(record.handmade?.darkroom?.sky == -55)
-        #expect(record.renderRequest.development(for: record.printLook) == .pack(flash:false, light:meter))
+        #expect(record.renderRequest.development(for: record.printLook) == .matched(meter, flash: false, faces: false))
         let thumb = try #require(await Thumbnailer().render(record: record, originalAt: url, longEdge: 240, from: 480))
         #expect(thumb.width == 240 && thumb.height == 180)
         let data = try LookRenderer().jpeg(of: record, originalAt: url)

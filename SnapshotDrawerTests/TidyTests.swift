@@ -106,11 +106,12 @@ struct TidyTests {
         let model = ScrapbookModel(library: library, defaults: defaults)
         await model.reload()
         let initial = model.tidyCandidates
-        let corrected = PhotoRecord(id: first.id, capturedAt: first.capturedAt.addingTimeInterval(-86400),
+        var corrected = PhotoRecord(id: first.id, capturedAt: first.capturedAt.addingTimeInterval(-86400),
                                     cameraID: first.cameraID, lookID: first.lookID, flashFired: false,
                                     dateStampOn: true, originalFilename: first.originalFilename,
                                     balanceBacklight: first.balanceBacklight)
-        try await library.addFacts(first.id) { $0 = corrected }
+        corrected.film = first.film
+        try await library.addFacts(first.id) { [corrected] in $0 = corrected }
         await model.reload()
         #expect(initial.map(\.id) == model.tidyCandidates.map(\.id))
         #expect(initial != model.tidyCandidates)

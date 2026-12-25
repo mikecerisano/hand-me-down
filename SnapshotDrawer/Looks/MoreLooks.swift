@@ -137,7 +137,7 @@ struct DisposableLook: Look {
     }
     /// The same camera in scene light, from the lens to the print.
     private func onFilm(_ image: CIImage, _ r: RenderRequest, _ s: CGFloat) -> CIImage {
-        var light = SceneLight.unfold(image, r.isLive ? SceneLight.screen : SceneLight.raw)
+        var light = SceneLight.unfold(image, r.fold)
         // A fixed shutter and fast film: over, if anything.
         let speed = r.flashFired ? 1.25 : 1.35
         light = Film.scale(light, by: (speed, speed, speed))
@@ -174,8 +174,43 @@ struct InstantLook: Look {
                 0.122 + c.g * 0.798 + 0.004 * bright + 0.018 * shadow,
                 0.106 + c.b * 0.732 - 0.020 * bright + 0.004 * shadow)
     }
+    let onFilm = true, filmSince = 2
+    /// Integral film again, in scene light: a short range, a cream for white, a deep green-grey for black, and
+    /// colours that keep to themselves. A lamp goes to cream slowly instead of running out.
+    private static let stock: Film = {
+        var film = Film()
+        film.gamma = .init(0.56, 0.56, 0.55)
+        film.shoulder = 2.2
+        film.restraint = [.init(0, 0.28, 0.14), .init(0.18, 0, 0.16), .init(0.06, 0.12, 0)]
+        film.restraintFrom = -0.9
+        film.paperGamma = .init(2.30, 2.22, 2.05)
+        film.paperBlack = 1.75
+        film.paperShoulder = 0.45
+        film.greyDensity = 0.60
+        film.timing = .init(-0.020, -0.012, 0.050)
+        film.white = .init(0.970, 0.935, 0.825)
+        film.veil = .init(0.007, 0.0085, 0.007)
+        film.shade = .init(-0.012, 0.012, 0.002)
+        film.glow = .init(0.020, -0.006, -0.010)
+        film.halation = .init(0.045, 0.020, 0.008)
+        film.halationSpread = 160
+        film.grain = 0.020
+        film.grainSize = 24
+        return film
+    }()
+    private static let tables = stock.tables
+    private func onFilm(_ image: CIImage, _ r: RenderRequest, _ s: CGFloat) -> CIImage {
+        var light = SceneLight.unfold(image, r.fold)
+        light = Film.scale(light, by: (1.30, 1.30, 1.30))
+        light = Stage.soften(light, sigma: 1.2 * s)
+        light = Stage.cornerSmear(light, sigma: 6 * s, clear: 0.5)
+        if r.flashFired { light = Stage.falloff(light, inner: 0.28, outer: 1.05, edgeLevel: 0.28) }
+        light = Stage.falloff(light, inner: 0.45, outer: 1.1, edgeLevel: 0.55)
+        return Stage.clamp(Self.stock.develop(light, tables: Self.tables, seed: r.seed))
+    }
     func treatment(_ image: CIImage, _ r: RenderRequest) -> CIImage {
         let s = scale(of: image, for: self)
+        if r.isOnFilm(self) { return onFilm(image, r, s) }
         // One plastic element: soft everywhere, softer at the corners.
         var out = Stage.soften(image, sigma: 1.5 * s)
         out = Stage.cornerSmear(out, sigma: 6 * s, clear: 0.5)
@@ -307,8 +342,39 @@ struct RangefinderLook: Look {
         let v = powf(max(0, x), 1.25) + 0.012
         return (v, v, v)
     }
+    let onFilm = true, filmSince = 2
+    /// The same pushed film in scene light. All three layers see the one mixture, so there is no colour to print.
+    private static let stock: Film = {
+        var film = Film()
+        film.sensitivity = Array(repeating: .init(0.38, 0.47, 0.15), count: 3)
+        film.gamma = .init(repeating: 0.72)
+        film.toe = -1.45
+        film.shoulder = 2.1
+        film.restraint = Array(repeating: .init(repeating: 0), count: 3)
+        film.paperGamma = .init(repeating: 2.35)
+        film.paperBlack = 2.2
+        film.greyDensity = 0.66
+        film.timing = .init(repeating: 0)
+        film.white = .init(repeating: 0.975)
+        film.veil = .init(repeating: 0.0025)
+        film.halation = .init(repeating: 0.06)
+        film.halationSpread = 90
+        film.grain = 0.085
+        film.grainSize = 14
+        return film
+    }()
+    private static let tables = stock.tables
+    private func onFilm(_ image: CIImage, _ r: RenderRequest, _ s: CGFloat) -> CIImage {
+        var light = SceneLight.unfold(image, r.fold)
+        light = Film.scale(light, by: (0.98, 0.98, 0.98))
+        light = Stage.soften(light, sigma: 0.6 * s)
+        if r.flashFired { light = Stage.falloff(light, inner: 0.30, outer: 1.08, edgeLevel: 0.30) }
+        light = Stage.falloff(light, inner: 0.45, outer: 1.1, edgeLevel: 0.48)
+        return Stage.clamp(Stage.monochrome(Self.stock.develop(light, tables: Self.tables, seed: r.seed)))
+    }
     func treatment(_ image: CIImage, _ r: RenderRequest) -> CIImage {
         let s = scale(of: image, for: self)
+        if r.isOnFilm(self) { return onFilm(image, r, s) }
         var out = image
         if r.flashFired { out = Stage.flash(out, bulb: Stage.neutralFlash, edgeLevel: 0.35) }
         out = Stage.falloff(out, inner: 0.5, outer: 1.1, edgeLevel: 0.68)
@@ -417,7 +483,7 @@ struct SuperzoomLook: Look {
     private static let tables = stock.tables
 
     private func onFilm(_ image: CIImage, _ r: RenderRequest, _ s: CGFloat) -> CIImage {
-        var light = SceneLight.unfold(image, r.isLive ? SceneLight.screen : SceneLight.raw)
+        var light = SceneLight.unfold(image, r.fold)
         // It had a meter, so it is only as far over as people were told to shoot this film.
         let speed = r.flashFired ? 1.15 : 1.35
         light = Film.scale(light, by: (speed, speed, speed))
