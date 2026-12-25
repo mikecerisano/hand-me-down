@@ -159,7 +159,16 @@ import Testing
         func tones(_ image: CIImage) -> [Int] {
             let p = Pixels(LookRenderer.resize(image, longEdge: 160))
             var all = [Double]()
-            for y in 1..<p.height - 1 { for x in 1..<p.width - 1 { all.append(p.brightness(aroundX: x, y: y, half: 1)) } }
+            // Weighed as the eye and the finder's own meter weigh colours. Counting blue as much as green once
+            // failed the toy camera for being colourful.
+            for y in 1..<p.height - 1 { for x in 1..<p.width - 1 {
+                var sum = 0.0
+                for b in y - 1...y + 1 { for a in x - 1...x + 1 {
+                    let c = p.rgb(a, b)
+                    sum += 0.299 * Double(c.r) + 0.587 * Double(c.g) + 0.114 * Double(c.b)
+                } }
+                all.append(sum / 9)
+            } }
             all.sort()
             return [5, 10, 50, 90, 95].map { Int(all[all.count * $0 / 100]) }
         }
