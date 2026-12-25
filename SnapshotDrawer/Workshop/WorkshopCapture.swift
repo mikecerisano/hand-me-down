@@ -454,7 +454,7 @@ struct WorkshopCapture: View {
                 let next = clock.now.advanced(by: .milliseconds(33))
                 guard !saved, !busy, !flipping, !leaving else { continue }
                 if let image = await renderer.render(frame), !Task.isCancelled, !flipping, !busy, !saved, !leaving {
-                    if DeviceCamera.workshopRAW { display.meter = (frame, .now) }
+                    display.meter = (frame, .now)
                     display.image = image
                     if !display.ready {
                         display.ready = true
@@ -508,17 +508,17 @@ struct WorkshopCapture: View {
                     }
                     let sample = display.meter
                     display.meter = nil
-                    let fresh = sample.map { $0.shown.duration(to: .now) < .milliseconds(400) } ?? false
+                    let fresh = sample.map { $0.shown.duration(to: .now) < CameraModel.finderKept } ?? false
                     original = try await source.capture(flash: flash)
                     if holdStill {
                         holdStill = false
                         Feedback.released()
                     }
                     var light: FinderLight?
-                    if original.fileExtension == "dng", !original.flashFired {
+                    if !original.flashFired {
                         let shown = fresh ? sample?.frame : nil
                         light = await Task.detached(priority: .userInitiated) {
-                            FinderLight.forCapture(shown?.image)
+                            FinderLight.forCapture(shown?.image, missed: sample == nil ? "no finder frame yet" : "finder frame too old")
                         }.value
                     }
                     pending = (original, when, light)

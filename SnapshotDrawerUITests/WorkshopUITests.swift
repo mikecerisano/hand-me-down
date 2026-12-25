@@ -753,8 +753,7 @@ extension WorkshopUITests {
         tap(remove)
         tap(app.buttons["Remove camera"].firstMatch)
         XCTAssertTrue(remove.waitForNonExistence(timeout: 8))
-        for _ in 0..<8 where !(raw.exists && raw.isHittable) { app.swipeUp() }
-        tap(raw)
+        // On is how it starts, so with nothing handmade left there is nothing to say.
         XCTAssertTrue(raw.waitForNonExistence(timeout: 5))
     }
 }

@@ -1091,16 +1091,12 @@ extension CameraSpec {
         }
     }
 
-    private var metersFinder: Bool {
-        !(camera.look is WorkshopLook) || defaults.bool(forKey: DeviceCamera.workshopRAWKey)
-    }
-
     private func liveJob(_ frame: CameraFrame) -> LiveRenderer.Job? {
         guard wanted, running else { return nil }
         // A quick second press can interrupt replay before a new frame is drawn.
         // Keep a fresh sensor sample without rendering over the previous print.
         if status == .reviewing {
-            if metersFinder, movieReview == nil, !startingRecording { finderSample = (frame, .now) }
+            if movieReview == nil, !startingRecording { finderSample = (frame, .now) }
             return nil
         }
         guard status == .ready || status == .saving || status == .recording else { return nil }
@@ -1151,18 +1147,24 @@ extension CameraSpec {
             }
             return
         }
-        if status == .ready, !startingRecording, metersFinder {
+        if status == .ready, !startingRecording {
             finderSample = (frame, .now)
         }
         lcdImage = CIImage(cgImage: picture)
     }
 
+    /// How long a finder's last frame is taken to be what the photographer was looking at.
+    static let finderKept: Duration = .seconds(2)
+
     private func takeMeterReading(flash: Bool) -> Task<FinderLight?, Never>? {
         defer { finderSample = nil }
-        guard !flash, metersFinder else { return nil }
-        // Too old to go by, and the photo is brought down by the usual amount instead.
-        let sample = finderSample.flatMap { $0.shown.duration(to: .now) < .milliseconds(400) ? $0 : nil }
-        return Task.detached(priority: .userInitiated) { FinderLight.forCapture(sample?.frame.image) }
+        guard !flash else { return nil }
+        // The last frame drawn is what is being looked at, even if the finder has stuttered since.
+        let age = finderSample.map { $0.shown.duration(to: .now) }
+        let sample = age.flatMap { $0 < Self.finderKept ? finderSample : nil }
+        let missed = age.map { "finder frame was \($0) old" } ?? "no finder frame yet"
+        if sample == nil { Self.captureLog.notice("Photo without a finder reading: \(missed, privacy: .public)") }
+        return Task.detached(priority: .userInitiated) { FinderLight.forCapture(sample?.frame.image, missed: missed) }
     }
 
     private func drainMovieFrame() async {
@@ -1328,7 +1330,7 @@ extension CameraSpec {
                 let coordinate: (Double, Double)? = nil
                 #endif
                 let taken = Date.now, edits = finder.crop(finderCrop, gate: gate)
-                let light = original.flashFired || (workshopData != nil && original.fileExtension != "dng") ? nil : await reading?.value
+                let light = original.flashFired ? nil : await reading?.value
                 let store: @Sendable () async throws -> PhotoRecord = {
                     try await library.add(original: original.data, fileExtension: original.fileExtension,
                                           capturedAt: taken, cameraID: cameraID,
@@ -1419,7 +1421,7 @@ extension CameraSpec {
         defer { applyPendingBag() }
         dismissReview()
         timerRemaining = nil
-        finderSample = nil
+        // The last frame is kept: a press let go before the video began still takes a photo.
         startingRecording = true
         await prepareRecording()
         startingRecording = false

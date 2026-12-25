@@ -416,7 +416,10 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
 
     // A local storage choice, never imported from a camera file or the gallery.
     static let workshopRAWKey = "workshopPreferBayerRAW"
-    static var workshopRAW: Bool { UserDefaults.standard.bool(forKey: workshopRAWKey) }
+    /// RAW unless it has been turned off, as on every other camera.
+    static func workshopRAW(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: workshopRAWKey) == nil || defaults.bool(forKey: workshopRAWKey)
+    }
 
     static func workshopAllowsRAW(preferred: Bool, front: Bool, flash: Bool, dim: Bool, zoomed: Bool) -> Bool {
         preferred && !front && !flash && !dim && !zoomed
@@ -441,7 +444,7 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
                 // The sensor's own picture is only to be had with no zoom on the lens: asking for one zoomed in stops the app.
                 let zoomed = (self.device?.videoZoomFactor ?? 1) != 1 || (self.device?.isRampingVideoZoom ?? false)
                 let allowRAW = workshop
-                    ? Self.workshopAllowsRAW(preferred: Self.workshopRAW, front: self.front,
+                    ? Self.workshopAllowsRAW(preferred: Self.workshopRAW(), front: self.front,
                                              flash: flash, dim: self.isDim, zoomed: zoomed)
                     : !(self.isDim && !flash) && !zoomed
                 // Only select a format advertised by the currently connected output.

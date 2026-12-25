@@ -153,7 +153,7 @@ import Testing
     @Test(arguments: LookRegistry.all.map(\.id))
     func aPhotoIsItsFinderFromDarkToBright(_ id: String) throws {
         let look = LookRegistry.look(id: id), shown = try finderPicture()
-        var request = request(film: SceneLight.engine, light: FinderLight(levels: try levels(shown).levels, match: 1))
+        var request = request(film: SceneLight.engine, light: .forCapture(shown))
         request.balanceBacklight = true
         let live = LookRenderer.apply(nil, to: look.lens(shown, request), balanceBacklight: true)
         func tones(_ image: CIImage) -> [Int] {
@@ -175,6 +175,148 @@ import Testing
         let finder = tones(renderer.preview(frame: live, look: look, lcdSize: CGSize(width: 1200, height: 900), request: request))
         let photo = tones(CIImage(cgImage: try renderer.finished(originalAt: fixture("portrait.dng"), look: look, request: request)))
         for (a, b) in zip(finder, photo) { #expect(abs(a - b) <= 14, "\(id): finder \(finder), photo \(photo)") }
+    }
+
+    /// The finder above, with colours of its own: stronger, and warmer. A photo whose brightness agreed at every
+    /// tone still came out with grey walls where the finder's were yellow, and nothing here had noticed.
+    private func warmFinder() throws -> CIImage {
+        let warm = Stage.cube { c in
+            let y = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b
+            return (min(1, max(0, (y + (c.r - y) * 1.5) * 1.06)), min(1, max(0, y + (c.g - y) * 1.5)), min(1, max(0, (y + (c.b - y) * 1.5) * 0.86)))
+        }
+        let picture = Stage.apply(cube: warm, to: try finderPicture())
+        return CIImage(cgImage: try #require(LookRenderer.context.createCGImage(picture, from: picture.extent)))
+    }
+
+    /// Five steps from least to most of each: brightness, red less blue, and strength of colour. Each is put in
+    /// order on its own, as two colours equally bright may trade places without either having changed.
+    private func colours(_ image: CIImage) -> [[Double]] {
+        let p = Pixels(LookRenderer.resize(image, longEdge: 64))
+        var light = [Double](), warmth = [Double](), strength = [Double]()
+        for y in 1..<p.height - 1 { for x in 1..<p.width - 1 {
+            let c = p.rgb(x, y), r = Double(c.r), g = Double(c.g), b = Double(c.b)
+            light.append(0.299 * r + 0.587 * g + 0.114 * b)
+            warmth.append(r - b)
+            strength.append(max(r, g, b) - min(r, g, b))
+        } }
+        return [light, warmth, strength].map { all in
+            let sorted = all.sorted(), n = sorted.count / 5
+            return (0..<5).map { (sorted[$0 * n..<($0 + 1) * n].reduce(0, +) / Double(n)).rounded() }
+        }
+    }
+    private func furthest(_ a: [[Double]], _ b: [[Double]]) -> Double {
+        zip(a.joined(), b.joined()).map { abs($0 - $1) }.max() ?? 0
+    }
+
+    @Test(arguments: LookRegistry.all.map(\.id))
+    func aPhotoIsAsColourfulAsItsFinder(_ id: String) throws {
+        let look = LookRegistry.look(id: id), shown = try warmFinder()
+        var request = request(film: SceneLight.engine, light: .forCapture(shown))
+        request.balanceBacklight = true
+        func drawn(_ frame: CIImage) -> [[Double]] {
+            let live = LookRenderer.apply(nil, to: look.lens(frame, request), balanceBacklight: true)
+            return colours(renderer.preview(frame: live, look: look, lcdSize: CGSize(width: 1200, height: 900), request: request))
+        }
+        let finder = drawn(shown)
+        // The film cameras turn a red nearly as strong as red gets to white within a few steps, so a photo a
+        // hair off its finder there lands well off. What the look does with three steps in 255 is allowed for.
+        let hair = Stage.cube { c in (max(0, c.r - 3 / 255), max(0, c.g - 3 / 255), max(0, c.b - 3 / 255)) }
+        let swing = furthest(finder, drawn(Stage.apply(cube: hair, to: shown)))
+        let photo = colours(CIImage(cgImage: try renderer.finished(originalAt: fixture("portrait.dng"), look: look, request: request)))
+        #expect(furthest(finder, photo) <= 11 + max(3, swing), "\(id): finder \(finder), photo \(photo), swing \(swing)")
+        #expect(swing <= 30, "\(id): \(swing)")
+    }
+
+    /// With only five readings to go by, as photos had for a while, a curve squeezed flat through the middle must
+    /// not squeeze the colour out as well. These are the readings of a lamplit wall that came out grey.
+    @Test func aFlatCurveKeepsTheColourOfAWall() {
+        let developing = CIContext(options: [.cacheIntermediates: false]), linear = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
+        let curve = ToneCurve([(0.05, 0.047), (0.13, 0.19), (0.27, 0.43), (0.36, 0.533), (0.5, 0.643)])
+        let wall = CIImage(color: CIColor(red: 0.14, green: 0.08, blue: 0.03, colorSpace: linear)!).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 32))
+        var pixel = [Float](repeating: 0, count: 4)
+        developing.render(curve.apply(to: wall, colour: 1), toBitmap: &pixel, rowBytes: 16,
+                          bounds: CGRect(x: 16, y: 16, width: 1, height: 1), format: .RGBAf, colorSpace: linear)
+        // The light itself has blue at half of red in display values.
+        #expect(pixel[2] / pixel[0] < 0.6, "\(pixel)")
+    }
+
+    /// The finder may be a moment older than the photo, and the phone moves in between.
+    @Test func aFinderALittleOutOfPlaceStillMatches() throws {
+        let shown = try warmFinder(), e = shown.extent
+        let moved = shown.cropped(to: e.insetBy(dx: e.width * 0.02, dy: e.height * 0.02).offsetBy(dx: e.width * 0.015, dy: -e.height * 0.015))
+        let photo = colours(try renderer.develop(originalAt: fixture("portrait.dng"), longEdge: 900, development: .matched(.forCapture(moved), flash: false, faces: false)))
+        #expect(furthest(colours(shown), photo) <= 14, "\(colours(shown)) \(photo)")
+    }
+
+    /// Detail in the bright end is what the highlights ruler has to work with.
+    @Test func brightDetailIsThereToBringBack() throws {
+        // A bright shade with a faint pattern, whose finder showed it as nearly one tone.
+        let linear = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!, w = 480, h = 360
+        var light = [Float]()
+        for y in 0..<h { for x in 0..<w {
+            let inside = (160..<320).contains(x) && (90..<270).contains(y), v: Float = inside ? ((x / 4 + y / 4) % 2 == 0 ? 0.62 : 0.52) : 0.05
+            light += [v, v * 0.85, v * 0.6, 1]
+        } }
+        let sensor = CIImage(bitmapData: light.withUnsafeBufferPointer { Data(buffer: $0) }, bytesPerRow: w * 16, size: CGSize(width: w, height: h), format: .RGBAf, colorSpace: linear)
+        let flat = CIImage(color: CIColor(red: 0.9, green: 0.85, blue: 0.7)).cropped(to: sensor.extent)
+        var out = [Float](repeating: 0, count: w * h * 4)
+        CIContext(options: [.cacheIntermediates: false]).render(FinderMatch.detailed(flat, from: sensor), toBitmap: &out, rowBytes: w * 16, bounds: sensor.extent, format: .RGBAf, colorSpace: linear)
+        let row = (200..<280).map { out[(180 * w + $0) * 4 + 1] }
+        #expect(row.max()! - row.min()! > 0.02, "the pattern is there")
+        #expect(row.max()! < 1 && row.min()! > 0.6, "and is only a pattern")
+    }
+
+    /// A dim wall the finder shows as a middle tone was covered in blotches, as it lay just above what counted as
+    /// dark. What is noise by the RAW's own account is evened out; an edge and a faint pattern stay.
+    @Test func aDimWallIsEvenAndEdgesStaySharp() {
+        let linear = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!, w = 1200, h = 300
+        let noise = SensorNoise(strength: 1.1e-5)
+        var random = SystemRandomNumberGenerator(), light = [Float]()
+        light.reserveCapacity(w * h * 4)
+        for y in 0..<h { for x in 0..<w {
+            // Dim wall, a door twice as bright, and a lit part with a weave of a twentieth.
+            let v: Float = x < 400 ? 0.0044 : x < 800 ? 0.0088 : (x / 3 + y / 3) % 2 == 0 ? 0.20 : 0.21
+            let spread = sqrtf(1.1e-5 * v)
+            let hiss = (0..<12).reduce(Float(-6)) { sum, _ in sum + Float.random(in: 0..<1, using: &random) } * spread
+            light += [v + hiss, v + hiss, v + hiss, 1]
+        } }
+        let sensor = CIImage(bitmapData: light.withUnsafeBufferPointer { Data(buffer: $0) }, bytesPerRow: w * 16, size: CGSize(width: w, height: h), format: .RGBAf, colorSpace: linear)
+        func drawn(_ image: CIImage) -> (Int, Int) -> Float {
+            var out = [Float](repeating: 0, count: w * h * 4)
+            CIContext(options: [.cacheIntermediates: false]).render(image, toBitmap: &out, rowBytes: w * 16, bounds: sensor.extent, format: .RGBAf, colorSpace: linear)
+            return { out[($1 * w + $0) * 4 + 1] }
+        }
+        let before = drawn(sensor), after = drawn(noise.evened(sensor))
+        func spread(_ at: (Int, Int) -> Float, _ columns: Range<Int>) -> Float {
+            let all = columns.flatMap { x in (100..<200).map { at(x, $0) } }, mean = all.reduce(0, +) / Float(all.count)
+            return sqrtf(all.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Float(all.count))
+        }
+        #expect(spread(after, 100..<300) < spread(before, 100..<300) / 3)
+        #expect(spread(after, 900..<1100) > spread(before, 900..<1100) * 0.85, "a faint pattern in good light")
+        func column(_ x: Int) -> Float { (100..<200).map { after(x, $0) }.reduce(0, +) / 100 }
+        #expect(column(403) - column(396) > 0.0044 * 0.8, "the edge of the door: \(column(396)) \(column(403))")
+    }
+
+    @Test func anotherSceneAltogetherIsNotFollowed() throws {
+        let shown = try warmFinder(), url = fixture("portrait.dng")
+        let turned = shown.transformed(by: CGAffineTransform(scaleX: -1, y: -1))
+        let own = try levels(renderer.develop(originalAt: url, longEdge: 480, development: .matched(.forCapture(nil), flash: false, faces: false)))
+        let print = try levels(renderer.develop(originalAt: url, longEdge: 480, development: .matched(.forCapture(turned.applyingFilter("CIColorInvert")), flash: false, faces: false)))
+        #expect(FinderMatchTests.gap(own, print) < 60, "\(own.levels) \(print.levels)")
+    }
+
+    @Test func theFindersPictureIsKeptSmallAndASpoiltOneIsNoHarm() throws {
+        let light = FinderLight.forCapture(try warmFinder(), missed: "never")
+        let data = try #require(light.picture)
+        #expect(data.count < 6000 && light.missed == nil)
+        #expect(FinderPicture(data).map { max($0.width, $0.height) } == 64)
+        #expect(try JSONDecoder().decode(FinderLight.self, from: JSONEncoder().encode(light)) == light)
+        #expect(FinderLight.forCapture(nil, missed: "no frame").missed == "no frame")
+        let spoilt = FinderLight(levels: light.levels, match: 1, picture: Data([1, 2, 3]))
+        let five = FinderLight(levels: light.levels, match: 1)
+        func print(_ l: FinderLight) throws -> [UInt8] { try levels(renderer.develop(originalAt: fixture("portrait.dng"), longEdge: 480, development: .matched(l, flash: false, faces: false))).levels }
+        #expect(try print(spoilt) == print(five))
+        #expect(String(describing: five) == "SnapshotDrawer.FinderLight(levels: \(five.levels), match: 1)")
     }
 
     @Test func theToneCurveOnlyEverRisesAndSavesWhiteForLamps() {

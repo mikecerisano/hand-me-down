@@ -721,7 +721,7 @@ extension CameraPackTests {
         }
     }
 
-    @MainActor @Test func savedRawRemembersOnlyTheCurrentFindersBrightness() async throws {
+    @MainActor @Test func savedRawRemembersOnlyTheCurrentFinder() async throws {
         let folder = tempDirectory(), name = "meter-\(UUID())"
         let store = try #require(UserDefaults(suiteName: name))
         defer {

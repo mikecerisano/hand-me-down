@@ -359,23 +359,29 @@ struct LookRenderer: Sendable {
 }
 
 /// Match the unfiltered sensor feed before the bag's light settings or a crop.
-/// Only five brightness readings survive the shutter. No image or colour data.
+/// Five brightness readings, and a picture of the finder 64 dots across. Brightness alone could not say how
+/// colourful the finder was, and photos came out grey.
 struct FinderLight: Codable, Hashable, Sendable, CustomDebugStringConvertible {
     /// Empty when the finder could not be read in time.
     let levels: [UInt8]
     /// Set on photos taken since every camera has been matched by exposure. Without it, a print keeps the
     /// brightness it was made with.
     var match: Int? = nil
+    /// What the finder showed, very small. See `FinderPicture`. It goes when the photo goes.
+    var picture: Data? = nil
+    /// Why there is nothing to go by, when there is not.
+    var missed: String? = nil
 
     var solved: Bool { match != nil }
     /// This reading, for a photo being taken now.
-    static func forCapture(_ image: CIImage?) -> FinderLight {
-        FinderLight(levels: image.flatMap { measure($0)?.levels } ?? [], match: 1)
+    static func forCapture(_ image: CIImage?, missed: String? = nil) -> FinderLight {
+        FinderLight(levels: image.flatMap { measure($0)?.levels } ?? [], match: 1,
+                    picture: image.flatMap(FinderPicture.data(of:)), missed: image == nil ? missed : nil)
     }
 
     /// Part of the name a finished print is kept under, so what is written for an old reading must not change.
     var debugDescription: String {
-        "SnapshotDrawer.FinderLight(levels: \(levels)" + (match.map { ", match: \($0))" } ?? ")")
+        "SnapshotDrawer.FinderLight(levels: \(levels)" + (match.map { ", match: \($0)" + (picture == nil ? "" : ", pictured") + ")" } ?? ")")
     }
 
     static func measure(_ image: CIImage) -> FinderLight? {

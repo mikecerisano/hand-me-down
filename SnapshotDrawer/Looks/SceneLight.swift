@@ -93,8 +93,9 @@ enum SceneLight {
     /// Straight sensor light, with none of the phone's own contrast. Three stops are set aside first, as
     /// anything over white is cut off on the way out of the converter.
     private static let kept: Float = 3
-    /// Cleaned any harder, near black loses its green altogether and turns purple as soon as it is lifted.
-    private static let lightly: Float = 0.25
+    /// Cleaned less, the dark is full of coloured specks once it is lifted. Cleaned all the way, near black loses
+    /// its green and turns purple, though the curves now let what colour is left there fade.
+    private static let lightly: Float = 0.75
 
     private static func plain(_ raw: CIRAWFilter, colourNoise: Float = 1) {
         raw.sharpnessAmount = 0
@@ -143,14 +144,27 @@ enum SceneLight {
                         in context: CIContext) throws -> CIImage {
         let picture: CIImage
         if isRAW, let raw = CIRAWFilter(imageURL: url) {
-            let curve = ToneCurve.solved(for: url, light: light, flash: flash, in: context) { plain($0, colourNoise: Self.lightly) }
+            let match = flash ? nil : FinderMatch.solved(for: url, light: light, in: context) {
+                guard let small = CIRAWFilter(imageURL: url) else { return nil }
+                plain(small, colourNoise: Self.lightly)
+                small.scaleFactor = Float(min(1, max(0.05, 480 / max(1, max(small.nativeSize.width, small.nativeSize.height)))))
+                return small.outputImage.map(ToneCurve.steadied)
+            }
             plain(raw, colourNoise: Self.lightly)
             if let longEdge {
                 let native = max(raw.nativeSize.width, raw.nativeSize.height)
                 if native > 0 { raw.scaleFactor = Float(min(1, max(0.05, longEdge / native))) }
             }
-            guard let sensor = raw.outputImage else { throw RenderError.unreadableOriginal }
-            let toned = curve.apply(to: sensor, colour: wanted ? 1 : 1.04)
+            guard let grainy = raw.outputImage else { throw RenderError.unreadableOriginal }
+            let sensor = SensorNoise(of: url)?.evened(grainy) ?? grainy
+            let toned: CIImage
+            if let match {
+                toned = match.apply(to: ToneCurve.steadied(sensor))
+            } else {
+                // Nothing to say what colours the finder had, only how bright it was, or not even that.
+                let curve = ToneCurve.solved(for: url, light: light, flash: flash, in: context) { plain($0, colourNoise: Self.lightly) }
+                toned = curve.apply(to: sensor, colour: wanted ? 1 : 1.04)
+            }
             guard let drawn = context.createCGImage(toned, from: toned.extent.integral, format: .RGBA16,
                                                     colorSpace: CGColorSpace(name: CGColorSpace.linearSRGB)!),
                   let named = drawn.copy(colorSpace: srgb) else { throw RenderError.renderFailed }
@@ -159,8 +173,16 @@ enum SceneLight {
             guard let image = CIImage(contentsOf: url, options: [.applyOrientationProperty: true]) else {
                 throw RenderError.unreadableOriginal
             }
-            picture = light?.levels.isEmpty != false ? image
-                : LookRenderer.Development.matched(light, flash: flash, faces: false).matchingFinder(image)
+            // The phone's own finished picture, from a camera zoomed in, is matched the same way.
+            let match = flash ? nil : FinderMatch.solved(for: url, light: light, in: context) { LookRenderer.resize(image, longEdge: 480) }
+            if let match, let drawn = context.createCGImage(match.apply(to: image), from: image.extent.integral, format: .RGBA16,
+                                                            colorSpace: CGColorSpace(name: CGColorSpace.linearSRGB)!),
+               let named = drawn.copy(colorSpace: srgb) {
+                picture = CIImage(cgImage: named)
+            } else {
+                picture = light?.levels.isEmpty != false ? image
+                    : LookRenderer.Development.matched(light, flash: flash, faces: false).matchingFinder(image)
+            }
         }
         guard wanted else { return picture }
         // In display values a change of exposure is still one multiplication, only a smaller one.

@@ -50,3 +50,8 @@ film profiles is used here; the film's numbers are our own.
 
 - Fotufilm by MUAStudio Inc., https://fotufilm.com, Apache-2.0
 - spektrafilm by Andrea Volpato, https://github.com/andreavolpato/spektrafilm, GPL-3.0
+
+Evening out sensor noise by a photo's own noise profile (`Looks/SensorNoise.swift`) follows the idea behind darktable's
+"denoise (profiled)". None of its code is used here.
+
+- darktable, https://www.darktable.org, GPL-3.0

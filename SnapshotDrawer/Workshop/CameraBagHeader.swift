@@ -129,15 +129,15 @@ extension HandmadeCamera {
     }
 }
 
-/// Whether handmade cameras keep RAW originals. Shown while there are any, and for as long as it is on:
-/// Try still follows it after the last one is removed.
+/// Whether handmade cameras keep RAW originals. On to begin with. Shown while there are any, and for as long as
+/// it is off: Try still follows it after the last one is removed.
 struct HandmadeRAWSwitch: View {
     let hasHandmade: Bool
-    @AppStorage(DeviceCamera.workshopRAWKey) private var preferRAW = false
+    @AppStorage(DeviceCamera.workshopRAWKey) private var preferRAW = true
     @State private var explaining = false
 
     var body: some View {
-        if hasHandmade || preferRAW {
+        if hasHandmade || !preferRAW {
             Button {
                 if preferRAW { preferRAW = false } else { explaining = true }
             } label: {
