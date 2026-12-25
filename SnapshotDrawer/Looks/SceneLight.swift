@@ -93,10 +93,13 @@ enum SceneLight {
     /// Straight sensor light, with none of the phone's own contrast. Three stops are set aside first, as
     /// anything over white is cut off on the way out of the converter.
     private static let kept: Float = 3
-    private static func plain(_ raw: CIRAWFilter) {
+    /// Cleaned any harder, near black loses its green altogether and turns purple as soon as it is lifted.
+    private static let lightly: Float = 0.25
+
+    private static func plain(_ raw: CIRAWFilter, colourNoise: Float = 1) {
         raw.sharpnessAmount = 0
         raw.luminanceNoiseReductionAmount = raw.isLuminanceNoiseReductionSupported ? 0.3 : 0
-        raw.colorNoiseReductionAmount = raw.isColorNoiseReductionSupported ? 1 : 0
+        raw.colorNoiseReductionAmount = raw.isColorNoiseReductionSupported ? colourNoise : 0
         raw.boostAmount = 0
         raw.boostShadowAmount = 0
         raw.extendedDynamicRangeAmount = 2
@@ -140,8 +143,8 @@ enum SceneLight {
                         in context: CIContext) throws -> CIImage {
         let picture: CIImage
         if isRAW, let raw = CIRAWFilter(imageURL: url) {
-            let curve = ToneCurve.solved(for: url, light: light, flash: flash, in: context) { plain($0) }
-            plain(raw)
+            let curve = ToneCurve.solved(for: url, light: light, flash: flash, in: context) { plain($0, colourNoise: Self.lightly) }
+            plain(raw, colourNoise: Self.lightly)
             if let longEdge {
                 let native = max(raw.nativeSize.width, raw.nativeSize.height)
                 if native > 0 { raw.scaleFactor = Float(min(1, max(0.05, longEdge / native))) }

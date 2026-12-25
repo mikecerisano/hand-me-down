@@ -190,6 +190,33 @@ import Testing
         #expect(ToneCurve([(0.1, 0.05), (0.35, 0.4), (0.7, 0.7)]).value(0.9) < 0.9)
     }
 
+    /// A dark bedroom with one lamp once came out purple and rust: near black a sensor sees a trace of red and
+    /// blue and hardly any green, and lifting each on its own made a stain of it. Light as such a photo had it.
+    @Test func whatIsNearlyBlackStaysGreyWhenItIsLifted() {
+        // RAW light is developed in a context that works in linear light, unlike the one the looks use.
+        let developing = CIContext(options: [.cacheIntermediates: false]), linear = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
+        func toned(_ curve: ToneCurve, _ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> [Float] {
+            let light = CIImage(color: CIColor(red: r, green: g, blue: b, colorSpace: linear)!).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 32))
+            var pixel = [Float](repeating: 0, count: 4)
+            developing.render(curve.apply(to: light, colour: 1), toBitmap: &pixel, rowBytes: 16,
+                              bounds: CGRect(x: 16, y: 16, width: 1, height: 1), format: .RGBAf, colorSpace: linear)
+            return Array(pixel.prefix(3))
+        }
+        let bedroom = ToneCurve([(0.0135, 0.016), (0.0163, 0.043), (0.0226, 0.094), (0.0889, 0.29), (0.3265, 0.722)])
+        for (r, g, b) in [(0.00007, 0.000002, 0.0002), (0.00016, 0.000002, 0.0003), (0.0003, 0.0001, 0.00045)] as [(CGFloat, CGFloat, CGFloat)] {
+            let seen = toned(bedroom, r, g, b)
+            #expect(seen.max()! - seen.min()! < 0.04, "\(r) \(g) \(b) became \(seen)")
+        }
+        // Greys come out where the curve puts them, all the way down.
+        for light in [0.0002, 0.0005, 0.002, 0.01, 0.05, 0.3] as [Float] {
+            let seen = toned(bedroom, CGFloat(light), CGFloat(light), CGFloat(light))[1], wanted = bedroom.value(powf(light, 1 / 2.2))
+            #expect(abs(seen - wanted) < 0.01, "\(light): \(seen), not \(wanted)")
+        }
+        // Ordinary shadows are not touched: brown wood in the shade is still brown.
+        let wood = toned(ToneCurve([(0.1, 0.1), (0.2, 0.3), (0.3, 0.5)]), 0.012, 0.007, 0.003)
+        #expect(wood[0] - wood[2] > 0.05, "\(wood)")
+    }
+
     // MARK: The cameras drawn afresh
 
     static let remade = ["pink-compact", "silver-brick", "disposable", "tough", "superzoom",

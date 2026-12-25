@@ -10,7 +10,12 @@ struct ToneCurve: Sendable {
     private let points: [(x: Float, y: Float)]
     private let slopes: [Float]
     private let data: Data
+    /// By the brightness of the sensor's light: what to multiply its colours by, how much plain grey to add,
+    /// and how much of the picture made one colour at a time to let through. See `Shade`.
+    private let held: Data
+    private let most: Float
     private static let steps = 2048
+    private static let steepest: Float = 3
     private static let linear = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
 
     init(_ readings: [(x: Float, y: Float)]) {
@@ -20,6 +25,12 @@ struct ToneCurve: Sendable {
             points.append((p.x, min(0.97, max(points.last!.y + 0.002, p.y))))
         }
         if points.count == 1 { points.append((0.5, 0.5)) }
+        // Near black the sensor's readings differ by little more than its noise, and a cliff between two of them
+        // draws that noise as hard-edged patches. So there is a limit to how fast the dark end may fall away.
+        for i in points.indices.dropFirst().dropLast().reversed() where points[i].x < 0.1 {
+            let ratio = points[i].x / points[i + 1].x
+            points[i].y = max(points[i].y, points[i + 1].y * powf(ratio, Self.steepest))
+        }
         // Slopes that never overshoot, so the curve only ever rises.
         let between = zip(points, points.dropFirst()).map { ($1.y - $0.y) / ($1.x - $0.x) }
         var slopes = [between[0]]
@@ -37,6 +48,31 @@ struct ToneCurve: Sendable {
             table += [y, y, y]
         }
         data = table.withUnsafeBufferPointer { Data(buffer: $0) }
+        let shades = (0..<Self.steps).map { i -> Shade in
+            let x = powf(Float(i) / Float(Self.steps - 1), 4 / 2.2)
+            return Shade(x, Self.value(x, points, slopes))
+        }
+        let most = max(0.001, shades.map(\.times).max()!)
+        self.most = most
+        held = shades.flatMap { [$0.times / most, $0.grey, $0.own] }.withUnsafeBufferPointer { Data(buffer: $0) }
+    }
+
+    /// Lifting dark light one colour at a time turns a trace of colour into a stain, so in the shadows all
+    /// three are lifted alike, by brightness. And where the sensor saw next to nothing, what colour it has is
+    /// only noise, so that fades to grey, as it does in the finder.
+    private struct Shade {
+        let times: Float, grey: Float, own: Float
+
+        init(_ x: Float, _ y: Float) {
+            func ease(_ from: Float, _ to: Float) -> Float {
+                let t = min(1, max(0, (x - from) / (to - from)))
+                return t * t * (3 - 2 * t)
+            }
+            own = ease(0.03, 0.08)
+            let colour = ease(0.010, 0.030)
+            times = (1 - own) * colour * y / max(x, 0.001)
+            grey = (1 - own) * (1 - colour) * y
+        }
     }
 
     func value(_ x: Float) -> Float { Self.value(x, points, slopes) }
@@ -57,12 +93,87 @@ struct ToneCurve: Sendable {
     /// `sensor` is linear light from the converter, where 1 is as bright as the sensor goes.
     /// `colour` brings back what the phone's own development adds. A film camera has its own ideas about that.
     func apply(to sensor: CIImage, colour: CGFloat) -> CIImage {
+        let extent = sensor.extent, sensor = Self.steadied(sensor)
+        let folded = Film.gamma(Stage.clamp(sensor), 0.25)
+        let own = Self.look(data, up: folded)
+        // The brightness of the light as displayed, on the scale the tables are laid out by.
+        let grey = Film.gamma(Self.weighed(Film.gamma(Stage.clamp(sensor), 1 / 2.2)), 2.2 / 4)
+        let shade = Self.look(held, up: grey)
+        let lifted = Self.matrix(Self.times(Film.gamma(Stage.clamp(sensor), 1 / 2.2), Self.only(0, of: shade)), scale: CGFloat(most))
+        let bright = Self.times(own, Self.only(2, of: shade))
+        let sum = Self.plus(Self.plus(lifted, Self.only(1, of: shade)), bright)
+        return Self.coloured(sum.cropped(to: extent), by: colour)
+    }
+
+    /// Next to black there is more noise than picture. Averaged over a few points before it is lifted, it is an
+    /// even dark; lifted first, it is specks and hard-edged patches. Anything brighter is left as sharp as it was.
+    private static func steadied(_ sensor: CIImage) -> CIImage {
+        // Averaged with the noise that falls below nothing still in it, or black would come out grey.
+        let extent = sensor.extent
+        let blur = CIFilter.gaussianBlur()
+        blur.inputImage = sensor.clampedToExtent()
+        blur.radius = Float(max(extent.width, extent.height) / 400)
+        let soft = Stage.clamp(blur.outputImage!.cropped(to: extent))
+        let shown = weighed(Film.gamma(soft, 1 / 2.2)), k: CGFloat = 1 / 0.05
+        let ramp = CIFilter.colorMatrix()
+        ramp.inputImage = shown
+        ramp.rVector = CIVector(x: k, y: 0, z: 0, w: 0)
+        ramp.gVector = CIVector(x: 0, y: k, z: 0, w: 0)
+        ramp.bVector = CIVector(x: 0, y: 0, z: k, w: 0)
+        ramp.biasVector = CIVector(x: -0.02 * k, y: -0.02 * k, z: -0.02 * k, w: 0)
+        let mix = CIFilter.blendWithMask()
+        mix.inputImage = Stage.clamp(sensor)
+        mix.backgroundImage = soft
+        mix.maskImage = Stage.clamp(ramp.outputImage!)
+        return mix.outputImage!.cropped(to: extent)
+    }
+
+    private static func look(_ table: Data, up image: CIImage) -> CIImage {
         let curves = CIFilter.colorCurves()
-        curves.inputImage = Film.gamma(Stage.clamp(sensor), 0.25)
-        curves.curvesData = data
+        curves.inputImage = image
+        curves.curvesData = table
         curves.curvesDomain = CIVector(x: 0, y: 1)
-        curves.colorSpace = Self.linear
-        return Self.coloured(curves.outputImage!.cropped(to: sensor.extent), by: colour)
+        curves.colorSpace = linear
+        return curves.outputImage!
+    }
+
+    private static func weighed(_ image: CIImage) -> CIImage {
+        let weights = CIVector(x: 0.299, y: 0.587, z: 0.114, w: 0)
+        return matrix(image, weights, weights, weights)
+    }
+
+    /// One of a picture's three channels, as grey.
+    private static func only(_ channel: Int, of image: CIImage) -> CIImage {
+        let v = CIVector(x: channel == 0 ? 1 : 0, y: channel == 1 ? 1 : 0, z: channel == 2 ? 1 : 0, w: 0)
+        return matrix(image, v, v, v)
+    }
+
+    private static func matrix(_ image: CIImage, scale: CGFloat) -> CIImage {
+        matrix(image, CIVector(x: scale, y: 0, z: 0, w: 0), CIVector(x: 0, y: scale, z: 0, w: 0), CIVector(x: 0, y: 0, z: scale, w: 0))
+    }
+
+    private static func matrix(_ image: CIImage, _ r: CIVector, _ g: CIVector, _ b: CIVector) -> CIImage {
+        let matrix = CIFilter.colorMatrix()
+        matrix.inputImage = image
+        matrix.rVector = r
+        matrix.gVector = g
+        matrix.bVector = b
+        return matrix.outputImage!
+    }
+
+    private static func times(_ a: CIImage, _ b: CIImage) -> CIImage {
+        let filter = CIFilter.multiplyCompositing()
+        filter.inputImage = a
+        filter.backgroundImage = b
+        return filter.outputImage!
+    }
+
+    /// Light on light. Not addition compositing, which adds the alphas too and so halves the picture.
+    private static func plus(_ a: CIImage, _ b: CIImage) -> CIImage {
+        let filter = CIFilter.linearDodgeBlendMode()
+        filter.inputImage = a
+        filter.backgroundImage = b
+        return filter.outputImage!
     }
 
     private static func coloured(_ image: CIImage, by colour: CGFloat) -> CIImage {
@@ -93,8 +204,8 @@ struct ToneCurve: Sendable {
         raw.sharpnessAmount = 0
         let baseline = raw.exposure
         /// The small development in display values, each colour on its own.
-        func pixels(_ value: (Float) -> Float) -> Small? {
-            guard let image = raw.outputImage else { return nil }
+        func pixels(steady: Bool = false, _ value: (Float) -> Float) -> Small? {
+            guard let image = raw.outputImage.map({ steady ? steadied($0) : $0 }) else { return nil }
             let box = image.extent.integral, w = Int(box.width), h = Int(box.height)
             guard w > 0, h > 0 else { return nil }
             var all = [Float](repeating: 0, count: w * h * 4)
@@ -105,7 +216,7 @@ struct ToneCurve: Sendable {
         guard let usual = pixels(Film.encode)?.tones() else { return ToneCurve([]) }
         raw.exposure = baseline
         plain(raw)
-        guard let sensor = pixels({ powf(max(0, $0), 1 / 2.2) }) else { return ToneCurve([]) }
+        guard let sensor = pixels(steady: true, { powf(max(0, $0), 1 / 2.2) }) else { return ToneCurve([]) }
         let read = !flash && light?.levels.count == 5 ? light!.levels.map { Float($0) / 255 } : nil
         let wanted = usual.indices.map { i -> Float in
             // With no finder to go by, what finders were found to do: hold the bright end back.
@@ -140,13 +251,23 @@ struct ToneCurve: Sendable {
             let step = max(1, Float(max(width, height)) / 64)
             let across = max(1, Int(Float(width) / step)), down = max(1, Int(Float(height) / step))
             var sums = [Float](repeating: 0, count: across * down), counts = sums
-            let quick = curve.map { curve in (0...1024).map { curve.value(Float($0) / 1024) } }
-            func shown(_ v: Float) -> Float { quick.map { $0[min(1024, max(0, Int(v * 1024 + 0.5)))] } ?? v }
+            // Finely spaced, as the darkest tones all lie within a hundredth of black.
+            let values = curve.map { curve in (0...4096).map { curve.value(Float($0) / 4096) } }
+            let shares = curve.map { curve in (0...4096).map { Shade(Float($0) / 4096, curve.value(Float($0) / 4096)).own } }
+            func at(_ v: Float) -> Int { min(4096, max(0, Int(v * 4096 + 0.5))) }
             for y in 0..<height {
                 let row = min(down - 1, Int(Float(y) / step)) * across
                 for x in 0..<width {
                     let i = (y * width + x) * 4, cell = row + min(across - 1, Int(Float(x) / step))
-                    sums[cell] += 0.299 * shown(values[i]) + 0.587 * shown(values[i + 1]) + 0.114 * shown(values[i + 2])
+                    let (r, g, b) = (self.values[i], self.values[i + 1], self.values[i + 2])
+                    var seen = 0.299 * r + 0.587 * g + 0.114 * b
+                    if let values, let shares {
+                        // In the shadows the brightness alone decides, and further up each colour goes its own way.
+                        let own = shares[at(seen)]
+                        let apart = 0.299 * values[at(r)] + 0.587 * values[at(g)] + 0.114 * values[at(b)]
+                        seen = (1 - own) * values[at(seen)] + own * apart
+                    }
+                    sums[cell] += seen
                     counts[cell] += 1
                 }
             }

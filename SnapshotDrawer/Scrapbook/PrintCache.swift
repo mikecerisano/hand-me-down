@@ -51,7 +51,7 @@ import SwiftUI
         // advancing the build number. Refresh the flash, grain and optics.
         let recipe = PackCamera(rawValue: record.lookID) != nil || record.finderLight?.solved == true ? " pack-6 \(String(describing: record.finderLight))" : (record.flashFired ? " flash-2" : "")
         // Nothing is added for earlier prints, so their pictures are found under the names they have.
-        let film = record.film.flatMap { $0 >= 2 || (record.printLook.remade && record.printLook.filmSince == 1) ? " film-\($0)" : nil } ?? ""
+        let film = record.film.flatMap { $0 >= 2 || (record.printLook.remade && record.printLook.filmSince == 1) ? " film-\($0)\($0 >= 2 ? "b" : "")" : nil } ?? ""
         return "\(record.id.uuidString) \(record.lookID) \(String(describing: record.edits)) \(stamp) \(record.flashFired)\(fill)\(recipe)\(film)"
     }
 
