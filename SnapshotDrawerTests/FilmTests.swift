@@ -297,6 +297,48 @@ import Testing
         #expect(column(403) - column(396) > 0.0044 * 0.8, "the edge of the door: \(column(396)) \(column(403))")
     }
 
+    /// Woods seen through a window in the morning vary hardly more than the noise does, and were once smeared away.
+    @Test func faintDetailInDaylightIsNotTakenForNoise() {
+        let linear = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!, w = 600, h = 300, strength = 4.4e-5
+        var random = SystemRandomNumberGenerator(), light = [Float]()
+        for _ in 0..<w * h {
+            let v = 0.025 + Float.random(in: -1.7...1.7, using: &random) * sqrtf(Float(strength) * 0.025)
+            light += [v, v, v, 1]
+        }
+        let woods = CIImage(bitmapData: light.withUnsafeBufferPointer { Data(buffer: $0) }, bytesPerRow: w * 16, size: CGSize(width: w, height: h), format: .RGBAf, colorSpace: linear)
+        func spread(_ image: CIImage) -> Float {
+            var out = [Float](repeating: 0, count: w * h * 4)
+            CIContext(options: [.cacheIntermediates: false]).render(image, toBitmap: &out, rowBytes: w * 16, bounds: woods.extent, format: .RGBAf, colorSpace: linear)
+            let all = (0..<w * h).map { out[$0 * 4 + 1] }, mean = all.reduce(0, +) / Float(all.count)
+            return sqrtf(all.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Float(all.count))
+        }
+        let before = spread(woods), after = spread(SensorNoise(strength: strength).evened(woods))
+        #expect(after > before * 0.85, "\(before) \(after)")
+    }
+
+    /// Orange wood and a pink box under a kitchen light went to white on the film cameras, one before the other,
+    /// where the red in them came near the top. A little more light may only make them a little paler.
+    @Test(arguments: LookRegistry.all.filter { $0.onFilm && $0.id != "bw-rangefinder" }.map(\.id))
+    func strongColoursDoNotFallOffIntoWhite(_ id: String) {
+        let look = LookRegistry.look(id: id), request = request(film: SceneLight.engine)
+        func strength(_ r: Float, _ g: Float, _ b: Float) -> Float {
+            let seen = middle(renderer.preview(frame: flat(r, g, b), look: look, lcdSize: CGSize(width: 32, height: 32), request: request))
+            return (seen.prefix(3).max()! - seen.prefix(3).min()!) * 255
+        }
+        for (name, c) in [("wood", (0.90, 0.62, 0.40)), ("box", (0.90, 0.30, 0.58))] as [(String, (Float, Float, Float))] {
+            let before = strength(c.0, c.1, c.2), after = strength(c.0 * 1.09, c.1 * 1.09, c.2 * 1.09)
+            #expect(after > before * 0.75, "\(id) \(name): \(before) to \(after)")
+        }
+    }
+
+    /// A dark kitchen wall came out in olive and rust patches: the sensor had caught a trace of red there and no
+    /// blue at all. A blue bottle in the shade has little light as the eye counts it, and is still blue.
+    @Test func aTraceOfColourIsNotPaintedButABlueBottleIs() {
+        let wall = FinderMatch.paint([0.00093, 0.00045, 0], 0.12), bottle = FinderMatch.paint([0.0008, 0.0015, 0.0065], 0.2)
+        #expect(wall.max() - wall.min() < 0.05, "\(wall)")
+        #expect(bottle.z - bottle.x > 0.15, "\(bottle)")
+    }
+
     @Test func anotherSceneAltogetherIsNotFollowed() throws {
         let shown = try warmFinder(), url = fixture("portrait.dng")
         let turned = shown.transformed(by: CGAffineTransform(scaleX: -1, y: -1))

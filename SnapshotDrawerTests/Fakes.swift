@@ -60,7 +60,6 @@ actor FakeCamera: CameraCapturing {
         events.append("start")
     }
     func stop() async { await onStop?(); events.append("stop") }
-    var supportsRAW: Bool { raw }
     var isFront: Bool { front }
     private var failingFlipGate: AsyncStream<Void>?
     private(set) var flipping = false

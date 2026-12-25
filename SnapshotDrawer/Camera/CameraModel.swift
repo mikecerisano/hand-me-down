@@ -119,7 +119,6 @@ extension CameraSpec {
     private(set) var clipsSaved = 0
     private var exposures: [String: Int] = [:]
     func exposures(on cameraID: String) -> Int { exposures[cameraID, default: 0] }
-    private(set) var supportsRAW = false
     /// Whether the camera facing the person holding the phone is in use.
     private(set) var isFront = false
     /// Seconds left on the self-timer, or nil when it is not running.
@@ -583,7 +582,6 @@ extension CameraSpec {
             guard camera.takesItAllIn == wide else { return }
             finderSample = nil
             zoomReach = await hardware.zoomReach
-            supportsRAW = await hardware.supportsRAW
         }
     }
 
@@ -621,7 +619,6 @@ extension CameraSpec {
             // Cleared before the wait, so a zoom button pressed during it keeps its own claim on the lens.
             lensUnsettled = false
             await hardware.setZoom(start)
-            supportsRAW = await hardware.supportsRAW
         } catch {
             // The old lens is still in use, and may have come to rest somewhere new.
             if zoomGlide == nil { settleLens() }
@@ -933,7 +930,6 @@ extension CameraSpec {
                 }
             }
             running = true
-            supportsRAW = await hardware.supportsRAW
             isFront = await hardware.isFront
             zoomReach = await hardware.zoomReach
             startLiveViewOnce()
@@ -1314,12 +1310,7 @@ extension CameraSpec {
             // In the dark the picture is gathered over a moment. The screen says so until it is safely taken.
             if !flash, await hardware.needsHoldingStill { holdStill = true }
             do {
-                let original: CapturedOriginal
-                if workshopData != nil, let device = hardware as? DeviceCamera {
-                    original = try await device.capture(flash:flash, workshop:true)
-                } else {
-                    original = try await hardware.capture(flash:flash)
-                }
+                let original = try await hardware.capture(flash:flash)
                 // The sensor is done. Don't keep the selfie flash lit through disk I/O.
                 screenFlash = false
                 holdStill = false

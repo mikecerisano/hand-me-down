@@ -97,10 +97,11 @@ struct FinderMatch: Sendable {
     private func value(_ root: Float) -> Float {
         let f = min(1, max(0, root / Self.top)) * 2048, i = min(2047, Int(f)); return curve[i] + (curve[i + 1] - curve[i]) * (f - Float(i))
     }
-    /// The colour of the light at a display brightness: ratios kept, faded out where the sensor saw next to nothing.
-    private static func paint(_ light: V3, _ y: Float) -> V3 {
+    /// The colour of the light at a display brightness: ratios kept, faded out where the sensor saw next to
+    /// nothing in any colour. Going by brightness instead would grey a blue bottle in the shade.
+    static func paint(_ light: SIMD3<Float>, _ y: Float) -> SIMD3<Float> {
         let c = V3(powf(max(0, light.x), 1 / 2.2), powf(max(0, light.y), 1 / 2.2), powf(max(0, light.z), 1 / 2.2)), l = max(1e-4, dot(c, luma))
-        return fit(V3(repeating: y) + ease(y, 0, 0.07) * ease(l, 0.010, 0.030) * (c * (y / l) - V3(repeating: y)), y)
+        return fit(V3(repeating: y) + ease(y, 0, 0.07) * ease(c.max(), 0.03, 0.08) * (c * (y / l) - V3(repeating: y)), y)
     }
 
     private static func turned(_ a: [V3], _ w: Int, _ h: Int) -> [V3] {

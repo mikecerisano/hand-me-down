@@ -77,7 +77,6 @@ protocol CameraCapturing: Sendable {
     var frames: AsyncStream<CameraFrame> { get }
     /// Microphone sound, flowing only between `startAudio` and `stopAudio`.
     var audio: AsyncStream<AudioChunk> { get }
-    var supportsRAW: Bool { get async }
     var isFront: Bool { get async }
     /// Switches between the camera facing away and the one facing the person holding the phone.
     func setFront(_ front: Bool) async throws

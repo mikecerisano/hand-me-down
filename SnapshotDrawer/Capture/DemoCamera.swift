@@ -28,7 +28,6 @@ actor DemoCamera: CameraCapturing {
 
     func access() -> CameraAccess { .allowed }
     func requestAccess() -> CameraAccess { .allowed }
-    var supportsRAW: Bool { false }
     /// `-dim YES` makes the stand-in camera behave as a real one does in the dark, slow picture and all.
     var needsHoldingStill: Bool { UserDefaults.standard.bool(forKey: "dim") }
     func setZoom(_ factor: CGFloat) { zoom = min(4, max(1, factor)) }

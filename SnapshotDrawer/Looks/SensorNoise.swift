@@ -29,36 +29,52 @@ struct SensorNoise: Sendable, Equatable {
 
     /// Added before the square root, so that black, where the sensor's own hiss is all there is, counts too.
     private static let floor: CGFloat = 0.013
-    /// Variance over what noise alone would have: evened out completely up to the first, left alone from the second.
-    private static let noise: CGFloat = 1.4, picture: CGFloat = 4.2
+    /// Variance over what noise alone would have: evened out up to the first, left alone from the second.
+    private static let noise: CGFloat = 2.5, picture: CGFloat = 8
+    /// How much always stays. Trees behind a window vary hardly more than noise does, and turned to mush without it.
+    private static let kept: CGFloat = 0.25
+    /// Light that a finder lifts far enough for its noise to show, and light that it does not.
+    private static let dim: CGFloat = 0.003, lit: CGFloat = 0.02
+    /// Fine, middling and coarse, in dots of a picture 1200 across, and the share of the noise found in each.
+    private static let sizes: [(radius: CGFloat, share: CGFloat)] = [(1, 0.55), (2.2, 0.30), (4.8, 0.20)]
 
     /// `light` is linear, from the converter, in a context that works in linear light.
     func evened(_ light: CIImage) -> CIImage {
         let extent = light.extent, edge = max(extent.width, extent.height)
         guard !extent.isInfinite, edge > 1 else { return light }
         // A larger development averages less of it away.
-        let variance = CGFloat(strength) * pow(max(480, edge) / 1200, 0.7)
-        let sigma = sqrt(variance) / 2, radius = edge / 240
-        let level = Film.gamma(Self.scaled(light, 1, Self.floor), 0.5)
-        let mean = Self.soft(level, radius)
-        let apart = CIFilter.differenceBlendMode()
-        apart.inputImage = level
-        apart.backgroundImage = mean
-        // In quarters, as squares of anything far from noise grow large.
-        let k = 0.25 / sigma, row = CIVector(x: 0.299 * k, y: 0.587 * k, z: 0.114 * k, w: 0)
-        let step = Self.matrix(apart.outputImage!.cropped(to: extent), row, row, row, 0)
-        let square = CIFilter.multiplyCompositing()
-        square.inputImage = step
-        square.backgroundImage = step
-        let range = Self.picture - Self.noise
-        let mix = CIFilter.blendWithMask()
-        mix.inputImage = level
-        mix.backgroundImage = mean
-        mix.maskImage = Stage.clamp(Self.scaled(Self.soft(square.outputImage!.cropped(to: extent), radius * 0.6),
-                                                16 / range, -Self.noise / range))
-        return Self.scaled(Film.gamma(mix.outputImage!.cropped(to: extent), 2), 1, -Self.floor)
+        let variance = CGFloat(strength) * pow(max(480, edge) / 1200, 0.7), unit = edge / 1200
+        var level = Film.gamma(Self.scaled(light, 1, Self.floor), 0.5)
+        let from = sqrt(Self.dim + Self.floor), room = sqrt(Self.lit + Self.floor) - from
+        let least = Stage.clamp(Self.weighed(Self.soft(level, 5 * unit), 1 / room, Self.kept - from / room))
+        for size in Self.sizes {
+            let radius = size.radius * unit, coarse = Self.soft(level, radius)
+            let apart = CIFilter.differenceBlendMode()
+            apart.inputImage = level
+            apart.backgroundImage = coarse
+            // In quarters, as squares of anything far from noise grow large.
+            let step = Self.weighed(apart.outputImage!.cropped(to: extent), 0.25 / (sqrt(variance * size.share) / 2), 0)
+            let square = CIFilter.multiplyCompositing()
+            square.inputImage = step
+            square.backgroundImage = step
+            let range = Self.picture - Self.noise
+            let more = CIFilter.lightenBlendMode()
+            more.inputImage = Stage.clamp(Self.scaled(Self.soft(square.outputImage!.cropped(to: extent), radius * 1.5),
+                                                      16 / range, -Self.noise / range))
+            more.backgroundImage = least
+            let mix = CIFilter.blendWithMask()
+            mix.inputImage = level
+            mix.backgroundImage = coarse
+            mix.maskImage = more.outputImage!.cropped(to: extent)
+            level = mix.outputImage!.cropped(to: extent)
+        }
+        return Self.scaled(Film.gamma(level, 2), 1, -Self.floor)
     }
 
+    private static func weighed(_ image: CIImage, _ k: CGFloat, _ bias: CGFloat) -> CIImage {
+        let row = CIVector(x: 0.299 * k, y: 0.587 * k, z: 0.114 * k, w: 0)
+        return matrix(image, row, row, row, bias)
+    }
     private static func soft(_ image: CIImage, _ radius: CGFloat) -> CIImage {
         let blur = CIFilter.gaussianBlur()
         blur.inputImage = image.clampedToExtent()

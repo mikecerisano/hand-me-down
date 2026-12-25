@@ -6,7 +6,7 @@ import Foundation
 
 enum DeviceCameraError: Error { case noCamera, cannotConfigure, noData }
 
-/// The real camera: the wide camera on either face of the phone, RAW when the phone offers it, and the microphone for video.
+/// The real camera: the wide camera on either face of the phone, and the microphone for video.
 final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
     let frames: AsyncStream<CameraFrame>
     private let frameContinuation: AsyncStream<CameraFrame>.Continuation
@@ -282,10 +282,6 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
         get async { (try? await onQueue { self.isDim }) ?? false }
     }
 
-    var supportsRAW: Bool {
-        get async { (try? await onQueue { self.bayerRAWFormat != nil }) ?? false }
-    }
-
     var canFlash: Bool {
         get async { (try? await onQueue { self.photoOutput.supportedFlashModes.contains(.on) }) ?? false }
     }
@@ -411,21 +407,6 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
     }
 
     func capture(flash: Bool) async throws -> CapturedOriginal {
-        try await capture(flash:flash, workshop:workshopCapture)
-    }
-
-    // A local storage choice, never imported from a camera file or the gallery.
-    static let workshopRAWKey = "workshopPreferBayerRAW"
-    /// RAW unless it has been turned off, as on every other camera.
-    static func workshopRAW(in defaults: UserDefaults = .standard) -> Bool {
-        defaults.object(forKey: workshopRAWKey) == nil || defaults.bool(forKey: workshopRAWKey)
-    }
-
-    static func workshopAllowsRAW(preferred: Bool, front: Bool, flash: Bool, dim: Bool, zoomed: Bool) -> Bool {
-        preferred && !front && !flash && !dim && !zoomed
-    }
-
-    func capture(flash: Bool, workshop: Bool) async throws -> CapturedOriginal {
         try await withCheckedThrowingContinuation { continuation in
             queue.async { [self] in
                 // Asking an unconfigured output for a photo raises an exception, so refuse instead.
@@ -438,32 +419,13 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
                 }
                 // Facing you, the screen is the flash and is already lit: the phone must not add one of its own.
                 let useFlash = flash && !self.front && self.photoOutput.supportedFlashModes.contains(.on)
-                // In good light the picture is the sensor's own, unprocessed, for the look to start from.
-                // In the dark one unprocessed frame is mostly noise, so the phone is asked for its best
-                // many-frame picture instead, and the look is laid on that. A flash makes its own light.
-                // The sensor's own picture is only to be had with no zoom on the lens: asking for one zoomed in stops the app.
-                let zoomed = (self.device?.videoZoomFactor ?? 1) != 1 || (self.device?.isRampingVideoZoom ?? false)
-                let allowRAW = workshop
-                    ? Self.workshopAllowsRAW(preferred: Self.workshopRAW(), front: self.front,
-                                             flash: flash, dim: self.isDim, zoomed: zoomed)
-                    : !(self.isDim && !flash) && !zoomed
-                // Only select a format advertised by the currently connected output.
-                let raw = allowRAW ? self.bayerRAWFormat : nil
-                let settings: AVCapturePhotoSettings
-                if let raw {
-                    settings = AVCapturePhotoSettings(rawPixelFormatType: raw)
-                    // Required of an unprocessed picture; anything else is refused outright.
-                    settings.photoQualityPrioritization = .speed
-                } else {
-                    settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
-                    settings.photoQualityPrioritization = self.photoOutput.maxPhotoQualityPrioritization
-                }
+                let settings = Self.still(quality: self.photoOutput.maxPhotoQualityPrioritization)
                 settings.flashMode = useFlash ? .on : .off
                 // The camera's own recorded shutter is the sound; the phone's would play over it.
                 if self.photoOutput.isShutterSoundSuppressionSupported { settings.isShutterSoundSuppressionEnabled = true }
                 let finder = self.prepareStill()
                 let id = settings.uniqueID
-                let delegate = PhotoDelegate(fileExtension: raw == nil ? "heic" : "dng", flashFired: flash && (useFlash || self.front)) { result in
+                let delegate = PhotoDelegate(fileExtension: "heic", flashFired: flash && (useFlash || self.front)) { result in
                     self.queue.async {
                         guard self.inFlight.removeValue(forKey:id) != nil else { return }
                         continuation.resume(with: result.map { capture in
@@ -485,6 +447,15 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
         }
     }
 
+    /// The picture the phone makes of several frames, in every light, which is also what the finder shows. The
+    /// sensor's own single frame was used in good light for a while. Indoors it held little but noise in the
+    /// dark parts once they were as bright as the finder had them, and asking for it turns the many frames off.
+    static func still(quality: AVCapturePhotoOutput.QualityPrioritization) -> AVCapturePhotoSettings {
+        let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
+        settings.photoQualityPrioritization = quality
+        return settings
+    }
+
     // MARK: Queue-confined
 
     /// True when the lens is wide open on the light it has: the sensor turned most of the way up, or a slow shutter.
@@ -495,10 +466,6 @@ final class DeviceCamera: NSObject, CameraCapturing, @unchecked Sendable {
 
     static func isDim(iso: Float, highestISO: Float, shutter: Double) -> Bool {
         iso >= highestISO * 0.4 || shutter >= 1.0 / 20
-    }
-
-    private var bayerRAWFormat: OSType? {
-        photoOutput.availableRawPhotoPixelFormatTypes.first { AVCapturePhotoOutput.isBayerRAWPixelFormat($0) }
     }
 
     private func configureIfNeeded() throws {

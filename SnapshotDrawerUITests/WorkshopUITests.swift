@@ -715,7 +715,7 @@ extension WorkshopUITests {
         XCTAssertTrue(control(app, "Submit to gallery").isHittable)
     }
 
-    func testDarkroomTryAndRAWOptOutAfterRemovingLastDesign() {
+    func testDarkroomTryAndRemovingLastDesign() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-library", UUID().uuidString,"-padDrawer","YES","-hinge","absent","-bagFirst","YES"]
@@ -734,18 +734,8 @@ extension WorkshopUITests {
         tap(app.buttons["Drawer"])
         XCTAssertTrue(app.webViews.firstMatch.waitForNonExistence(timeout:12))
         app.terminate(); app.launch()
-        let raw=app.buttons["workshop-prefer-raw"]
-        // The scratch library is fresh, but this preference survives an interrupted run.
         let design = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'bag-workshop.'")).firstMatch
         XCTAssertTrue(design.waitForExistence(timeout: 25))
-        for _ in 0..<8 where !(raw.exists && raw.isHittable) { app.swipeUp() }
-        if raw.label == "RAW preferred" {
-            tap(raw)
-            XCTAssertTrue(raw.wait(for: \.label, toEqual: "Prefer RAW", timeout: 5))
-        }
-        tap(raw)
-        tap(app.alerts["Keep RAW originals?"].buttons["Prefer RAW"].firstMatch)
-        XCTAssertTrue(raw.wait(for:\.label,toEqual:"RAW preferred",timeout:5))
         photo("Review bag")
         for _ in 0..<8 where !(design.exists && design.isHittable) { app.swipeDown() }
         tap(design)
@@ -753,7 +743,5 @@ extension WorkshopUITests {
         tap(remove)
         tap(app.buttons["Remove camera"].firstMatch)
         XCTAssertTrue(remove.waitForNonExistence(timeout: 8))
-        // On is how it starts, so with nothing handmade left there is nothing to say.
-        XCTAssertTrue(raw.waitForNonExistence(timeout: 5))
     }
 }

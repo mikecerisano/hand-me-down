@@ -485,7 +485,7 @@ struct LiveScreen: View {
         VStack {
             HStack(spacing: unit * 2.5) {
                 symbol(.battery).accessibilityHidden(true)
-                Text(model.supportsRAW && model.zoom == 1 && model.status != .recording && !dim && !model.holdStill ? "RAW" : style.badge).lineLimit(1).minimumScaleFactor(0.5)
+                Text(style.badge).lineLimit(1).minimumScaleFactor(0.5)
                 if model.zoom > 1 { Text(String(format: "x%.1f", model.zoom)).lineLimit(1).fixedSize() }
                 Spacer(minLength: 0)
                 // Makes room for the clock while a video records, so nothing on a small screen wraps.

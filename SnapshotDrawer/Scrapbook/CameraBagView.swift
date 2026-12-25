@@ -116,7 +116,6 @@ struct CameraBagView: View {
             if unfound > 0 {
                 Text(unfound == 1 ? "One more camera will turn up in the drawer as you take pictures." : "\(unfound) more cameras will turn up in the drawer as you take pictures.")
             }
-            HandmadeRAWSwitch(hasHandmade: !finds.handmade.isEmpty)
             if available.contains(where: { $0.cameraPack != nil }) {
                 Text("All \(CameraCatalog.included.count) default cameras stay free. Extra packs are free to try in this beta and will be sold separately on the App Store.")
                     .accessibilityIdentifier("bag-pack-note")

@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreImage
 import Foundation
 import Testing
@@ -99,12 +100,10 @@ import UIKit
         #expect(trial.phase == .idle)
     }
 
-    @Test func rawIsLocalAndRequiresAnUnzoomedDaylightRearCamera() {
-        for mask in 0..<32 {
-            let allowed = DeviceCamera.workshopAllowsRAW(preferred: mask & 1 != 0,
-                front: mask & 2 != 0, flash: mask & 4 != 0, dim: mask & 8 != 0, zoomed: mask & 16 != 0)
-            #expect(allowed == (mask == 1))
-        }
+    @Test func aPhotoIsNeverOneUnprocessedFrame() {
+        let still = DeviceCamera.still(quality: .balanced)
+        #expect(still.rawPhotoPixelFormatType == 0)
+        #expect(still.photoQualityPrioritization == .balanced)
     }
 
     @Test func darkroomIsStrictAndDoesNotCarryCapturePreferences() throws {
@@ -1069,7 +1068,6 @@ extension WorkshopTests {
         let root = tempDirectory()
         let domain = "review-capture-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: domain))
-        defaults.set(true, forKey: DeviceCamera.workshopRAWKey)
         defer {
             try? FileManager.default.removeItem(at: root)
             defaults.removePersistentDomain(forName: domain)

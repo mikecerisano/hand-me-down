@@ -129,41 +129,6 @@ extension HandmadeCamera {
     }
 }
 
-/// Whether handmade cameras keep RAW originals. On to begin with. Shown while there are any, and for as long as
-/// it is off: Try still follows it after the last one is removed.
-struct HandmadeRAWSwitch: View {
-    let hasHandmade: Bool
-    @AppStorage(DeviceCamera.workshopRAWKey) private var preferRAW = true
-    @State private var explaining = false
-
-    var body: some View {
-        if hasHandmade || !preferRAW {
-            Button {
-                if preferRAW { preferRAW = false } else { explaining = true }
-            } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Label(preferRAW ? "RAW preferred" : "Prefer RAW", systemImage: preferRAW ? "checkmark.circle.fill" : "circle")
-                        .font(.custom("AvenirNext-Bold", size: 14))
-                    Text("For handmade cameras").font(.custom("AvenirNext-Medium", size: 13))
-                }
-                .frame(minHeight: 44).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(CameraBagView.ink)
-            .accessibilityLabel(preferRAW ? "RAW preferred" : "Prefer RAW")
-            .accessibilityValue(preferRAW ? "On" : "Off")
-            .accessibilityHint("For handmade cameras")
-            .accessibilityIdentifier("workshop-prefer-raw")
-            .alert("Keep RAW originals?", isPresented: $explaining) {
-                Button("Prefer RAW") { preferRAW = true }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("Handmade cameras and Try will keep larger DNG files on this device when supported. Selfies, flash, zoom and dim scenes still use HEIC. Shared cameras never change this setting.")
-            }
-        }
-    }
-}
-
 /// The one label under every camera: which is in hand, or a single tap to swap to it.
 struct UseCameraLabel: View {
     let id: String

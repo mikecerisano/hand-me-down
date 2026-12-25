@@ -11,9 +11,10 @@ enum SceneLight {
     static let engine = 2
 
     /// How much is held above white, and how suddenly it begins. A picture the phone has already finished has
-    /// very little up there: its white is a white wall.
+    /// very little up there: its white is a white wall. With more, orange wood under a kitchen light went
+    /// from orange to white within a few steps.
     struct Fold: Sendable { let extra: Float, power: Float }
-    static let raw = Fold(extra: 23, power: 8), screen = Fold(extra: 3, power: 6)
+    static let raw = Fold(extra: 23, power: 8), screen = Fold(extra: 0.3, power: 6)
     private static let gamma: Float = 2.2
 
     static func light(_ value: Float, _ fold: Fold = raw) -> Float {
